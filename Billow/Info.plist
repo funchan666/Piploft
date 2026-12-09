@@ -26,7 +26,6 @@
 			<key>CFBundleURLSchemes</key>
 			<array>
 				<string>$(BILLOW_SHARE_SCHEME)</string>
-				<string>$(BILLOW_LEGACY_SHARE_SCHEME)</string>
 			</array>
 		</dict>
 		<dict>
@@ -78,8 +77,6 @@
 		<string>$(BILLOW_CLOUD_PREFIX)</string>
 		<key>privacy</key>
 		<string>$(BILLOW_PRIVACY)</string>
-		<key>legacyShareScheme</key>
-		<string>$(BILLOW_LEGACY_SHARE_SCHEME)</string>
 		<key>shareScheme</key>
 		<string>$(BILLOW_SHARE_SCHEME)</string>
 		<key>terms</key>

@@ -195,14 +195,13 @@ struct PlansScreen: View {
     @State private var selected: Term = .year
     @ScaledMetric(relativeTo: .largeTitle) private var capacitySize: CGFloat = 58
 
-    @State private var prices: [Term: String]?
-    @State private var priceRequest = 0
+    @Environment(\.purchase) private var purchaseAction
+    @State private var products: [Term: Product] = [:]
+    @State private var catalogStore: String?
+    @State private var catalogRequest = 0
+    @State private var loadingProducts = true
+    @State private var catalogError: String?
     @State private var managingSubscriptions = false
-
-    private func refreshPrices() {
-        prices = nil
-        priceRequest += 1
-    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -225,16 +224,23 @@ struct PlansScreen: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 VStack(alignment: .leading, spacing: 8) {
-                    VStack(spacing: 0) {
-                        ForEach(Term.allCases) { term in
-                            planRow(term)
-                            if term == .month { Hairline() }
+                    if loadingProducts {
+                        ProgressMessage(line: L("Loading…"))
+                    } else {
+                        VStack(spacing: 0) {
+                            ForEach(Term.allCases) { term in
+                                if let product = products[term] {
+                                    planRow(term, product: product)
+                                    if term == .month, products[.year] != nil { Hairline() }
+                                }
+                            }
                         }
-                    }
-                    .clipShape(RoundedRectangle(cornerRadius: 18))
-                    .overlay { RoundedRectangle(cornerRadius: 18).strokeBorder(Color.hairline).allowsHitTesting(false) }
-                    if let prices, prices.count < Term.allCases.count {
-                        TextAction(L("Reload local prices")) { refreshPrices() }
+                        .clipShape(RoundedRectangle(cornerRadius: 18))
+                        .overlay { if !products.isEmpty { RoundedRectangle(cornerRadius: 18).strokeBorder(Color.hairline).allowsHitTesting(false) } }
+                        if let catalogError {
+                            Text(verbatim: catalogError).font(.subheadline).foregroundStyle(Color.secondaryInk)
+                            TextAction(L("Reload local prices")) { catalogRequest += 1 }.disabled(shop.busy)
+                        }
                     }
                 }
 
@@ -247,8 +253,12 @@ struct PlansScreen: View {
                         Button(L("Manage subscriptions")) { managingSubscriptions = true }
                             .buttonStyle(BillowButton(primary: true)).disabled(shop.busy)
                     } else {
-                        Button(L("Subscribe")) { Task { await shop.purchase(selected) } }
-                            .buttonStyle(BillowButton(primary: true)).disabled(shop.busy || prices?[selected] == nil)
+                        Button(L("Subscribe")) {
+                            let term = selected
+                            guard let product = products[term] else { return }
+                            let store = catalogStore
+                            Task { await shop.purchase(term, product: product, storefront: store, using: purchaseAction) }
+                        }.buttonStyle(BillowButton(primary: true)).disabled(shop.busy || products[selected] == nil)
                         TextAction(L("Manage subscriptions")) { managingSubscriptions = true }.disabled(shop.busy)
                     }
                     Text(verbatim: L("Subscriptions renew automatically unless cancelled in your Apple account before renewal."))
@@ -261,16 +271,28 @@ struct PlansScreen: View {
             }
         }
         .background { Color.paper.ignoresSafeArea(.container) }
-        .task(id: priceRequest) {
-            prices = nil
-            let result = (try? await Term.localPrices()) ?? [:]
-            guard !Task.isCancelled else { return }
-            prices = result
+        .task(id: catalogRequest) {
+            loadingProducts = true
+            products.removeAll()
+            catalogError = nil
+            do {
+                let store = await Storefront.current?.id
+                let loaded = try await Term.loadProducts()
+                try Task.checkCancellation()
+                catalogStore = store
+                products = loaded
+                if loaded[selected] == nil, let first = Term.allCases.first(where: { loaded[$0] != nil }) { selected = first }
+                if loaded.count < Term.allCases.count { catalogError = L("This subscription is unavailable in your store. Try again.") }
+            } catch {
+                guard !Task.isCancelled else { return }
+                catalogError = error.localizedDescription
+            }
+            loadingProducts = false
         }
         .task {
             for await _ in Storefront.updates {
                 guard !Task.isCancelled else { return }
-                refreshPrices()
+                catalogRequest += 1
             }
         }
         .manageSubscriptionsSheet(isPresented: $managingSubscriptions)
@@ -286,9 +308,7 @@ struct PlansScreen: View {
         }
     }
 
-    private func planRow(_ term: Term) -> some View {
-        let quote = prices?[term]
-        let amount = prices == nil ? L("Loading…") : (quote ?? term.reference ?? L("Price pending"))
+    private func planRow(_ term: Term, product: Product) -> some View {
         let layout = type.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
             : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 12))
@@ -299,11 +319,11 @@ struct PlansScreen: View {
             HStack(spacing: 12) {
                 CheckField(selected: selected == term)
                 layout {
-                    Text(verbatim: term.title).font(.headline).frame(maxWidth: .infinity, alignment: .leading)
+                    Text(verbatim: product.displayName).font(.headline).frame(maxWidth: .infinity, alignment: .leading)
                     VStack(alignment: type.isAccessibilitySize ? .leading : .trailing, spacing: 2) {
-                        Text(verbatim: amount).font(.title3.weight(.semibold)).monospacedDigit()
-                        if prices != nil, quote == nil, term.reference != nil {
-                            Text(verbatim: L("Reference price")).font(.caption).foregroundStyle(Color.secondaryInk)
+                        Text(verbatim: product.displayPrice).font(.title3.weight(.semibold)).monospacedDigit()
+                        if let period = product.subscription?.subscriptionPeriod {
+                            Text(verbatim: period.formatted(product.subscriptionPeriodFormatStyle)).font(.caption).foregroundStyle(Color.secondaryInk)
                         }
                     }
                 }

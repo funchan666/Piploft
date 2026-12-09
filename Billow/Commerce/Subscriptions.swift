@@ -2,41 +2,34 @@ import Combine
 import Foundation
 import OSLog
 import StoreKit
+import SwiftUI
 
 enum Term: String, CaseIterable, Identifiable {
     case month, year
     var id: String { rawValue }
-    var title: String { L(self == .month ? "Monthly" : "Yearly") }
-    var period: String { L(self == .month ? "per month" : "per year") }
     var productID: String? { Settings.value(rawValue + "ID") }
-    func validate(_ product: Product) throws {
+    func accepts(_ product: Product) -> Bool {
         guard product.id == productID, product.type == .autoRenewable, product.price > 0,
-              let subscription = product.subscription, !subscription.subscriptionGroupID.isEmpty else {
-            throw Issue("This subscription is unavailable in your store. Try again.")
-        }
-        let period = subscription.subscriptionPeriod
-        let matches = self == .month
-            ? period.unit == .month && period.value == 1
-            : (period.unit == .year && period.value == 1) || (period.unit == .month && period.value == 12)
-        guard matches else { throw Issue("The store returned a different billing period. Try again.") }
+            let subscription = product.subscription else { return false }
+        return !subscription.subscriptionGroupID.isEmpty && subscription.subscriptionPeriod.value > 0
     }
-    static func localPrices() async throws -> [Term: String] {
-        let products = try await Product.products(for: allCases.compactMap(\.productID))
-        var prices: [Term: String] = [:]
+
+    static func loadProducts() async throws -> [Term: Product] {
+        let ids = allCases.compactMap(\.productID)
+        guard Set(ids).count == allCases.count else { throw Issue.setup }
+        let result = try await Product.products(for: ids)
+        var products: [Term: Product] = [:]
+        let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "Billow", category: "Purchases")
         for term in allCases {
-            if let product = products.first(where: { $0.id == term.productID }),
-               (try? term.validate(product)) != nil {
-                prices[term] = product.displayPrice
+            guard let product = result.first(where: { $0.id == term.productID }) else {
+                log.notice("Apple did not return product \(term.productID ?? "-", privacy: .public)")
+                continue
             }
+            let period = product.subscription.map { "\($0.subscriptionPeriod.value) \($0.subscriptionPeriod.unit)" } ?? "none"
+            log.notice("Apple catalog: \(product.id, privacy: .public), type \(product.type.rawValue, privacy: .public), period \(period, privacy: .public)")
+            if term.accepts(product) { products[term] = product }
         }
-        return prices
-    }
-    var reference: String? {
-        guard let raw = Settings.value(rawValue + "Price"),
-            let price = Decimal(string: raw, locale: Locale(identifier: "en_US_POSIX")),
-            let currency = Settings.value("currency"), currency.count == 3
-        else { return nil }
-        return price.formatted(.currency(code: currency).locale(appLocale))
+        return products
     }
 }
 private struct Order: Codable {
@@ -81,11 +74,11 @@ final class Subscriptions: ObservableObject {
             if let self, let existing = try? self.orders() {
                 for order in existing where order.failure == nil { self.backUpBinding(order) }
             }
-            for await result in Transaction.unfinished {
+            for await result in StoreKit.Transaction.unfinished {
                 if Task.isCancelled { return }
                 await self?.receive(result)
             }
-            for await result in Transaction.updates {
+            for await result in StoreKit.Transaction.updates {
                 if Task.isCancelled { return }
                 await self?.receive(result)
             }
@@ -119,7 +112,7 @@ final class Subscriptions: ObservableObject {
         }
     }
 
-    private func order(for tx: Transaction) async throws -> Order? {
+    private func order(for tx: StoreKit.Transaction) async throws -> Order? {
         guard Term.allCases.contains(where: { $0.productID == tx.productID }) else { return nil }
         if let local = try orders().first(where: {
             $0.user == drive.api.owner && $0.product == tx.productID
@@ -139,32 +132,33 @@ final class Subscriptions: ObservableObject {
                      sandbox: binding.sandbox, original: tx.originalID,
                      verificationKey: Wire.string(billing?["iosVerifyShareKey"]))
     }
-    func purchase(_ term: Term) async {
+    func purchase(_ term: Term, product: Product, storefront: String?, using purchaseAction: PurchaseAction) async {
         guard !busy else { return }
         busy = true
         status = nil
         defer { busy = false }
+        let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "Billow", category: "Purchases")
+        var stage = "configuration"
         do {
             guard let id = term.productID, let usd = Settings.value(term.rawValue + "USD"),
                 let package = Settings.value("package"),
                 Decimal(string: usd, locale: Locale(identifier: "en_US_POSIX")) != nil
             else { throw Issue.setup }
             guard AppStore.canMakePayments else { throw Issue("Purchases are unavailable on this device.") }
-            let storefront = await Storefront.current?.id
-            guard let product = try await Product.products(for: [id]).first(where: { $0.id == id }) else {
-                throw Issue("This subscription is unavailable in your store. Try again.")
-            }
-            try term.validate(product)
+            guard term.accepts(product) else { throw Issue("This subscription is unavailable in your store. Try again.") }
+            stage = "membership"
             guard try await !drive.rights() else { throw Issue("Plus is already active.") }
+            stage = "release configuration"
             let release = try await drive.release()
             if let flag = release["NB01"], !(flag is NSNull) {
                 guard let stopped = Wire.strictBool(flag) else { throw Issue.invalid }
                 if stopped { throw Issue("New subscriptions are paused. You can still restore purchases.") }
             }
             _ = try orders()
-            guard let store = storefront, await Storefront.current?.id == store else {
+            if let store = storefront, let current = await Storefront.current?.id, current != store {
                 throw Issue("Your store changed. Try again.")
             }
+            stage = "create order"
             let raw = try await drive.api.call(
                 "/app-api/flow/rights-order/buy", "POST",
                 body: [
@@ -178,24 +172,36 @@ final class Subscriptions: ObservableObject {
                 id: UUID(), user: drive.api.owner, product: id, number: number,
                 sandbox: sandboxReceipt(Wire.bool(billing?["sandBoxTest"])),
                 verificationKey: Wire.string(billing?["iosVerifyShareKey"]))
+            stage = "save order"
             try update(order)
             backUpBinding(order)
             try drive.api.check()
-            guard await Storefront.current?.id == store else { throw Issue("Your store changed. Try again.") }
+            if let store = storefront, let current = await Storefront.current?.id, current != store {
+                await reportFailure(order, "error")
+                throw Issue("Your store changed. Try again.")
+            }
+            stage = "Apple purchase confirmation"
+            log.info("Presenting StoreKit for \(id, privacy: .public)")
             let result: Product.PurchaseResult
-            do { result = try await product.purchase(options: [.appAccountToken(order.id)]) } catch {
+            do { result = try await purchaseAction(product, options: [.appAccountToken(order.id)]) } catch {
                 await reportFailure(order, "error")
                 throw error
             }
             switch result {
-            case .success(let verification): try await settle(verification)
+            case .success(let verification):
+                stage = "verify purchase"
+                try await settle(verification)
             case .userCancelled:
                 await reportFailure(order, "canceled")
                 status = L("Purchase cancelled.")
             case .pending: status = L("Waiting for Apple approval.")
             @unknown default: throw Issue("The purchase is awaiting confirmation.")
             }
-        } catch { status = error.localizedDescription }
+        } catch {
+            let cause = error as NSError
+            log.error("Purchase failed at \(stage, privacy: .public) for \(term.productID ?? "-", privacy: .public): \(cause.domain, privacy: .public) (\(cause.code))")
+            status = error.localizedDescription
+        }
     }
     private func reportFailure(_ order: Order, _ state: String) async {
         var copy = order
@@ -218,10 +224,10 @@ final class Subscriptions: ObservableObject {
             throw Issue("Your purchase is awaiting verification. Restore purchases to retry.")
         }
     }
-    private func receive(_ result: VerificationResult<Transaction>) async {
+    private func receive(_ result: VerificationResult<StoreKit.Transaction>) async {
         do { try await settle(result, ignoreUnrelated: true) } catch { status = error.localizedDescription }
     }
-    private func settle(_ result: VerificationResult<Transaction>, ignoreUnrelated: Bool = false) async throws {
+    private func settle(_ result: VerificationResult<StoreKit.Transaction>, ignoreUnrelated: Bool = false) async throws {
         guard case .verified(let tx) = result else { throw Issue("Apple could not verify this purchase.") }
         let matched: Bool
         if let pending = verifying[tx.id] {
@@ -236,7 +242,7 @@ final class Subscriptions: ObservableObject {
             throw Issue("Sign in to the Billow account used for this purchase. If you switched devices, open Billow on your old device and allow iCloud Keychain to sync, then try again.")
         }
     }
-    private func confirm(_ tx: Transaction) async throws -> Bool {
+    private func confirm(_ tx: StoreKit.Transaction) async throws -> Bool {
         try drive.api.check()
         guard let order = try await order(for: tx) else { return false }
         try drive.api.check()
@@ -278,12 +284,12 @@ final class Subscriptions: ObservableObject {
             for order in try orders() { if let failure = order.failure { await reportFailure(order, failure) } }
             var restoreError: Error?
             var foundSubscription = false
-            for await result in Transaction.currentEntitlements {
+            for await result in StoreKit.Transaction.currentEntitlements {
                 guard Term.allCases.contains(where: { $0.productID == result.unsafePayloadValue.productID }) else { continue }
                 foundSubscription = true
                 do { try await settle(result) } catch { restoreError = error }
             }
-            for await result in Transaction.unfinished {
+            for await result in StoreKit.Transaction.unfinished {
                 do { try await settle(result, ignoreUnrelated: true) } catch { restoreError = error }
             }
             let active = try await drive.rights()

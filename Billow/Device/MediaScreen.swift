@@ -258,7 +258,7 @@ struct MoviePresentation: UIViewControllerRepresentable {
 }
 
 @MainActor
-final class MoviePresenter: UIViewController, AVPlayerViewControllerDelegate, UIGestureRecognizerDelegate {
+final class MoviePresenter: UIViewController, @preconcurrency AVPlayerViewControllerDelegate, UIGestureRecognizerDelegate {
     private let route: MediaRoute
     private let desk: Desk
     private let playback: Playback

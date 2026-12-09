@@ -228,7 +228,6 @@ final class API {
 
 enum Links {
     static let shareScheme = Settings.value("shareScheme")?.lowercased() ?? "billow"
-    private static let appSchemes = [shareScheme, Settings.value("legacyShareScheme")?.lowercased() ?? "piploft"]
 
     static func code(_ text: String?) -> String? { code(text, forInbox: false) }
 
@@ -253,7 +252,7 @@ enum Links {
             if forInbox, let component, FileKind.resolve(component) == .video { return nil }
             return token(component)
         }
-        guard appSchemes.contains(scheme) || ["ecloud", "folmi"].contains(scheme) else { return nil }
+        guard scheme == shareScheme || ["ecloud", "folmi"].contains(scheme) else { return nil }
         if u.host?.lowercased() == "open", u.path.isEmpty, u.port == nil, u.fragment == nil {
             let links = (u.queryItems ?? []).filter { $0.name == "link" }
             if links.count == 1 { return token(links[0].value) }
@@ -266,7 +265,7 @@ enum Links {
         return nil
     }
     static func incoming(_ url: URL) -> String? {
-        guard let scheme = url.scheme?.lowercased(), appSchemes.contains(scheme), url.host?.lowercased() == "open" else {
+        guard url.scheme?.lowercased() == shareScheme, url.host?.lowercased() == "open" else {
             return nil
         }
         return code(url.absoluteString)
