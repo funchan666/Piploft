@@ -158,6 +158,8 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
     private let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "Billow", category: "Purchases")
     private var journalKey: String { drive.disk.scope + ".orders" }
     private var observing = false
+    private var startedAt = Date.distantPast
+    private var startupRecovery: Task<Void, Never>?
     private var deliveries: Task<Void, Never>?
     private var timeout: Task<Void, Never>?
     private var restoreProblem: String?
@@ -171,13 +173,22 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
     func start() {
         guard !observing else { return }
         observing = true
+        startedAt = Date()
         queue.add(self)
+        enqueue {
+            let transactions = self.queue.transactions
+            self.log.notice("Checking unfinished StoreKit transactions at startup: \(transactions.count)")
+            for tx in transactions { await self.handle(tx, source: .startup) }
+        }
+        startupRecovery = deliveries
         enqueue { await self.retryUnsubmitted() }
     }
 
     func stop() {
         observing = false
         queue.remove(self)
+        startupRecovery?.cancel()
+        startupRecovery = nil
         deliveries?.cancel()
         endCheckout()
         completion = nil
@@ -301,6 +312,9 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
         defer { working = false }
         var stage = "configuration"
         do {
+            await startupRecovery?.value
+            try drive.api.check()
+            guard observing else { return }
             guard let id = term.productID, let usd = Settings.value(term.rawValue + "USD"),
                 let package = Settings.value("package"),
                 Decimal(string: usd, locale: Locale(identifier: "en_US_POSIX")) != nil
@@ -406,11 +420,11 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
         return username.flatMap(UUID.init(uuidString:))
     }
 
-    private func order(for tx: SKPaymentTransaction, signedToken: UUID? = nil) async throws -> Order? {
+    private func order(for tx: SKPaymentTransaction, signed: StoreKit.Transaction? = nil) async throws -> Order? {
         let product = tx.payment.productIdentifier
         let id = tx.transactionIdentifier
-        let original = tx.transactionState == .restored ? tx.original?.transactionIdentifier : nil
-        let token = token(for: tx) ?? signedToken
+        let original = signed.map { String($0.originalID) } ?? (tx.transactionState == .restored ? tx.original?.transactionIdentifier : nil)
+        let token = token(for: tx) ?? signed?.appAccountToken
         let local = try orders().filter { $0.product == product && $0.user == drive.api.owner }
 
         func matches(_ order: Order) -> Bool {
@@ -503,7 +517,7 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
             status = L("The purchase is awaiting confirmation.")
         } else {
             status = L("An earlier Apple transaction is blocking this plan. Try Restore purchases with the original account.")
-            if Bundle.main.bundleIdentifier == "im.seex.lobo" {
+            if Bundle.main.bundleIdentifier == "im.seex.lobo", remaining.contains(where: { [.purchased, .restored].contains($0.transactionState) }) {
                 blockedSandboxProduct = product
             }
         }
@@ -516,65 +530,76 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
         working = true
         defer { working = false }
         enqueue {
-            do {
-                // Verify each exact queue item against Apple's signed sandbox history before discarding it.
-                let candidates = self.queue.transactions.filter {
-                    $0.payment.productIdentifier == product && [.purchased, .restored].contains($0.transactionState)
-                }
-                func proofID(_ tx: SKPaymentTransaction) -> String? {
-                    tx.transactionState == .restored ? tx.original?.transactionIdentifier ?? tx.transactionIdentifier : tx.transactionIdentifier
-                }
-                var needed = Set(candidates.compactMap(proofID))
-                var verified: [String: StoreKit.Transaction] = [:]
-                if !needed.isEmpty {
-                    for await result in StoreKit.Transaction.all {
-                        try self.drive.api.check()
-                        guard case .verified(let tx) = result, tx.productID == product,
-                              tx.appBundleID == Bundle.main.bundleIdentifier,
-                              tx.environment == .sandbox || tx.environment == .xcode else { continue }
-                        let id = String(tx.id)
-                        if needed.remove(id) != nil { verified[id] = tx }
-                        if needed.isEmpty { break }
-                    }
-                }
-                var cleared = false
-                for tx in candidates {
-                    guard let id = proofID(tx), let signed = verified[id] else { continue }
-                    if let token = self.token(for: tx), let signedToken = signed.appAccountToken, token != signedToken { continue }
-                    if try await self.order(for: tx, signedToken: signed.appAccountToken) != nil {
-                        _ = await self.handle(tx, source: .restore, signedToken: signed.appAccountToken)
-                        continue
-                    }
-                    try self.drive.api.check()
-                    if self.queue.transactions.contains(tx) {
-                        self.queue.finishTransaction(tx)
-                        cleared = true
-                    }
-                }
+            let candidates = self.queue.transactions.filter {
+                $0.payment.productIdentifier == product && [.purchased, .restored].contains($0.transactionState)
+            }
+            self.status = nil
+            for tx in candidates { await self.handle(tx, source: .sandboxCleanup) }
+            guard self.observing, self.drive.api.active else { return }
+            if !self.queue.transactions.contains(where: { $0.payment.productIdentifier == product }) {
                 self.blockedSandboxProduct = nil
-                self.status = L(!cleared ? "No matching sandbox transaction could be cleared. Check your Sandbox Apple Account in Settings."
-                                                : "Queue checked. Tap the plan again to continue.")
-            } catch { self.status = error.localizedDescription }
+                self.status = L("Queue checked. Tap the plan again to continue.")
+            } else if self.status == nil {
+                self.status = L("No matching sandbox transaction could be cleared. Check your Sandbox Apple Account in Settings.")
+            }
         }
         await deliveries?.value
     }
 
-    private enum DeliverySource { case purchase, restore, observer }
+    private enum DeliverySource { case startup, purchase, restore, observer, sandboxCleanup }
+
+    private func signedTransaction(for tx: SKPaymentTransaction) async throws -> StoreKit.Transaction? {
+        let id = tx.transactionState == .restored ? tx.original?.transactionIdentifier ?? tx.transactionIdentifier : tx.transactionIdentifier
+        guard let id, !id.isEmpty else { return nil }
+        for await result in StoreKit.Transaction.all {
+            try drive.api.check()
+            guard case .verified(let signed) = result, String(signed.id) == id,
+                  signed.productID == tx.payment.productIdentifier, signed.appBundleID == Bundle.main.bundleIdentifier else { continue }
+            if let token = token(for: tx), let signedToken = signed.appAccountToken, token != signedToken { return nil }
+            return signed
+        }
+        return nil
+    }
 
     // True when this account's existing payment still needs attention or was just delivered.
     @discardableResult
-    private func handle(_ tx: SKPaymentTransaction, source: DeliverySource, signedToken: UUID? = nil) async -> Bool {
+    private func handle(_ tx: SKPaymentTransaction, source: DeliverySource) async -> Bool {
         guard observing, drive.api.active, queue.transactions.contains(tx) else { return false }
         let state = tx.transactionState
         var current = checkout != nil && token(for: tx) == checkout
             && (switchTarget == nil || switchTarget?.id == tx.payment.productIdentifier)
+        if source == .startup && (state == .purchasing || state == .deferred) { return false }
         if state == .purchasing && source != .purchase { return false }
         defer {
             processing = false
             if current && state != .purchasing { endCheckout() }
         }
         do {
-            guard var order = try await order(for: tx, signedToken: signedToken) else {
+            var linked = try await order(for: tx)
+            let paid = state == .purchased || state == .restored
+            let replay = paid && !restoring && (source == .observer || source == .purchase)
+                && tx.transactionDate.map { $0 <= startedAt } == true
+            if linked == nil, paid, source == .startup || source == .sandboxCleanup || replay,
+               let signed = try await signedTransaction(for: tx) {
+                linked = try await order(for: tx, signed: signed)
+                try drive.api.check()
+                // Only the dedicated test app may discard a verified, unmatched sandbox payment.
+                if linked == nil, !current, Bundle.main.bundleIdentifier == "im.seex.lobo",
+                   signed.environment == .sandbox || signed.environment == .xcode,
+                   Term.allCases.contains(where: { $0.productID == signed.productID }),
+                   queue.transactions.contains(tx) {
+                    queue.finishTransaction(tx)
+                    log.notice("Finished unmatched sandbox transaction for \(signed.productID, privacy: .public)")
+                    return false
+                }
+            }
+            guard var order = linked else {
+                try drive.api.check()
+                if state == .failed, !current, queue.transactions.contains(tx) {
+                    queue.finishTransaction(tx)
+                    log.notice("Finished failed StoreKit transaction without a matching order.")
+                    return false
+                }
                 log.notice("StoreKit queue transaction has no matching order in this account.")
                 if current || source == .restore || restoring { throw Issue(unlinked) }
                 return false
@@ -634,7 +659,7 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
             }
             return true
         } catch {
-            if current || restoring || (source == .purchase && state != .failed) {
+            if current || restoring || source == .sandboxCleanup || (source == .purchase && state != .failed) {
                 status = error.localizedDescription
             }
             if restoring { restoreProblem = status }
