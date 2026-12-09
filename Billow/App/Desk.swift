@@ -238,6 +238,7 @@ final class Desk: ObservableObject {
     }
     func foreground() async {
         guard started, drive.api.active else { return }
+        shop.retryUnmatchedOrders()
         openingGuideRequested = true
         guard !starting, !refreshingOpeningRights else { return }
         refreshingOpeningRights = true

@@ -162,6 +162,8 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
     private var startupRecovery: Task<Void, Never>?
     private var deliveries: Task<Void, Never>?
     private var timeout: Task<Void, Never>?
+    private var unmatched = Set<SKPaymentTransaction>()
+    private var matchRetry: Task<Void, Never>?
     private var restoreProblem: String?
     private let unlinked = "Sign in to the Billow account used for this purchase. If you switched devices, open Billow on your old device and allow iCloud Keychain to sync, then try again."
 
@@ -181,11 +183,14 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
             for tx in transactions { await self.handle(tx, source: .startup) }
         }
         startupRecovery = deliveries
-        enqueue { await self.retryUnsubmitted() }
+        enqueue { await self.recoverOrderJournal() }
     }
 
     func stop() {
         observing = false
+        matchRetry?.cancel()
+        matchRetry = nil
+        unmatched.removeAll()
         finishes.removeAll()
         queue.remove(self)
         startupRecovery?.cancel()
@@ -415,8 +420,9 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
     }
 
     private func token(for tx: SKPaymentTransaction) -> UUID? {
-        let username = tx.payment.applicationUsername ?? tx.original?.payment.applicationUsername
-        return username.flatMap(UUID.init(uuidString:))
+        if tx.transactionState == .restored,
+           let token = tx.original?.payment.applicationUsername.flatMap(UUID.init(uuidString:)) { return token }
+        return tx.payment.applicationUsername.flatMap(UUID.init(uuidString:))
     }
 
     private func order(for tx: SKPaymentTransaction, signed: StoreKit.Transaction? = nil) async throws -> Order? {
@@ -426,32 +432,40 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
         let token = token(for: tx) ?? signed?.appAccountToken
         let local = try orders().filter { $0.product == product && $0.user == drive.api.owner }
 
-        func matches(_ order: Order) -> Bool {
-            if let token, order.id != token { return false }
+        // Prefer an exact delivery or order token over a subscription-chain match. The same
+        // product and original ID may occur in several orders after switching away and back.
+        let deliveryID = signed.map { String($0.id) } ?? (tx.transactionState == .restored ? tx.original?.transactionIdentifier : id)
+        let exact = local.filter { order in
+            if let token, order.id != token, signed == nil { return false }
             if let id, order.acknowledged(id) || order.transactionID == id { return true }
-            if let original, order.originalID == original || order.transactionID == original { return true }
-            return order.transactionID == nil && token == order.id
+            if let deliveryID, order.acknowledged(deliveryID) || order.transactionID == deliveryID { return true }
+            return false
         }
-        let matchesHere = local.filter(matches)
-        if matchesHere.count == 1 { return matchesHere[0] }
-        guard matchesHere.isEmpty else { return nil }
+        if !exact.isEmpty { return exact.count == 1 ? exact[0] : nil }
+        if let token, let pending = local.first(where: { $0.id == token && $0.transactionID == nil && $0.failure == nil }) {
+            return pending
+        }
 
-        // A scheduled change may retain the old token at renewal. Require Apple's signed transaction
-        // to identify this exact queue item and the subscription chain owned when the switch began.
-        let switches = local.filter { $0.switchOriginal != nil && $0.transactionID == nil && $0.failure == nil }
-        if tx.transactionState == .purchased || tx.transactionState == .restored, !switches.isEmpty,
-           let id, let result = await StoreKit.Transaction.latest(for: product),
-           case .verified(let signed) = result, String(signed.id) == id, signed.productID == product,
-           signed.revocationDate == nil, signed.ownershipType == .purchased {
-            let eligible = switches.filter {
-                $0.switchOriginal == String(signed.originalID) && ($0.switchRequestedAt ?? .distantFuture) <= signed.purchaseDate
+        // A scheduled switch can retain the previous product's token. Match its actual
+        // purchase date and signed original ID, including when later renewals already exist.
+        if let signed, let original, signed.revocationDate == nil, signed.ownershipType == .purchased {
+            let switches = local.filter {
+                $0.switchOriginal == original && $0.transactionID == nil && $0.failure == nil
+                    && $0.switchRequestedAt.map { $0 <= signed.purchaseDate } == true
             }
-            if eligible.count == 1 { return eligible[0] }
+            if !switches.isEmpty { return switches.count == 1 ? switches[0] : nil }
         }
-
+        if let original {
+            let chain = local.filter {
+                ($0.originalID == original || $0.transactionID == original)
+                    && (token == nil || $0.id == token || (signed != nil && $0.switchOriginal == original))
+            }
+            if !chain.isEmpty { return chain.count == 1 ? chain[0] : nil }
+        }
 
         var keys: [String] = []
         if let id { keys.append(".transaction." + id) }
+        if let deliveryID, deliveryID != id { keys.append(".transaction." + deliveryID) }
         if let original {
             keys.append(".transaction." + original)
             keys.append(".original." + original + "." + product)
@@ -487,10 +501,13 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
         try Vault.put(orders().filter { $0.id != order.id }, name: journalKey)
     }
 
-    private func retryUnsubmitted() async {
+    private func recoverOrderJournal() async {
         do {
             for order in try orders() where order.user == drive.api.owner {
-                guard let failure = order.failure else { continue }
+                guard let failure = order.failure else {
+                    backUpBinding(order)
+                    continue
+                }
                 if queue.transactions.contains(where: { token(for: $0) == order.id }) { continue }
                 try await send(order, transaction: "", receipt: "", status: failure)
                 try Vault.put(orders().filter { $0.id != order.id }, name: journalKey)
@@ -539,7 +556,31 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
         queue.finishTransaction(tx)
     }
 
-    private enum DeliverySource { case startup, purchase, restore, observer }
+    // iCloud Keychain may deliver the account binding after StoreKit delivers the payment.
+    // Wait outside the delivery queue so other purchases and restore callbacks can proceed.
+    func retryUnmatchedOrders() {
+        guard observing, !unmatched.isEmpty, matchRetry == nil else { return }
+        matchRetry = Task {
+            defer { if !Task.isCancelled { matchRetry = nil } }
+            for delay in [2, 6, 15] {
+                do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+                guard observing, drive.api.active, !unmatched.isEmpty else { return }
+                enqueue {
+                    for tx in Array(self.unmatched) {
+                        if self.queue.transactions.contains(tx) {
+                            await self.handle(tx, source: .retry)
+                        } else {
+                            self.unmatched.remove(tx)
+                        }
+                    }
+                }
+                await deliveries?.value
+                if unmatched.isEmpty { return }
+            }
+        }
+    }
+
+    private enum DeliverySource { case startup, purchase, restore, observer, retry }
 
     private func signedTransaction(for tx: SKPaymentTransaction) async throws -> StoreKit.Transaction? {
         let id = tx.transactionState == .restored ? tx.original?.transactionIdentifier ?? tx.transactionIdentifier : tx.transactionIdentifier
@@ -582,19 +623,28 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
             processing = false
             if current && state != .purchasing { endCheckout() }
         }
+        let paid = state == .purchased || state == .restored
+        var needsMatch = paid
+        defer {
+            if needsMatch, observing, drive.api.active, queue.transactions.contains(tx) {
+                unmatched.insert(tx)
+                if source != .retry { retryUnmatchedOrders() }
+            }
+        }
         do {
             var linked = try await order(for: tx)
-            let paid = state == .purchased || state == .restored
             let replay = paid && !restoring && (source == .observer || source == .purchase)
                 && tx.transactionDate.map { $0 <= startedAt } == true
-            if linked == nil, paid, source == .startup || replay {
-                let signed = try await signedTransaction(for: tx)
+            var signed: StoreKit.Transaction?
+            if linked == nil, paid {
+                signed = try await signedTransaction(for: tx)
                 if let signed { linked = try await order(for: tx, signed: signed) }
                 let product = tx.payment.productIdentifier
-                if linked == nil, checkout == nil, !restoring, Term.allCases.contains(where: { $0.productID == product }),
+                if linked == nil, source == .startup || replay, checkout == nil, !restoring, Term.allCases.contains(where: { $0.productID == product }),
                    await isTestQueue(signed) {
                     try drive.api.check()
                     guard observing, queue.transactions.contains(tx) else { return false }
+                    needsMatch = false
                     finish(tx)
                     log.notice("Finished unmatched sandbox transaction for \(product, privacy: .public)")
                     return false
@@ -612,6 +662,9 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
                 return false
             }
             try drive.api.check()
+            needsMatch = false
+            let recoveredMatch = unmatched.remove(tx) != nil
+            if recoveredMatch, unmatched.isEmpty, restoreProblem == L(unlinked) { restoreProblem = nil }
             current = current || checkout == order.id
             switch state {
             case .purchasing, .deferred:
@@ -634,22 +687,30 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
                 }
                 return false
             }
-            guard let id = tx.transactionIdentifier, !id.isEmpty else { throw Issue.invalid }
-            let original = tx.original?.transactionIdentifier
+            let original = state == .restored ? tx.original?.transactionIdentifier : nil
+            guard let id = tx.transactionIdentifier ?? original, !id.isEmpty else { throw Issue.invalid }
+            let deliveryID = original ?? id
             let alreadyConfirmed = order.acknowledged(id) || (state == .restored && original.map(order.acknowledged) == true)
             if !alreadyConfirmed {
                 order.queueTransaction = order.transactionID ?? original ?? id
-                order.queueOriginal = order.originalID ?? order.switchOriginal ?? original ?? id
+                order.queueOriginal = signed.map { String($0.originalID) } ?? order.originalID ?? order.switchOriginal ?? deliveryID
                 try update(order)
                 backUpBinding(order)
-                try await send(order, transaction: id, receipt: verificationData(), status: "purchased")
+                try await send(order, transaction: deliveryID, receipt: verificationData(), status: "purchased")
                 order.confirmed = (order.confirmed ?? []).union([id])
                 if state == .restored, let original { order.confirmed?.insert(original) }
                 order.failure = nil
                 try update(order)
             }
             finish(tx)
-            if alreadyConfirmed { return false }
+            if alreadyConfirmed {
+                if recoveredMatch, status == L(unlinked) {
+                    let active = try await drive.rights()
+                    try drive.api.check()
+                    if unmatched.isEmpty { status = active ? L("Plus is active.") : nil }
+                }
+                return false
+            }
             let active = (try? await drive.rights()) == true
             try drive.api.check()
             status = L(active ? "Plus is active." : "Purchase confirmed. Your membership is updating.")
@@ -699,16 +760,10 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
         restoreProblem = nil
         status = nil
         enqueue {
-            await self.retryUnsubmitted()
+            await self.recoverOrderJournal()
             for tx in self.queue.transactions { await self.handle(tx, source: .restore) }
         }
         await deliveries?.value
-        guard observing, drive.api.active, restoring else { return }
-        if (try? await drive.rights()) == true {
-            status = L("Plus is active.")
-            restoring = false
-            return
-        }
         guard observing, drive.api.active, restoring else { return }
         startTimeout()
         queue.restoreCompletedTransactions()
@@ -716,7 +771,10 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
 
     nonisolated func paymentQueue(_ queue: SKPaymentQueue, removedTransactions transactions: [SKPaymentTransaction]) {
         Task { @MainActor in
-            for tx in transactions { finishes.removeValue(forKey: tx) }
+            for tx in transactions {
+                finishes.removeValue(forKey: tx)
+                unmatched.remove(tx)
+            }
             log.notice("StoreKit removed \(transactions.count) finished transactions from the queue.")
         }
     }

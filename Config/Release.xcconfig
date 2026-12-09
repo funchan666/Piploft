@@ -1,2 +1,2 @@
-#include "Testing.xcconfig"
+#include "Production.xcconfig"
 #include? "Release.local.xcconfig"
