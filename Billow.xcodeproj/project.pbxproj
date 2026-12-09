@@ -45,7 +45,6 @@
 		20DCF5D4C8248F2012C0DCE2 /* AccountStorage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccountStorage.swift; sourceTree = "<group>"; };
 		25E90DDB4FEA2492AE7EA668 /* Common.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Common.xcconfig; sourceTree = "<group>"; };
 		2EA81F3B5B633BF8920BA4D3 /* Panels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Panels.swift; sourceTree = "<group>"; };
-		2F53A03FEE277E5BABE2E600 /* zh-Hans */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hans"; path = "zh-Hans.lproj/Localizable.strings"; sourceTree = "<group>"; };
 		3163F5E52CA1ADFC1F73864F /* Entries.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Entries.swift; sourceTree = "<group>"; };
 		36F828D07E6EE14BA58FC46D /* StorageReport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StorageReport.swift; sourceTree = "<group>"; };
 		3D491F70C94039946849C5E7 /* ShareScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareScreen.swift; sourceTree = "<group>"; };
@@ -84,7 +83,6 @@
 		ED7075542BEC6D0CB640A22B /* pt */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = pt; path = pt.lproj/InfoPlist.strings; sourceTree = "<group>"; };
 		EE8BBD83771CA00D2A196381 /* LinkInbox.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LinkInbox.swift; sourceTree = "<group>"; };
 		FF6CFEBA991563DA21003B7E /* ar */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = ar; path = ar.lproj/InfoPlist.strings; sourceTree = "<group>"; };
-		FF7A525A8E088F12CCA13338 /* zh-Hans */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hans"; path = "zh-Hans.lproj/InfoPlist.strings"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -286,7 +284,6 @@
 				ja,
 				ko,
 				pt,
-				"zh-Hans",
 			);
 			mainGroup = BE64594A98DAAF0CDF79D9D5;
 			minimizedProjectReferenceProxies = 1;
@@ -358,7 +355,6 @@
 				0096175FFD30A226ACE542C2 /* ja */,
 				065920CD60EE408924C0CC2C /* ko */,
 				ED7075542BEC6D0CB640A22B /* pt */,
-				FF7A525A8E088F12CCA13338 /* zh-Hans */,
 			);
 			name = InfoPlist.strings;
 			sourceTree = "<group>";
@@ -373,7 +369,6 @@
 				5775088A4767A564C863CADA /* ja */,
 				E8226D37ABFC6970DC6C8989 /* ko */,
 				70562BE5ACFC96B972A45882 /* pt */,
-				2F53A03FEE277E5BABE2E600 /* zh-Hans */,
 			);
 			name = Localizable.strings;
 			sourceTree = "<group>";

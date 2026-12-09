@@ -5,7 +5,7 @@ options:
   deploymentTarget:
     iOS: "17.0"
   developmentLanguage: en
-  knownRegions: [en, zh-Hans, ja, ko, id, pt, ar, es, Base]
+  knownRegions: [en, ja, ko, id, pt, ar, es, Base]
 configs:
   Debug: debug
   Release: release

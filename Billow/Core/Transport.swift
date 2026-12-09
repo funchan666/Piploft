@@ -44,7 +44,7 @@ enum Settings {
 enum AppLanguage {
     static let preferenceKey = "billow.language"
     static let defaultCode = "en"
-    static let supported = ["en", "zh-Hans", "ja", "ko", "id", "pt", "es", "ar"]
+    static let supported = ["en", "ja", "ko", "id", "pt", "es", "ar"]
     static var selection: String { UserDefaults.standard.string(forKey: preferenceKey) ?? defaultCode }
     private static let originalArguments = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
     private static let systemLanguages = UserDefaults.standard.stringArray(forKey: "AppleLanguages") ?? Locale.preferredLanguages

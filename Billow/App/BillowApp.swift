@@ -12,6 +12,10 @@ enum BillowLaunch {
                 defaults.set(previous, forKey: key)
             }
         }
+        let language = AppLanguage.selection
+        if !language.isEmpty && !AppLanguage.supported.contains(language) {
+            defaults.set(AppLanguage.defaultCode, forKey: AppLanguage.preferenceKey)
+        }
         AppLanguage.applyToNativeControls()
         BillowApp.main()
     }

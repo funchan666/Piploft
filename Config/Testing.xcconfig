@@ -1,3 +1,2 @@
 #include "Common.xcconfig"
-DEVELOPMENT_TEAM = JPTS6M4T5B
 #include? "Testing.local.xcconfig"
