@@ -600,7 +600,7 @@
 			repositoryURL = "https://github.com/google/GoogleSignIn-iOS.git";
 			requirement = {
 				kind = exactVersion;
-				version = 9.1.0;
+				version = 9.2.0;
 			};
 		};
 		716DB69B40844D8E6B5C8EA0 /* XCRemoteSwiftPackageReference "swift-package-manager-google-mobile-ads" */ = {

@@ -9,7 +9,7 @@ options:
 packages:
   GoogleSignIn:
     url: https://github.com/google/GoogleSignIn-iOS.git
-    exactVersion: 9.1.0
+    exactVersion: 9.2.0
   MobileAds:
     url: https://github.com/googleads/swift-package-manager-google-mobile-ads.git
     exactVersion: 13.11.0
