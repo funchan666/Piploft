@@ -4,7 +4,7 @@
 
 ## 测试环境
 
-在 Xcode 中选择共享 Scheme **Billow Testing** 即可使用 Ecloud 测试环境。运行使用 Debug，归档使用 Release，两者都读取 [Testing.xcconfig](Config/Testing.xcconfig)。X 和邮箱的测试参数可在本机的 `Config/Testing.local.xcconfig` 补充。
+在 Xcode 中选择共享 Scheme **billow** 即可使用 Ecloud 测试环境。运行使用 Debug，归档使用 Release，两者都读取 [Testing.xcconfig](Config/Testing.xcconfig)。X 和邮箱的测试参数可在本机的 `Config/Testing.local.xcconfig` 补充。
 
 | 配置项 | 当前值 |
 | --- | --- |
@@ -19,7 +19,7 @@
 | 广告 | Google iOS 示例 App ID `ca-app-pub-3940256099942544~1458002511` 及开屏、插页、激励测试广告位 |
 | 服务条款、隐私政策、官网、注销接口 | 本包地址待提供，配置项在 [Common.xcconfig](Config/Common.xcconfig) |
 
-原有 `Piploft` Scheme 也连接同一测试服，应用产物为 `Billow.app`。测试配置向 Flow 上报新购和恢复购买时使用 `sandBoxTest: true`。Apple 沙盒购买联调需要 App Store Connect 和 Flow 测试后台登记相同商品。`Piploft Local StoreKit` 另配有 [Xcode 本地订阅目录](Config/Piploft.storekit)。本地参考价和 Flow 下单金额分别配置，客户端在后台核实权益后开通会员。
+应用产物为 `Billow.app`。测试配置向 Flow 上报新购和恢复购买时使用 `sandBoxTest: true`。Apple 沙盒购买联调需要 App Store Connect 和 Flow 测试后台登记相同商品。`billow Local StoreKit` 另配有 [Xcode 本地订阅目录](Config/Piploft.storekit)。本地参考价和 Flow 下单金额分别配置，客户端在后台核实权益后开通会员。
 
 客户端向测试服请求 `release-package/getV2` 时发送 `name=Billow`、`platform=IOS` 和当前版本 `1.2.0`。测试后台按同名 `Billow` 配置发行记录。
 
