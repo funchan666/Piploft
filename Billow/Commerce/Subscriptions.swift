@@ -356,9 +356,8 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
                 try await reportUnsubmitted(order)
                 throw Issue("Your store changed. Try again.")
             }
-            if queue.transactions.contains(where: { $0.payment.productIdentifier == id }) {
+            if await processExistingPayment(for: id) {
                 try await reportUnsubmitted(order)
-                _ = await processExistingPayment(for: id)
                 return
             }
             try drive.api.check()
@@ -484,52 +483,61 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
     }
 
     private func processExistingPayment(for product: String) async -> Bool {
-        let existing = queue.transactions.filter { $0.payment.productIdentifier == product }
+        // Failed payments are reported by the observer or restore. They cannot charge again.
+        let existing = queue.transactions.filter { $0.payment.productIdentifier == product && $0.transactionState != .failed }
         guard !existing.isEmpty else { return false }
-        status = L("The purchase is awaiting confirmation.")
+        var holdCheckout = false
         enqueue {
-            for tx in existing { await self.handle(tx, userInitiated: true) }
+            for tx in existing {
+                if await self.handle(tx, source: .purchase) { holdCheckout = true }
+            }
         }
         await deliveries?.value
-        return true
+        return holdCheckout
     }
 
-    private func handle(_ tx: SKPaymentTransaction, userInitiated: Bool) async {
-        guard observing, drive.api.active, queue.transactions.contains(tx) else { return }
+    private enum DeliverySource { case purchase, restore, observer }
+
+    // True when this account's existing payment still needs attention or was just delivered.
+    @discardableResult
+    private func handle(_ tx: SKPaymentTransaction, source: DeliverySource) async -> Bool {
+        guard observing, drive.api.active, queue.transactions.contains(tx) else { return false }
         let state = tx.transactionState
         var current = checkout != nil && token(for: tx) == checkout
             && (switchTarget == nil || switchTarget?.id == tx.payment.productIdentifier)
-        switch state {
-        case .purchasing: return
-        case .deferred:
-            if current { endCheckout() }
-            if current || userInitiated { status = L("Waiting for Apple approval.") }
-            return
-        case .failed, .purchased, .restored: break
-        @unknown default: return
-        }
-
-        processing = true
+        if state == .purchasing && source != .purchase { return false }
         defer {
             processing = false
-            if current { endCheckout() }
+            if current && state != .purchasing { endCheckout() }
         }
         do {
             guard var order = try await order(for: tx) else {
                 log.notice("StoreKit queue transaction has no matching order in this account.")
-                if current || userInitiated || restoring { throw Issue(unlinked) }
-                return
+                if current || source == .restore || restoring { throw Issue(unlinked) }
+                return false
             }
             try drive.api.check()
             current = current || checkout == order.id
+            switch state {
+            case .purchasing, .deferred:
+                if current || source != .observer {
+                    status = L(state == .deferred ? "Waiting for Apple approval." : "The purchase is awaiting confirmation.")
+                }
+                return true
+            case .failed, .purchased, .restored: break
+            @unknown default: return true
+            }
+            processing = true
             if state == .failed {
                 let canceled = (tx.error as? SKError)?.code == .paymentCancelled
                 try await send(order, transaction: tx.transactionIdentifier ?? "", receipt: verificationData(),
                                status: canceled ? "canceled" : "error")
                 queue.finishTransaction(tx)
                 try Vault.put(orders().filter { $0.id != order.id }, name: journalKey)
-                status = canceled ? L("Purchase cancelled.") : (tx.error?.localizedDescription ?? Issue.invalid.localizedDescription)
-                return
+                if current || restoring {
+                    status = canceled ? L("Purchase cancelled.") : (tx.error?.localizedDescription ?? Issue.invalid.localizedDescription)
+                }
+                return false
             }
             guard let id = tx.transactionIdentifier, !id.isEmpty else { throw Issue.invalid }
             let original = tx.original?.transactionIdentifier
@@ -546,10 +554,11 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
                 try update(order)
             }
             queue.finishTransaction(tx)
+            if alreadyConfirmed { return false }
             let active = (try? await drive.rights()) == true
             try drive.api.check()
             status = L(active ? "Plus is active." : "Purchase confirmed. Your membership is updating.")
-            if state == .purchased && !alreadyConfirmed && (checkout == order.id || (userInitiated && !restoring)) {
+            if state == .purchased && (checkout == order.id || source == .purchase) {
                 var message = L(active ? "Purchase successful. Billow Plus is active." : "Purchase confirmed. Your membership is updating.")
                 if let target = switchTarget, let original = order.switchOriginal {
                     message = L("Apple confirmed your plan change.")
@@ -560,10 +569,14 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
                 }
                 if completion == nil && drive.api.active { completion = Completion(message: message) }
             }
+            return true
         } catch {
-            status = error.localizedDescription
+            if current || restoring || (source == .purchase && state != .failed) {
+                status = error.localizedDescription
+            }
             if restoring { restoreProblem = status }
             log.error("StoreKit queue transaction still needs confirmation.")
+            return state != .failed
         }
     }
 
@@ -592,7 +605,7 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
         status = nil
         enqueue {
             await self.retryUnsubmitted()
-            for tx in self.queue.transactions { await self.handle(tx, userInitiated: true) }
+            for tx in self.queue.transactions { await self.handle(tx, source: .restore) }
         }
         await deliveries?.value
         guard observing, drive.api.active, restoring else { return }
@@ -609,7 +622,7 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
     nonisolated func paymentQueue(_ queue: SKPaymentQueue, updatedTransactions transactions: [SKPaymentTransaction]) {
         Task { @MainActor in
             enqueue {
-                for tx in transactions { await self.handle(tx, userInitiated: false) }
+                for tx in transactions { await self.handle(tx, source: .observer) }
             }
         }
     }
