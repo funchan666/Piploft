@@ -1,0 +1,27 @@
+// Values here are public client configuration. Never put OAuth secrets in the app.
+// Ecloud's test release lookup and the OAuth redirect are independent of the public name.
+PIP_NAME = Piploft
+PIP_PACKAGE = $(PRODUCT_BUNDLE_IDENTIFIER)
+PIP_SCHEME = piploft
+PIP_SHARE_SCHEME = billow
+PIP_CLOUD_PREFIX = /app-api/ecloud
+PIP_GOOGLE_IOS =
+PIP_GOOGLE_WEB =
+PIP_GOOGLE_CALLBACK = piploft-google-unconfigured
+PIP_X_CLIENT =
+PIP_X_EXCHANGE =
+PIP_EMAIL_SEND =
+PIP_EMAIL_LOGIN =
+PIP_EMAIL_REGISTER =
+PIP_DELETE_ACCOUNT =
+PIP_MONTH_ID =
+PIP_YEAR_ID =
+PIP_MONTH_PRICE =
+PIP_YEAR_PRICE =
+PIP_PRICE_CURRENCY =
+PIP_MONTH_ORDER_USD =
+PIP_YEAR_ORDER_USD =
+PIP_TERMS =
+PIP_PRIVACY =
+PIP_WEBSITE =
+PIP_AD_APP =

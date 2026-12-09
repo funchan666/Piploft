@@ -1,0 +1,62 @@
+{
+  "identifier": "BC27FA86-F1F8-4ACA-A528-0DC765145767",
+  "nonRenewingSubscriptions": [],
+  "products": [],
+  "settings": {
+    "_locale": "en_US",
+    "_storefront": "USA"
+  },
+  "subscriptionGroups": [
+    {
+      "id": "8AE3551A",
+      "localizations": [],
+      "name": "Billow Plus Test",
+      "subscriptions": [
+        {
+          "adHocOffers": [],
+          "codeOffers": [],
+          "displayPrice": "4.99",
+          "familyShareable": false,
+          "groupNumber": 1,
+          "internalID": "E45B3C64",
+          "localizations": [
+            {
+              "description": "10 TB cloud storage and ad-free browsing.",
+              "displayName": "Billow Plus Monthly",
+              "locale": "en_US"
+            }
+          ],
+          "productID": "com.piploft.testing.plus.month",
+          "recurringSubscriptionPeriod": "P1M",
+          "referenceName": "Billow Plus month",
+          "subscriptionGroupID": "8AE3551A",
+          "type": "RecurringSubscription"
+        },
+        {
+          "adHocOffers": [],
+          "codeOffers": [],
+          "displayPrice": "39.99",
+          "familyShareable": false,
+          "groupNumber": 1,
+          "internalID": "E8CC65E7",
+          "localizations": [
+            {
+              "description": "10 TB cloud storage and ad-free browsing.",
+              "displayName": "Billow Plus Yearly",
+              "locale": "en_US"
+            }
+          ],
+          "productID": "com.piploft.testing.plus.year",
+          "recurringSubscriptionPeriod": "P1Y",
+          "referenceName": "Billow Plus year",
+          "subscriptionGroupID": "8AE3551A",
+          "type": "RecurringSubscription"
+        }
+      ]
+    }
+  ],
+  "version": {
+    "major": 3,
+    "minor": 0
+  }
+}

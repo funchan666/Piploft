@@ -1,0 +1,15 @@
+#include "Common.xcconfig"
+// Shared test identity from the supplied third-party sign-in contract.
+PRODUCT_BUNDLE_IDENTIFIER = com.smartplay.iaptest.dev
+PIP_PACKAGE = com.smartplay.iaptest.dev
+PIP_HOST = devapi.io-jp.com
+PIP_AD_APP = ca-app-pub-3940256099942544~1458002511
+PIP_MONTH_ID = com.piploft.testing.plus.month
+PIP_YEAR_ID = com.piploft.testing.plus.year
+PIP_MONTH_PRICE = 4.99
+PIP_YEAR_PRICE = 39.99
+PIP_PRICE_CURRENCY = USD
+// Local test catalogue amounts. The Flow test tenant must register the SKU and its order amount for end-to-end purchases.
+PIP_MONTH_ORDER_USD = 4.99
+PIP_YEAR_ORDER_USD = 39.99
+#include? "Testing.local.xcconfig"

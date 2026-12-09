@@ -1,0 +1,2 @@
+#include "Testing.xcconfig"
+#include? "Debug.local.xcconfig"

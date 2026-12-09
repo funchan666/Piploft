@@ -1,0 +1,229 @@
+import Foundation
+import UniformTypeIdentifiers
+
+enum FileKind: String, Codable {
+    case folder, video, image, document
+    static func resolve(_ name: String, mime: String? = nil, stream: URL? = nil) -> Self {
+        let ext = (name as NSString).pathExtension.lowercased()
+        let type = mime.flatMap { UTType(mimeType: $0) } ?? UTType(filenameExtension: ext)
+        if type?.conforms(to: .image) == true { return .image }
+        if type?.conforms(to: .movie) == true || ext == "m3u8" || stream != nil { return .video }
+        return .document
+    }
+}
+
+struct Entry: Hashable, Codable, Identifiable {
+    var id: String
+    var name: String
+    var kind: FileKind
+    var size: Int64?
+    var node: Int64?
+    var parent: Int64?
+    var source: String?
+    var virtual: String?
+    var personal = false
+    var childrenSyncStatus: Int64?
+    var created: Date?
+    var stream: URL?
+    var original: URL?
+    var preview: URL?
+    var cover: URL?
+    var sort: String?
+    var ancestors: [String] = []
+
+    static func cloud(_ row: Object) throws -> Self {
+        guard let id = Wire.count(row["id"]), id > 0, let parent = Wire.count(row["parentId"]),
+            let folder = Wire.bool(row["isFolder"]),
+            let name = Wire.string(row["customName"]) ?? Wire.string(row["name"])
+        else { throw Issue.invalid }
+        let rawSource = Wire.string(row["externalLinks"])
+        let code = Links.code(rawSource)
+        if rawSource != nil && code == nil { throw Issue.invalid }
+        let stream = Wire.url(row["m3u8Url"])
+        return Self(
+            id: "c\(id)", name: name,
+            kind: folder ? .folder : .resolve(name, mime: Wire.string(row["mimeType"]), stream: stream),
+            size: Wire.count(row["fileSize"]), node: id, parent: parent, source: code,
+            personal: folder && code == nil && Wire.string(row["flowNetDiskId"]) == nil
+                && Wire.count(row["childrenSyncStatus"]) != 1,
+            childrenSyncStatus: Wire.count(row["childrenSyncStatus"]),
+            created: Wire.date(row["createTime"]), stream: stream, original: Wire.url(row["fileUrl"]),
+            preview: Wire.url(row["previewUrl"]), cover: Wire.url(row["coverImage"]))
+    }
+    static func shared(_ row: Object, requested: String? = nil, requireMatch: Bool = false) throws -> Self {
+        let disk = row["netDiskInfo"] as? Object ?? row
+        let ad = row["advertisementInfo"] as? Object
+        let extra = row["extraInfo"] as? Object
+        if let end = Wire.date(ad?["expireTime"]), end < Date() { throw Issue("This share has expired.") }
+        guard let folder = Wire.bool(disk["isFolder"]) else { throw Issue.invalid }
+        let virtual = Links.code(Wire.string(disk["landingPage"]))
+        let aliases = [
+            virtual, Links.code(Wire.string(ad?["externalLinks"])), Links.code(Wire.string(row["externalLinks"])),
+            folder ? Links.code(Wire.string(extra?["externalLinks"])) : nil,
+        ].compactMap { $0 }
+        if let requested, (requireMatch || !aliases.isEmpty) && !aliases.contains(requested) { throw Issue.invalid }
+        guard let key = virtual ?? requested ?? aliases.first ?? Wire.string(disk["id"]) else { throw Issue.invalid }
+        let name = Wire.string(disk["name"])
+        let title =
+            name == nil || (folder && name == "ROOT")
+            ? Wire.string(row["folderName"]) ?? Wire.string(extra?["channelName"]) ?? L("Shared files") : name!
+        let stream = Wire.url(disk["m3u8Url"])
+        let urls = [Wire.url(disk["fileUrl"]), Wire.url(disk["originUrl"])].compactMap { $0 }
+        return Self(
+            id: "s:" + key, name: title,
+            kind: folder ? .folder : .resolve(title, mime: Wire.string(disk["mimeType"]), stream: stream),
+            size: Wire.count(disk["fileSize"]), source: virtual ?? requested ?? aliases.first, virtual: virtual,
+            created: Wire.date(disk["createTime"]), stream: stream,
+            original: urls.first { $0.pathExtension.lowercased() != "m3u8" } ?? urls.first,
+            preview: Wire.url(disk["previewUrl"]), cover: Wire.url(disk["coverImage"]) ?? Wire.url(row["cover"]),
+            sort: Wire.string(extra?["sortOrder"]))
+    }
+    static func local(name: String, file: URL) -> Self {
+        Self(
+            id: UUID().uuidString, name: name, kind: .resolve(name),
+            size: (try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init), created: Date())
+    }
+    var displaySize: String { size.map(formatBytes) ?? L("Size unavailable") }
+}
+func formatBytes(_ bytes: Int64) -> String {
+    ByteCountFormatStyle(style: .decimal, spellsOutZero: false, locale: appLocale).format(bytes)
+}
+struct Paged {
+    var rows: [Entry]
+    var total: Int
+}
+struct HitPage {
+    var hits: [Entry]
+    var cursor: String?
+    var feed: String?
+}
+
+@MainActor
+struct DriveReader {
+    let api: API
+    let pageSize = 80
+    var package: String { Settings.value("package") ?? "" }
+
+    func detail(_ code: String) async throws -> Entry? {
+        let raw = try await api.call(
+            Settings.cloud("land-page/info_by_links"), query: ["externalLinks": code, "packageName": package])
+        if raw is NSNull { return nil }
+        guard let row = raw as? Object else { throw Issue.invalid }
+        return try Entry.shared(row, requested: code)
+    }
+    func fallback(_ code: String) async throws -> Entry? {
+        let raw = try await api.call(
+            Settings.cloud("land-page/info_by_links_list"), "POST",
+            body: [["externalLinks": code, "packageName": package]])
+        guard let rows = raw as? [Object] else { return nil }
+        return rows.compactMap { try? Entry.shared($0, requested: code, requireMatch: true) }.first
+    }
+    func page(_ route: String, query: [String: String], number: Int, share: Bool) async throws -> Paged {
+        var args = query
+        args["pageNo"] = String(number)
+        args["pageSize"] = String(pageSize)
+        args["packageName"] = package
+        let result = try await api.call(Settings.cloud(route), query: args)
+        guard let data = result as? Object, let raw = data["list"] as? [Object], let count = Wire.count(data["total"]),
+            let total = Int(exactly: count), raw.count <= pageSize, raw.count <= total
+        else { throw Issue.invalid }
+        let rows = try raw.map { share ? try Entry.shared($0) : try Entry.cloud($0) }
+        return Paged(rows: rows, total: total)
+    }
+    // Pages are requested in small windows. Subsequent pages can finish in any order.
+    func all(_ route: String, query: [String: String], share: Bool, received: (([Entry]) -> Void)? = nil) async throws
+        -> [Entry]
+    {
+        let first = try await page(route, query: query, number: 1, share: share)
+        let pageCount = first.total == 0 ? 1 : 1 + (first.total - 1) / pageSize
+        var rows = first.rows
+        received?(first.rows)
+        if pageCount > 1 {
+            guard first.rows.count == pageSize else { throw Issue.invalid }
+            for start in stride(from: 2, through: pageCount, by: 4) {
+                let pages = try await withThrowingTaskGroup(of: (Int, Paged).self) { group in
+                    for i in start...min(pageCount, start + 3) {
+                        group.addTask { (i, try await self.page(route, query: query, number: i, share: share)) }
+                    }
+                    var replies: [(Int, Paged)] = []
+                    for try await value in group { replies.append(value) }
+                    return replies.sorted { $0.0 < $1.0 }
+                }
+                for (_, chunk) in pages {
+                    guard chunk.total == first.total else { throw Issue("The folder changed. Refresh and try again.") }
+                    rows.append(contentsOf: chunk.rows)
+                    received?(chunk.rows)
+                }
+            }
+        }
+        guard rows.count == first.total else { throw Issue.invalid }
+        var seen = Set<String>()
+        let unique = rows.filter { seen.insert($0.id).inserted }
+        if !share && unique.count != rows.count { throw Issue.invalid }
+        return unique
+    }
+    func tree(parent: Int64? = nil, keyword: String? = nil) async throws -> [Entry] {
+        var q: [String: String] = [:]
+        if let parent { q["parentId"] = String(parent) }
+        if let keyword { q["keyword"] = keyword }
+        return try await all("resource/tree/page", query: q, share: false)
+    }
+    func children(_ folder: Entry, received: (([Entry]) -> Void)? = nil) async throws -> [Entry] {
+        guard folder.kind == .folder, let code = folder.source else { throw Issue.invalid }
+        var query = ["externalLinks": code]
+        query["sortOrder"] = folder.sort
+        let ancestry = folder.ancestors + [folder.virtual ?? code]
+        func withParents(_ rows: [Entry]) -> [Entry] {
+            rows.map { row in
+                var child = row
+                child.ancestors = ancestry
+                return child
+            }
+        }
+        let page = try await all("land-page/list_by_links_page", query: query, share: true) { chunk in
+            received?(withParents(chunk))
+        }
+        return withParents(page)
+    }
+    func verifiedSizes(_ codes: [String]) async throws -> [String: Int64] {
+        var sizes: [String: Int64] = [:]
+        for start in stride(from: 0, to: codes.count, by: 40) {
+            let slice = codes[start..<min(start + 40, codes.count)]
+            let raw = try await api.call(
+                Settings.cloud("land-page/info_by_links_list"), "POST",
+                body: slice.map { ["externalLinks": $0, "packageName": package] })
+            guard let rows = raw as? [Object] else { continue }
+            for row in rows {
+                guard let entry = try? Entry.shared(row), entry.kind != .folder, let bytes = entry.size else {
+                    continue
+                }
+                let ad = row["advertisementInfo"] as? Object
+                let aliases = [
+                    entry.virtual, Links.code(Wire.string(ad?["externalLinks"])),
+                    Links.code(Wire.string(row["externalLinks"])),
+                ]
+                for code in aliases.compactMap({ $0 }) where slice.contains(code) { sizes[code] = bytes }
+            }
+        }
+        return sizes
+    }
+    func search(_ text: String, cursor: String? = nil, feed: String? = nil) async throws -> HitPage {
+        var args = ["userId": api.owner, "query": text, "pageSize": String(pageSize), "packageName": package]
+        args["cursor"] = cursor
+        args["feedId"] = feed
+        let raw = try await api.call(Settings.cloud("search-check"), query: args)
+        if raw is NSNull { return HitPage(hits: []) }
+        guard let data = raw as? Object, let list = data["list"] as? [Object], let more = Wire.bool(data["hasMore"])
+        else { throw Issue.invalid }
+        let hits = try list.map { row -> Entry in
+            if row["isFolder"] != nil || row["netDiskInfo"] != nil { return try Entry.shared(row) }
+            guard let code = Links.code(Wire.string(row["shortLink"])) else { throw Issue.invalid }
+            return Entry(
+                id: "hit:" + code, name: Wire.string(row["videoName"]) ?? L("Shared files"), kind: .video,
+                size: Wire.count(row["fileSize"]), source: code, cover: Wire.url(row["coverUrl"]))
+        }
+        let next = more ? Wire.string(data["nextCursor"]) : nil
+        guard !more || (!hits.isEmpty && next != nil && next != cursor) else { throw Issue.invalid }
+        return HitPage(hits: hits, cursor: next, feed: Wire.string(data["feedId"]) ?? feed)
+    }
+}
