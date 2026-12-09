@@ -4,16 +4,41 @@ import UniformTypeIdentifiers
 
 private enum FileLocation: CaseIterable, Hashable { case cloud, device }
 
+private enum DirectoryOrder: CaseIterable {
+    case original, name, largest
+
+    var title: String {
+        switch self {
+        case .original: L("Original order")
+        case .name: L("File name")
+        case .largest: L("Largest first")
+        }
+    }
+
+    func arrange(_ rows: [Entry]) -> [Entry] {
+        switch self {
+        case .original: return rows
+        case .name:
+            return rows.sorted {
+                $0.name.compare($1.name, options: [.numeric, .caseInsensitive, .diacriticInsensitive],
+                                range: nil, locale: appLocale) == .orderedAscending
+            }
+        case .largest:
+            return rows.sorted { ($0.size ?? -1) > ($1.size ?? -1) }
+        }
+    }
+}
+
 struct FilesScreen: View {
     @EnvironmentObject var desk: Desk
     @State private var location = FileLocation.cloud
     @State private var refresh = 0
     var body: some View {
-        Column {
-            PageHead(title: L("Files"))
+        Column(header: ShelfHeader(showsSearch: true) {
             ViewSwitcher(values: FileLocation.allCases, selection: $location) {
                 L($0 == .cloud ? "My drive" : "On this device")
             }
+        }) {
             if location == .cloud {
                 CloudDirectory(parent: 0, refresh: refresh, visible: desk.tab == .files)
             } else {
@@ -29,7 +54,7 @@ struct CloudScreen: View {
     @State private var refresh = 0
     var body: some View {
         Column {
-            PageHead(title: title, back: true)
+            PageHead(title: title)
             CloudDirectory(parent: parent, refresh: refresh, visible: true)
         }.refreshable { refresh += 1 }
     }
@@ -45,6 +70,7 @@ private struct CloudDirectory: View {
     @State private var problem: String?
     @State private var loading = true
     @State private var retry = 0
+    @State private var order: DirectoryOrder = .original
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -65,12 +91,27 @@ private struct CloudDirectory: View {
                     detail: L("Create a folder or save files from a share."),
                     actionTitle: L("New folder"), action: createFolder)
             } else {
-                SectionLine(title: L("Cloud files"), action: L("New folder"), run: createFolder)
+                if rows.count > 1 {
+                    HStack(alignment: .firstTextBaseline, spacing: 12) {
+                        TextAction(L("Sort by") + " · " + order.title) {
+                            desk.note(L("Sort by"), "", DirectoryOrder.allCases.map { option in
+                                Choice(option.title, primary: option == order) {
+                                    order = option
+                                    desk.panel = nil
+                                }
+                            } + [desk.cancel])
+                        }
+                        Spacer(minLength: 0)
+                        TextAction(L("New folder"), createFolder)
+                    }
+                } else {
+                    SectionLine(title: L("Cloud files"), action: L("New folder"), run: createFolder)
+                }
                 if let problem { Problem(message: problem) { retry += 1 } }
                 if loading { ProgressMessage(line: L("Loading files…")) }
             }
             LazyVStack(spacing: 0) {
-                ForEach(rows) { row in
+                ForEach(order.arrange(rows)) { row in
                     EntryRow(
                         item: row, subtitle: locked(row) ? L("Locked") + " · " + row.displaySize : row.displaySize,
                         open: { open(row) }, trailing: { desk.folderOptions(row) })
@@ -143,7 +184,7 @@ private struct PickedMedia: Transferable {
 struct LocalScreen: View {
     var body: some View {
         Column {
-            PageHead(title: L("On this device"), back: true)
+            PageHead(title: L("On this device"))
             LocalDirectory()
         }
     }
@@ -259,13 +300,13 @@ struct TransfersScreen: View {
     private var completed: [Transfer] { device.book.transfers.filter { $0.state == .complete } }
     private var queued: [Transfer] { device.book.transfers.filter { $0.state != .complete } }
     var body: some View {
-        Column {
-            PageHead(title: L("Transfers"))
+        Column(header: ShelfHeader {
             ViewSwitcher(values: TransferScope.allCases, selection: $scope) { scope in
                 let rows = scope == .queue ? queued : completed
                 let name = L(scope == .queue ? "Queue" : "Completed")
                 return rows.isEmpty ? name : name + " · " + String(rows.count)
             }
+        }) {
             if let issue = device.error { Text(verbatim: issue).font(.subheadline).foregroundStyle(Color.ember) }
             if scope == .queue {
                 if queued.isEmpty {

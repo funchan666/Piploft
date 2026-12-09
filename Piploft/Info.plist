@@ -30,6 +30,8 @@
 			</array>
 		</dict>
 		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
 			<key>CFBundleURLName</key>
 			<string>Google</string>
 			<key>CFBundleURLSchemes</key>
@@ -56,6 +58,8 @@
 	<true/>
 	<key>GIDClientID</key>
 	<string>$(PIP_GOOGLE_IOS)</string>
+	<key>GIDServerClientID</key>
+	<string>$(PIP_GOOGLE_WEB)</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Save a video you choose from Billow to your photo library.</string>
 	<key>Piploft</key>
@@ -74,12 +78,6 @@
 		<string>$(PIP_EMAIL_SEND)</string>
 		<key>forceSandboxReceipts</key>
 		<string>$(PIP_FORCE_SANDBOX_RECEIPTS)</string>
-		<key>googleCallback</key>
-		<string>$(PIP_GOOGLE_CALLBACK)</string>
-		<key>googleIOS</key>
-		<string>$(PIP_GOOGLE_IOS)</string>
-		<key>googleWeb</key>
-		<string>$(PIP_GOOGLE_WEB)</string>
 		<key>host</key>
 		<string>$(PIP_HOST)</string>
 		<key>monthID</key>

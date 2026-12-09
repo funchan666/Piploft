@@ -40,6 +40,7 @@ struct InboxLink: Codable, Identifiable {
     var title: String?
     let added: Date
     var sourceTitle: String? = nil
+    var pinnedAt: Date? = nil
     var id: String { code }
     var displayName: String { title ?? sourceTitle ?? code }
 }
@@ -55,6 +56,10 @@ struct ShelfIndex: Codable {
     var inbox: [InboxLink] {
         get { storedLinks ?? [] }
         set { storedLinks = newValue }
+    }
+    var pinnedLinks: [InboxLink] {
+        inbox.filter { $0.pinnedAt != nil }
+            .sorted { ($0.pinnedAt ?? .distantPast) > ($1.pinnedAt ?? .distantPast) }
     }
     init() {}
 }

@@ -79,23 +79,14 @@ struct IconAction: View {
     }
 }
 
-struct Wordmark: View {
-    var body: some View {
-        HStack(spacing: 9) {
-            Image("Mark").resizable().frame(width: 32, height: 32)
-                .clipShape(RoundedRectangle(cornerRadius: 9)).accessibilityHidden(true)
-            Text(verbatim: Settings.displayName).font(.system(.title2, design: .serif, weight: .semibold)).tracking(-0.8)
-        }.accessibilityElement(children: .combine)
-    }
-}
-
 struct SectionLine: View {
     let title: String
     var action: String? = nil
     var run: (() -> Void)? = nil
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Text(verbatim: title).font(.title3.weight(.semibold)).tracking(-0.45).accessibilityAddTraits(.isHeader)
+            Text(verbatim: title).font(.headline.weight(.semibold)).tracking(-0.3)
+                .fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
             Spacer(minLength: 0)
             if let action, let run { TextAction(action, run) }
         }.frame(minHeight: 36)
@@ -104,45 +95,99 @@ struct SectionLine: View {
 
 struct PageHead: View {
     @EnvironmentObject var desk: Desk
-    var title: String
-    var back = false
-    var plus = false
-    var backRowAction: String? = nil
-    var performBackRowAction: (() -> Void)? = nil
+    @Environment(\.dynamicTypeSize) private var type
+    var title: String?
+    var backRowAction: String?
+    var performBackRowAction: (() -> Void)?
+
+    init(title: String? = nil, backRowAction: String? = nil, performBackRowAction: (() -> Void)? = nil) {
+        self.title = title
+        self.backRowAction = backRowAction
+        self.performBackRowAction = performBackRowAction
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: back ? 4 : 0) {
-            if back {
-                HStack(spacing: 12) {
-                    Button {
-                        desk.pop()
-                    } label: {
-                        HStack(spacing: 6) {
-                            Glyph(name: "Back", size: 12)
-                            Text(verbatim: L("Back")).font(.subheadline.weight(.medium))
-                        }
-                        .foregroundStyle(Color.brand).frame(minWidth: 44, minHeight: 44, alignment: .leading)
-                    }.buttonStyle(.plain)
-                    if let backRowAction, let performBackRowAction {
-                        Spacer(minLength: 0)
-                        TextAction(backRowAction, performBackRowAction)
-                    }
-                }
-            }
-            HStack(alignment: .center, spacing: 12) {
-                Text(verbatim: title).font(.system(.largeTitle, design: .serif, weight: .semibold)).tracking(-1.15)
+        let layout = type.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(spacing: 14))
+        layout {
+            BackAction { desk.pop() }
+            if let title {
+                Text(verbatim: title).font(.headline).fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading).accessibilityAddTraits(.isHeader)
-                if plus {
-                    Button {
-                        desk.openPlans()
-                    } label: {
-                        Text(verbatim: "Plus").font(.subheadline.weight(.bold)).tracking(-0.25)
-                            .padding(.horizontal, 14).padding(.vertical, 6)
-                            .foregroundStyle(Color.brand).controlGlass(in: Capsule(), interactive: true, tint: Color.brand.opacity(0.1))
-                            .frame(minWidth: 44, minHeight: 44)
-                    }.buttonStyle(.plain).accessibilityLabel(Text(verbatim: L("View membership plans")))
-                }
             }
+            if let backRowAction, let performBackRowAction { TextAction(backRowAction, performBackRowAction) }
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+struct BackAction: View {
+    var color: Color = .brand
+    let action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Glyph(name: "Back", size: 12)
+                Text(verbatim: L("Back")).font(.subheadline.weight(.semibold))
+            }.foregroundStyle(color).frame(minWidth: 44, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+        }.buttonStyle(.plain)
+    }
+}
+
+struct ShelfHeader<Accessory: View>: View {
+    @EnvironmentObject private var desk: Desk
+    @Environment(\.dynamicTypeSize) private var type
+    let showsSearch: Bool
+    let accessory: Accessory
+
+    init(showsSearch: Bool = false, @ViewBuilder accessory: () -> Accessory) {
+        self.showsSearch = showsSearch
+        self.accessory = accessory()
+    }
+
+    init(showsSearch: Bool) where Accessory == EmptyView {
+        self.init(showsSearch: showsSearch) { EmptyView() }
+    }
+
+    var body: some View {
+        let layout = type.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(spacing: 10))
+        VStack(alignment: .leading, spacing: 12) {
+            layout {
+                if showsSearch {
+                    searchButton
+                } else {
+                    accessory.frame(maxWidth: .infinity, alignment: .leading)
+                }
+                Button { desk.openPlans() } label: {
+                    HStack(spacing: 7) {
+                        Text(verbatim: L("Billow Plus")).font(.subheadline.weight(.bold))
+                        Glyph(name: "Back", size: 10, forward: true)
+                    }
+                    .padding(.horizontal, 15).padding(.vertical, 8).frame(minHeight: 46)
+                    .foregroundStyle(Color.actionLabel).background(Color.actionFill, in: RoundedRectangle(cornerRadius: 15))
+                    .contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityHint(Text(verbatim: L("View membership plans")))
+            }
+            if showsSearch { accessory }
         }
+    }
+
+    private var searchButton: some View {
+        Button { desk.push(.search) } label: {
+            HStack(spacing: 9) {
+                Glyph(name: "Search", size: 17).foregroundStyle(Color.brand)
+                Text(verbatim: L("Search files")).font(.subheadline.weight(.medium))
+            }.padding(.horizontal, 13).padding(.vertical, 8)
+                .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
+                .foregroundStyle(Color.ink).background(Color.surface, in: RoundedRectangle(cornerRadius: 15))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 15).strokeBorder(Color.hairline)
+                        .allowsHitTesting(false)
+                }
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain)
     }
 }
 
@@ -171,7 +216,7 @@ struct ViewSwitcher<Value: Hashable>: View {
                         .padding(.horizontal, 6).padding(.vertical, 5).frame(maxWidth: .infinity, minHeight: 44)
                         .background {
                             if selection == value {
-                                RoundedRectangle(cornerRadius: 13).fill(Color.tintPaper)
+                                RoundedRectangle(cornerRadius: 13).fill(Color.surface)
                                     .matchedGeometryEffect(id: "selection", in: indicator)
                             }
                         }.contentShape(Rectangle())
@@ -185,10 +230,17 @@ struct ViewSwitcher<Value: Hashable>: View {
 private struct ColumnHeightKey: EnvironmentKey {
     static let defaultValue: CGFloat = 0
 }
+private struct DockClearanceKey: EnvironmentKey {
+    static let defaultValue: CGFloat = 0
+}
 extension EnvironmentValues {
     fileprivate var columnHeight: CGFloat {
         get { self[ColumnHeightKey.self] }
         set { self[ColumnHeightKey.self] = newValue }
+    }
+    var dockClearance: CGFloat {
+        get { self[DockClearanceKey.self] }
+        set { self[DockClearanceKey.self] = newValue }
     }
 }
 
@@ -254,8 +306,9 @@ struct EmptyShelf: View {
                 }
             }
             .padding(24)
-            .frame(maxWidth: .infinity, minHeight: min(272, columnHeight * 0.34), alignment: .leading)
-            .background(Color.tintPaper.opacity(0.65), in: RoundedRectangle(cornerRadius: 24))
+            .frame(maxWidth: .infinity, minHeight: min(222, columnHeight * 0.30), alignment: .leading)
+            .background(Color.surface, in: RoundedRectangle(cornerRadius: 22))
+            .overlay { RoundedRectangle(cornerRadius: 22).strokeBorder(Color.hairline, lineWidth: 0.75).allowsHitTesting(false) }
         }
     }
 
@@ -275,7 +328,7 @@ struct EmptyShelf: View {
     }
 
     @ViewBuilder private var message: some View {
-        Text(verbatim: title).font(compact ? .headline : .system(.title2, design: .serif, weight: .semibold)).tracking(compact ? -0.2 : -0.6)
+        Text(verbatim: title).font(compact ? .headline : .title2.weight(.semibold)).tracking(compact ? -0.2 : -0.6)
             .foregroundStyle(Color.ink).fixedSize(horizontal: false, vertical: true)
             .accessibilityAddTraits(.isHeader)
         if !detail.isEmpty {
@@ -376,18 +429,38 @@ struct RuleButton: View {
     let title: String
     var value = ""
     var destructive = false
+    var showsDisclosure = true
+    var showsDivider = true
     var action: () -> Void
+    @Environment(\.dynamicTypeSize) private var type
+    init(title: String, value: String = "", destructive: Bool = false, showsDisclosure: Bool = true,
+         showsDivider: Bool = true, action: @escaping () -> Void) {
+        self.title = title
+        self.value = value
+        self.destructive = destructive
+        self.showsDisclosure = showsDisclosure
+        self.showsDivider = showsDivider
+        self.action = action
+    }
     var body: some View {
+        let layout = type.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 3))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
         VStack(spacing: 0) {
             Button(action: action) {
                 HStack(spacing: 10) {
-                    Text(verbatim: title).font(.body).foregroundStyle(destructive ? Color.ember : .ink)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    if !value.isEmpty { Text(verbatim: value).font(.subheadline).foregroundStyle(Color.secondaryInk) }
-                    Glyph(name: "Back", size: 11, forward: true).foregroundStyle(Color.secondaryInk)
-                }.multilineTextAlignment(.leading).padding(.vertical, 7).frame(minHeight: 50).contentShape(Rectangle())
+                    layout {
+                        Text(verbatim: title).font(.body).foregroundStyle(destructive ? Color.ember : .ink)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        if !value.isEmpty {
+                            Text(verbatim: value).font(.subheadline).foregroundStyle(Color.secondaryInk)
+                        }
+                    }
+                    if showsDisclosure { Glyph(name: "Back", size: 11, forward: true).foregroundStyle(Color.secondaryInk) }
+                }.fixedSize(horizontal: false, vertical: true).multilineTextAlignment(.leading)
+                    .padding(.vertical, 8).frame(minHeight: 50).contentShape(Rectangle())
             }.buttonStyle(.plain)
-            Hairline()
+            if showsDivider { Hairline() }
         }
     }
 }
@@ -427,34 +500,68 @@ struct Problem: View {
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
 }
-struct Column<Content: View>: View {
+struct Column<Content: View, Header: View>: View {
+    @Environment(\.dockClearance) private var dockClearance
     let width: CGFloat
     let spacing: CGFloat
     let canvas: Color
     let dismissKeyboard: (() -> Void)?
+    let header: Header?
     let content: Content
     init(width: CGFloat = 720, spacing: CGFloat = 20, canvas: Color = .paper, dismissKeyboard: (() -> Void)? = nil,
-         @ViewBuilder content: () -> Content) {
+         header: Header?, @ViewBuilder content: () -> Content) {
         self.width = width
         self.spacing = spacing
         self.canvas = canvas
         self.dismissKeyboard = dismissKeyboard
+        self.header = header
         self.content = content()
+    }
+    init(width: CGFloat = 720, spacing: CGFloat = 20, canvas: Color = .paper, dismissKeyboard: (() -> Void)? = nil,
+         @ViewBuilder content: () -> Content) where Header == EmptyView {
+        self.init(width: width, spacing: spacing, canvas: canvas, dismissKeyboard: dismissKeyboard,
+                  header: nil, content: content)
     }
     var body: some View {
         GeometryReader { geometry in
-            let insets = geometry.billowContentMargins
-            ScrollView {
-                VStack(alignment: .leading, spacing: spacing) { content }
-                    .environment(\.columnHeight, geometry.size.height)
-                    .frame(maxWidth: width, alignment: .leading)
-                    .padding(.leading, max(20, insets.leading)).padding(.trailing, max(20, insets.trailing))
-                    .padding(.top, 16).padding(.bottom, 28)
-                    .frame(maxWidth: .infinity, minHeight: dismissKeyboard == nil ? nil : geometry.size.height,
-                        alignment: .top)
+            let safe = geometry.safeAreaInsets
+            let margins = geometry.billowContentMargins
+            let leading = max(safe.leading + 20, margins.leading)
+            let trailing = max(safe.trailing + 20, margins.trailing)
+            // Editable pages keep SwiftUI's keyboard-adjusted lower boundary.
+            let edges: Edge.Set = dismissKeyboard == nil ? .all : [.top, .horizontal]
+            let bottom = (dismissKeyboard == nil ? safe.bottom : 0) + dockClearance
+            ZStack(alignment: .top) {
+                ScrollView {
+                    VStack(spacing: 0) {
+                        if let header {
+                            header
+                                .frame(maxWidth: width, alignment: .leading)
+                                .padding(.leading, leading).padding(.trailing, trailing)
+                                .padding(.top, safe.top + 12).padding(.bottom, 20)
+                                .frame(maxWidth: .infinity)
+                                .background(canvas, ignoresSafeAreaEdges: [])
+                        }
+                        VStack(alignment: .leading, spacing: spacing) { content }
+                            .frame(maxWidth: width, alignment: .leading)
+                            .padding(.leading, leading).padding(.trailing, trailing)
+                            .padding(.top, header == nil ? safe.top + 12 : 22)
+                            .padding(.bottom, bottom + 20)
+                            .frame(maxWidth: .infinity)
+                    }
+                    .frame(minHeight: dismissKeyboard == nil ? nil : geometry.size.height + safe.top, alignment: .top)
                     .background { if let dismissKeyboard { KeyboardBackdrop(dismiss: dismissKeyboard) } }
+                }
+                .contentMargins(.bottom, bottom, for: .scrollIndicators)
+                .environment(\.columnHeight, geometry.size.height)
+                if safe.top > 0 {
+                    canvas.frame(height: safe.top)
+                        .allowsHitTesting(false).accessibilityHidden(true)
+                }
             }
-        }.scrollDismissesKeyboard(.interactively).background(canvas).foregroundStyle(Color.ink)
+            .ignoresSafeArea(.container, edges: edges)
+        }.scrollDismissesKeyboard(.interactively)
+            .background { canvas.ignoresSafeArea(.container) }.foregroundStyle(Color.ink)
     }
 }
 
@@ -483,19 +590,21 @@ private struct MarginsKey: PreferenceKey {
 private struct BarProtection: ViewModifier {
     let atTop: Bool
     @State private var margins = Margins()
+    @Environment(\.layoutDirection) private var direction
+    init(atTop: Bool) { self.atTop = atTop }
     func body(content: Content) -> some View {
         content.padding(.leading, margins.leading).padding(.trailing, margins.trailing).padding(.top, margins.top)
             .padding(.bottom, margins.bottom)
             .frame(maxWidth: .infinity)
             .background {
                 GeometryReader { g in
-                    Color.clear.preference(key: MarginsKey.self, value: Self.avoid(g, atTop: atTop)).allowsHitTesting(
+                    Color.clear.preference(key: MarginsKey.self, value: Self.avoid(g, atTop: atTop, direction: direction)).allowsHitTesting(
                         false
                     ).accessibilityHidden(true)
                 }
             }.onPreferenceChange(MarginsKey.self) { margins = $0 }
     }
-    static func avoid(_ proxy: GeometryProxy, atTop: Bool) -> Margins {
+    static func avoid(_ proxy: GeometryProxy, atTop: Bool, direction: LayoutDirection) -> Margins {
         guard #available(iOS 27.1, *) else { return Margins() }
         let bounds = CGRect(origin: .zero, size: proxy.size)
         let regions = proxy.reservedRegions(kind: .division) + proxy.reservedRegions(kind: .occlusion)
@@ -521,8 +630,9 @@ private struct BarProtection: ViewModifier {
             }
         }
         if let best = slices.max(by: { $0.width < $1.width }) {
-            inset.leading = best.minX
-            inset.trailing = bounds.maxX - best.maxX
+            let left = best.minX, right = bounds.maxX - best.maxX
+            inset.leading = direction == .rightToLeft ? right : left
+            inset.trailing = direction == .rightToLeft ? left : right
         }
         return inset
     }

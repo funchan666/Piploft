@@ -91,6 +91,17 @@ final class Identity: NSObject, ObservableObject, ASWebAuthenticationPresentatio
     private var webSession: ASWebAuthenticationSession?
     private var xCallback: (state: String, continuation: CheckedContinuation<URL, Error>)?
     private var handledShares = Set<String>()
+    private static let googleClient: (configuration: GIDConfiguration, callback: String)? = {
+        let bundle = Bundle.main
+        guard let id = Wire.string(bundle.object(forInfoDictionaryKey: "GIDClientID")),
+            let types = bundle.object(forInfoDictionaryKey: "CFBundleURLTypes") as? [Object]
+        else { return nil }
+        let callback = id.split(separator: ".").reversed().joined(separator: ".").lowercased()
+        let schemes = types.flatMap { $0["CFBundleURLSchemes"] as? [String] ?? [] }
+        guard schemes.contains(where: { $0.lowercased() == callback }) else { return nil }
+        let serverID = Wire.string(bundle.object(forInfoDictionaryKey: "GIDServerClientID"))
+        return (GIDConfiguration(clientID: id, serverClientID: serverID), callback)
+    }()
     struct ShareIntent: Identifiable, Equatable {
         let id = UUID()
         let code: String
@@ -114,7 +125,7 @@ final class Identity: NSObject, ObservableObject, ASWebAuthenticationPresentatio
         window ?? ASPresentationAnchor()
     }
     func accept(_ url: URL) {
-        if url.scheme == Settings.value("googleCallback"), Settings.value("googleIOS") != nil,
+        if let google = Self.googleClient, url.scheme?.lowercased() == google.callback,
             GIDSignIn.sharedInstance.handle(url)
         {
             return
@@ -177,12 +188,11 @@ final class Identity: NSObject, ObservableObject, ASWebAuthenticationPresentatio
         _ path: String, values: Object, provider: String, appleID: String? = nil,
         registered: Bool = false
     ) async throws {
-        let package = provider == "apple" ? Wire.string(Bundle.main.bundleIdentifier) : Settings.value("package")
-        guard package != nil || provider == "google" else { throw Issue.setup }
+        guard let package = Wire.string(Bundle.main.bundleIdentifier) else { throw Issue.setup }
         let loginStarted = Date()
         var body = values
         body["source"] = "ios"
-        if let package { body["packageName"] = package }
+        body["packageName"] = package
         let raw = try await API().call(path, "POST", body: body)
         guard let row = raw as? Object, let rawToken = row["accessToken"] as? String, let token = Wire.string(rawToken),
             let user = Wire.string(row["userId"])
@@ -218,11 +228,9 @@ final class Identity: NSObject, ObservableObject, ASWebAuthenticationPresentatio
             provider: "apple", appleID: credential.user)
     }
     func google() async throws {
-        guard let controller = presenter, let id = Settings.value("googleIOS"),
-            Settings.value("googleCallback") == id.split(separator: ".").reversed().joined(separator: ".")
-        else { throw Issue.setup }
-        GIDSignIn.sharedInstance.configuration = GIDConfiguration(
-            clientID: id, serverClientID: Settings.value("googleWeb"))
+        guard let google = Self.googleClient else { throw Issue.setup }
+        guard let controller = presenter else { throw Issue("The authorization window could not open.") }
+        GIDSignIn.sharedInstance.configuration = google.configuration
         let loginResult = try await GIDSignIn.sharedInstance.signIn(withPresenting: controller)
         guard let token = loginResult.user.idToken?.tokenString, !token.isEmpty else { throw Issue.invalid }
         try await login(Settings.cloud("auth/google-login"), values: ["idToken": token], provider: "google")
@@ -282,9 +290,10 @@ final class Identity: NSObject, ObservableObject, ASWebAuthenticationPresentatio
         callback.continuation.resume(with: result)
     }
     func sendCode(email: String, register: Bool) async throws {
-        guard let package = Settings.value("package") else { throw Issue.setup }
+        guard let package = Wire.string(Bundle.main.bundleIdentifier) else { throw Issue.setup }
+        guard let path = try? Settings.route("emailSend") else { throw emailUnavailable }
         let result = try await API().call(
-            Settings.route("emailSend"), "POST",
+            path, "POST",
             body: [
                 "email": email, "purpose": register ? "register" : "login",
                 "source": "ios", "packageName": package,
@@ -292,9 +301,13 @@ final class Identity: NSObject, ObservableObject, ASWebAuthenticationPresentatio
         if Wire.strictBool(result) == false { throw Issue("The request failed. Try again.") }
     }
     func email(_ email: String, code: String, register: Bool) async throws {
+        guard let path = try? Settings.route(register ? "emailRegister" : "emailLogin") else { throw emailUnavailable }
         try await login(
-            Settings.route(register ? "emailRegister" : "emailLogin"),
+            path,
             values: ["email": email, "code": code], provider: "email", registered: register)
+    }
+    private var emailUnavailable: Issue {
+        Issue("Email sign-in is unavailable. Choose another sign-in method.")
     }
     func perform(_ activity: Activity, _ operation: @escaping () async throws -> Void) {
         guard !working else { return }
@@ -315,7 +328,11 @@ final class Identity: NSObject, ObservableObject, ASWebAuthenticationPresentatio
         {
             return
         }
-        message = error.localizedDescription
+        if e.domain == ASAuthorizationError.errorDomain, activity == .signIn(.apple) {
+            message = L("Apple couldn’t complete sign-in. Check your Apple Account in Settings, then try again.")
+        } else {
+            message = error.localizedDescription
+        }
     }
 }
 

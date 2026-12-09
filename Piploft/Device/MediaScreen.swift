@@ -196,17 +196,28 @@ final class Playback: ObservableObject {
 }
 struct MovieController: UIViewControllerRepresentable {
     @ObservedObject var playback: Playback
+    let fillsScreen: Bool
+    let queueVisible: Bool
+    let toolbarHeight: CGFloat
     func makeUIViewController(context: Context) -> AVPlayerViewController {
         let vc = AVPlayerViewController()
         vc.player = playback.player
-        vc.videoGravity = .resizeAspect
         vc.allowsPictureInPicturePlayback = true
         vc.canStartPictureInPictureAutomaticallyFromInline = true
-        vc.showsPlaybackControls = playback.ready
+        vc.view.backgroundColor = .black
+        configure(vc)
         return vc
     }
     func updateUIViewController(_ vc: AVPlayerViewController, context: Context) {
-        if vc.showsPlaybackControls != playback.ready { vc.showsPlaybackControls = playback.ready }
+        configure(vc)
+    }
+    private func configure(_ vc: AVPlayerViewController) {
+        let gravity: AVLayerVideoGravity = fillsScreen ? .resizeAspectFill : .resizeAspect
+        if vc.videoGravity != gravity { vc.videoGravity = gravity }
+        let showsControls = playback.ready && !queueVisible
+        if vc.showsPlaybackControls != showsControls { vc.showsPlaybackControls = showsControls }
+        // Reserve room for the app toolbar in AVKit's controls while the picture fills the view.
+        if vc.additionalSafeAreaInsets.top != toolbarHeight { vc.additionalSafeAreaInsets.top = toolbarHeight }
     }
 }
 struct QuickPreview: UIViewControllerRepresentable {
@@ -248,7 +259,7 @@ struct MediaScreen: View {
                     }.padding(.horizontal, 16).padding(.vertical, 5).protectedBar(atTop: true)
                     Hairline()
                     if let local {
-                        QuickPreview(url: local)
+                        QuickPreview(url: local).ignoresSafeArea(.container, edges: .bottom)
                     } else if let problem {
                         Problem(message: problem) { attempt += 1 }.padding(20)
                         Spacer()
@@ -256,7 +267,7 @@ struct MediaScreen: View {
                         ProgressMessage(line: L("Opening file…")).padding(.horizontal, 20)
                         Spacer()
                     }
-                }.background(Color.paper).task(id: attempt) {
+                }.background { Color.paper.ignoresSafeArea(.container) }.task(id: attempt) {
                     problem = nil
                     do {
                         let file = try await PreviewCache.fetch(
@@ -278,6 +289,8 @@ struct MovieScreen: View {
     @EnvironmentObject var desk: Desk
     @Environment(\.scenePhase) private var phase
     @State private var queueVisible = false
+    @State private var fillsScreen = true
+    @State private var toolbarHeight: CGFloat = 44
     @ScaledMetric(relativeTo: .body) private var rowHeight: CGFloat = 50
 
     init(route: MediaRoute, drive: Drive) {
@@ -287,21 +300,15 @@ struct MovieScreen: View {
     var body: some View {
         GeometryReader { geometry in
             ZStack(alignment: .top) {
-                Color.black.ignoresSafeArea()
-                MovieController(playback: playback).simultaneousGesture(TapGesture().onEnded { playback.toggleTools() })
-                if playback.toolsVisible || queueVisible || playback.problem != nil || desk.notice != nil {
+                Color.black.ignoresSafeArea(.container)
+                MovieController(playback: playback, fillsScreen: fillsScreen, queueVisible: queueVisible,
+                                toolbarHeight: chromeVisible ? toolbarHeight : 0)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .ignoresSafeArea(.container)
+                    .simultaneousGesture(TapGesture().onEnded { playback.toggleTools() })
+                if chromeVisible {
                     VStack(alignment: .leading, spacing: 0) {
-                        HStack(spacing: 10) {
-                            IconAction(glyph: "Back", label: L("Close"), color: .white) { desk.media = nil }
-                            Text(verbatim: route.item.name).font(.subheadline.weight(.semibold)).lineLimit(2)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                            if route.queue.count > 1 {
-                                IconAction(glyph: "List", label: L("Play queue"), color: .white) {
-                                    queueVisible.toggle()
-                                }
-                                .accessibilityAddTraits(queueVisible ? .isSelected : [])
-                            }
-                        }.padding(.horizontal, 8).protectedBar(atTop: true)
+                        toolbar
                         if let problem = playback.problem { Text(verbatim: problem).font(.subheadline).padding(14) }
                         if let issue = desk.notice {
                             HStack(spacing: 12) {
@@ -334,10 +341,34 @@ struct MovieScreen: View {
                                 }
                             }.frame(height: min(CGFloat(route.queue.count) * rowHeight, geometry.size.height * 0.42))
                         }
-                    }.foregroundStyle(.white).background(Color.black.opacity(queueVisible ? 0.96 : 0.78))
+                    }.foregroundStyle(.white)
+                        .background { Color.black.opacity(queueVisible ? 0.96 : 0.72).ignoresSafeArea(.container, edges: [.top, .horizontal]) }
                 }
-            }
-        }.onAppear { playback.start() }.onDisappear { playback.stop() }
+            }.frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .statusBarHidden(true)
+        .persistentSystemOverlays(chromeVisible ? .automatic : .hidden)
+        .accessibilityAction(.escape) { desk.media = nil }
+        .onAppear { playback.start() }.onDisappear { playback.stop() }
             .onChange(of: phase) { _, p in if p != .active { playback.checkpoint() } }
+    }
+
+    private var chromeVisible: Bool { playback.toolsVisible || queueVisible || playback.problem != nil || desk.notice != nil }
+
+    private var toolbar: some View {
+        HStack(spacing: 6) {
+            IconAction(glyph: "Back", label: L("Close"), color: .white) { desk.media = nil }
+            Text(verbatim: route.item.name).font(.subheadline.weight(.semibold)).lineLimit(2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            TextAction(L(fillsScreen ? "Fit video" : "Fill screen"), color: .white) {
+                fillsScreen.toggle()
+                playback.scheduleHide()
+            }.layoutPriority(1)
+            if route.queue.count > 1 {
+                IconAction(glyph: "List", label: L("Play queue"), color: .white) { queueVisible.toggle() }
+                    .accessibilityAddTraits(queueVisible ? .isSelected : [])
+            }
+        }.padding(.horizontal, 8).protectedBar(atTop: true)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { toolbarHeight = $0 }
     }
 }

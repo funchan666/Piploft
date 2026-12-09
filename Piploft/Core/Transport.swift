@@ -194,7 +194,7 @@ final class API {
         guard let http = response as? HTTPURLResponse else { throw Issue.invalid }
         let envelope = (try? JSONSerialization.jsonObject(with: data)) as? Object
         let code = Wire.string(envelope?["code"]).flatMap(Int.init)
-        if http.statusCode == 401 || code == 401 {
+        if session != nil && (http.statusCode == 401 || code == 401) {
             unauthorized?()
             throw Issue("Please sign in again.")
         }

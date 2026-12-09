@@ -3,56 +3,79 @@ import SwiftUI
 struct HomeScreen: View {
     @EnvironmentObject var desk: Desk
     @EnvironmentObject var drive: Drive
-    @State private var collections: [Entry] = []
-    @State private var collectionProblem: String?
+    @Environment(\.dynamicTypeSize) private var type
 
     var body: some View {
-        Column(spacing: 22) {
-            PageHead(title: L("Home"), plus: true)
-            if let first = drive.index.watched.first(where: { !$0.isFinished }) ?? drive.index.watched.first {
-                VStack(alignment: .leading, spacing: 8) {
-                    SectionLine(title: L(first.isFinished ? "Watch again" : "Continue watching"), action: L("View all")) {
-                        desk.push(.history(true))
-                    }
-                    ResumePanel(stamp: first) { desk.history(first) }
-                }
+        Column(spacing: 24, header: ShelfHeader(showsSearch: true)) {
+            let unfinished = Array(drive.index.watched.lazy.filter { !$0.isFinished }.prefix(3))
+            let shelf = unfinished.isEmpty ? Array(drive.index.watched.prefix(1)) : unfinished
+            if !shelf.isEmpty {
+                WatchShelf(stamps: shelf)
             } else {
                 Button {
                     desk.tab = .files
                 } label: {
-                    VStack(alignment: .leading, spacing: 15) {
-                        HStack {
-                            Text(verbatim: L("My drive")).font(.headline)
+                    VStack(alignment: .leading, spacing: 18) {
+                        HStack(spacing: 8) {
+                            Glyph(name: "Loft", size: 18)
+                            Text(verbatim: L("My drive")).font(.subheadline.weight(.semibold))
                             Spacer()
-                            Glyph(name: "Back", size: 15, forward: true)
+                            Glyph(name: "Back", size: 12, forward: true)
                         }
                         if let available = drive.remaining {
-                            Text(verbatim: formatBytes(available)).font(.largeTitle.weight(.semibold)).monospacedDigit()
-                                .tracking(-1)
-                            Text(verbatim: L("Available")).font(.subheadline)
+                            ViewThatFits(in: .horizontal) {
+                                HStack(alignment: .lastTextBaseline, spacing: 8) { balance(available) }
+                                    .fixedSize(horizontal: true, vertical: false)
+                                VStack(alignment: .leading, spacing: 2) { balance(available) }
+                            }
+                            if let used = drive.inventory?.used, let capacity = drive.capacity, capacity > 0 {
+                                Meter(fraction: Double(used) / Double(capacity), tint: .white, track: .white.opacity(0.35))
+                            }
                         } else {
                             Text(verbatim: L("Browse files")).font(.title2.weight(.semibold))
                         }
-                    }.padding(24).frame(maxWidth: .infinity, minHeight: 156, alignment: .leading)
-                        .foregroundStyle(.white).billowCover(cornerRadius: 24)
-                }.buttonStyle(.plain)
+                    }.padding(22).frame(maxWidth: .infinity, minHeight: 142, alignment: .leading)
+                        .foregroundStyle(.white).billowCover(cornerRadius: 22)
+                }.buttonStyle(.plain).accessibilityHint(Text(verbatim: L("Browse files")))
             }
-            Button {
-                desk.push(.search)
-            } label: {
-                HStack(spacing: 12) {
-                    Glyph(name: "Search", size: 19).foregroundStyle(Color.brand)
-                    Text(verbatim: L("Search files or open a link")).font(.body).multilineTextAlignment(.leading)
-                    Spacer(minLength: 0)
-                }.padding(.horizontal, 17).padding(.vertical, 10).frame(minHeight: 52)
-                    .foregroundStyle(Color.secondaryInk).controlGlass(in: Capsule(), interactive: true)
-            }.buttonStyle(.plain)
+            let pins = drive.index.pinnedLinks.prefix(3)
+            VStack(alignment: .leading, spacing: 4) {
+                SectionLine(title: L("Link inbox"), action: L("Add a link")) { desk.push(.addInboxLink) }
+                VStack(alignment: .leading, spacing: 0) {
+                    Button { desk.showLinkInbox() } label: {
+                        HStack(spacing: 10) {
+                            Glyph(name: "ShareLink", size: 19)
+                            Text(verbatim: L("Open inbox")).font(.headline)
+                            Spacer(minLength: 4)
+                            if drive.journalReadable {
+                                Text(verbatim: drive.index.inbox.count.formatted(.number.locale(appLocale)))
+                                    .font(.headline).monospacedDigit()
+                            }
+                            Glyph(name: "Back", size: 11, forward: true)
+                        }.foregroundStyle(Color.brand).padding(.horizontal, 16)
+                            .padding(.top, 9).frame(minHeight: 56).contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                    if !pins.isEmpty {
+                        Text(verbatim: L("Pinned to Home")).font(.caption.weight(.semibold))
+                            .foregroundStyle(Color.secondaryInk).padding(.top, 6).padding(.horizontal, 16)
+                        ForEach(pins) { link in
+                            RuleButton(title: link.displayName, showsDivider: link.id != pins.last?.id) {
+                                desk.push(.share(link.code, nil))
+                            }.padding(.horizontal, 16)
+                        }
+                    }
+                }.padding(.bottom, 5).background { IndexTabFace(color: .tintPaper) }
+            }
             if drive.recentSaved.isEmpty, drive.index.watched.isEmpty, drive.inventory != nil, drive.error == nil {
-                EmptyShelf(
-                    "ShareLink", title: L("Save your first file"),
-                    detail: L("Save files from a share link. Return here to resume videos."),
-                    compact: true, actionTitle: L("Open a share link")
-                ) { desk.push(.search) }
+                VStack(alignment: .leading, spacing: 8) {
+                    SectionLine(title: L("Your activity"))
+                    let layout = type.isAccessibilitySize
+                        ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(alignment: .top, spacing: 10))
+                    layout {
+                        historyButton(watch: false)
+                        historyButton(watch: true)
+                    }
+                }
             } else {
                 VStack(alignment: .leading, spacing: 0) {
                     SectionLine(title: L("Recently saved"), action: drive.recentSaved.isEmpty ? nil : L("View all")) {
@@ -75,30 +98,59 @@ struct HomeScreen: View {
                     historyEmpty(watch: true, compact: true, desk: desk)
                 }
             }
-            if !collections.isEmpty || collectionProblem != nil {
-                VStack(alignment: .leading, spacing: 0) {
-                    SectionLine(title: L("Shared collections"))
-                    ForEach(collections) { row in
-                        EntryRow(item: row, open: { if let code = row.source { desk.push(.share(code, row)) } })
-                    }
-                    if let collectionProblem {
-                        Problem(message: collectionProblem) { Task { await loadCollections() } }
-                    }
+        }
+    }
+    @ViewBuilder private func balance(_ bytes: Int64) -> some View {
+        Text(verbatim: formatBytes(bytes)).font(.largeTitle.weight(.semibold)).monospacedDigit().tracking(-1)
+        Text(verbatim: L("Available")).font(.subheadline)
+    }
+    private func historyButton(watch: Bool) -> some View {
+        Button { desk.push(.history(watch)) } label: {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Glyph(name: watch ? "WatchHistory" : "Folder", size: 21).foregroundStyle(Color.brand)
+                    Spacer()
+                    Glyph(name: "Back", size: 10, forward: true).foregroundStyle(Color.secondaryInk)
+                }
+                Text(verbatim: L(watch ? "Watch history" : "Save history")).font(.headline)
+                Text(verbatim: L(watch ? "No watch history yet" : "No saves yet"))
+                    .font(.footnote).foregroundStyle(Color.secondaryInk)
+            }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.surface, in: RoundedRectangle(cornerRadius: 16))
+                .multilineTextAlignment(.leading).contentShape(Rectangle())
+        }.buttonStyle(.plain)
+    }
+}
+private struct WatchShelf: View {
+    let stamps: [WatchStamp]
+    @EnvironmentObject private var desk: Desk
+    @State private var selectedID: String?
+
+    var body: some View {
+        if let current = stamps.first(where: { $0.id == selectedID }) ?? stamps.first {
+            VStack(alignment: .leading, spacing: 6) {
+                SectionLine(title: L(current.isFinished ? "Watch again" : "Continue watching"), action: L("View all")) {
+                    desk.push(.history(true))
+                }
+                ResumePanel(stamp: current) { desk.history(current) }
+                if stamps.count > 1, let index = stamps.firstIndex(where: { $0.id == current.id }) {
+                    let previous = stamps.prefix(index).last
+                    let next = stamps.dropFirst(index + 1).first
+                    HStack(spacing: 4) {
+                        IconAction(glyph: "Back", label: L("Previous video"), color: .brand) { selectedID = previous?.id }
+                            .disabled(previous == nil).opacity(previous == nil ? 0.4 : 1)
+                        Text(verbatim: (index + 1).formatted(.number.locale(appLocale)) + " / " +
+                                        stamps.count.formatted(.number.locale(appLocale)))
+                            .font(.subheadline.weight(.semibold)).monospacedDigit()
+                        Button { selectedID = next?.id } label: {
+                            Glyph(name: "Back", size: 16, forward: true)
+                                .frame(width: 44, height: 44).contentShape(Rectangle())
+                        }.buttonStyle(.plain).accessibilityLabel(Text(verbatim: L("Next video")))
+                            .disabled(next == nil).opacity(next == nil ? 0.4 : 1)
+                    }.foregroundStyle(Color.brand).controlGlass(in: Capsule())
+                        .frame(maxWidth: .infinity, alignment: .trailing)
                 }
             }
-        }.task(id: drive.channels) { await loadCollections() }
-    }
-    func loadCollections() async {
-        let codes = drive.channels
-        do {
-            let matches = try await drive.reader.details(for: codes)
-            try Task.checkCancellation()
-            guard drive.api.active, drive.channels == codes else { return }
-            var seen = Set<String>()
-            collections = codes.compactMap { matches[$0] }.filter { seen.insert($0.id).inserted }
-            collectionProblem = nil
-        } catch {
-            if drive.api.active && !Task.isCancelled && drive.channels == codes { collectionProblem = error.localizedDescription }
         }
     }
 }
@@ -171,7 +223,7 @@ func clockLabel(_ value: Double) -> String {
     EmptyShelf(
         watch ? "WatchHistory" : "ShareLink", title: L(watch ? "No watch history yet" : "No saves yet"),
         detail: L(watch ? "Open a saved video to resume it here." : "Save a shared file and it will appear here."),
-        compact: compact, actionTitle: L(watch ? "Browse files" : "Open a share link")
+        compact: compact, actionTitle: L(watch ? "Browse files" : "Search files")
     ) {
         if watch { desk.push(.cloud(0, L("My drive"))) } else { desk.push(.search) }
     }
@@ -181,16 +233,56 @@ struct HistoryScreen: View {
     let watch: Bool
     @EnvironmentObject var desk: Desk
     @EnvironmentObject var drive: Drive
+    private enum WatchFilter: CaseIterable, Hashable {
+        case all, watching, finished
+
+        func includes(_ stamp: WatchStamp) -> Bool {
+            switch self {
+            case .all: true
+            case .watching: !stamp.isFinished
+            case .finished: stamp.isFinished
+            }
+        }
+
+        var title: String {
+            switch self {
+            case .all: L("All videos")
+            case .watching: L("In progress")
+            case .finished: L("Completed")
+            }
+        }
+    }
+    @State private var filter: WatchFilter = .all
     var body: some View {
         Column {
-            PageHead(title: L(watch ? "Watch history" : "Save history"), back: true)
+            PageHead(title: L(watch ? "Watch history" : "Save history"))
+            if watch && !drive.index.watched.isEmpty {
+                ViewSwitcher(values: WatchFilter.allCases, selection: $filter) { $0.title }
+            }
             LazyVStack(alignment: .leading, spacing: 0) {
                 if watch {
-                    if drive.index.watched.isEmpty { historyEmpty(watch: true, desk: desk) }
-                    ForEach(drive.index.watched) { row in
-                        EntryRow(
-                            item: Entry(id: row.id, name: row.name, kind: .video), subtitle: progressLabel(row),
-                            open: { desk.history(row) })
+                    let rows = drive.index.watched.filter(filter.includes)
+                    if drive.index.watched.isEmpty {
+                        historyEmpty(watch: true, desk: desk)
+                    } else if rows.isEmpty {
+                        EmptyShelf("WatchHistory", title: L("No matches"), compact: true,
+                                   actionTitle: L("All videos")) { filter = .all }
+                    }
+                    ForEach(rows) { row in
+                        Button { desk.history(row) } label: {
+                            HStack(spacing: 14) {
+                                Glyph(name: "Play", size: 15).foregroundStyle(Color.brand)
+                                    .frame(width: 40, height: 40).background(Color.tintPaper, in: Circle())
+                                VStack(alignment: .leading, spacing: 5) {
+                                    Text(verbatim: row.name).font(.headline).fixedSize(horizontal: false, vertical: true)
+                                    Text(verbatim: progressLabel(row)).font(.subheadline).foregroundStyle(Color.secondaryInk)
+                                    if !row.isFinished && row.duration > 0 {
+                                        Meter(fraction: row.seconds / row.duration)
+                                    }
+                                }.frame(maxWidth: .infinity, alignment: .leading)
+                            }.padding(.vertical, 12).multilineTextAlignment(.leading).contentShape(Rectangle())
+                        }.buttonStyle(.plain)
+                        Hairline().padding(.leading, 54)
                     }
                 } else {
                     if drive.recentSaved.isEmpty {
@@ -232,10 +324,10 @@ struct SearchScreen: View {
     }
     var body: some View {
         Column(dismissKeyboard: { focus = false }) {
-            PageHead(title: L("Search"), back: true)
+            PageHead()
             HStack {
                 Glyph(name: "Search", size: 18).foregroundStyle(Color.secondaryInk)
-                TextField(L("File name or share link"), text: $query).focused($focus).textInputAutocapitalization(
+                TextField(L("Search files"), text: $query).focused($focus).textInputAutocapitalization(
                     .never
                 )
                 .autocorrectionDisabled().submitLabel(.search).onSubmit { submit() }
@@ -266,7 +358,7 @@ struct SearchScreen: View {
                     if drive.index.searches.isEmpty {
                         EmptyShelf(
                             "Search", title: L("No recent searches"),
-                            detail: L("Search by file name or paste a share link."), compact: true)
+                            detail: L("Start typing a file name."), compact: true)
                     }
                     ForEach(drive.index.searches, id: \.self) { value in
                         RuleButton(title: value) {
@@ -277,7 +369,7 @@ struct SearchScreen: View {
                 }
             } else {
                 if let directURL {
-                    RuleButton(title: L("Open video link"), value: directURL.lastPathComponent) {
+                    RuleButton(title: L("Play video"), value: directURL.lastPathComponent) {
                         try? drive.recordSearch(trim)
                         focus = false
                         desk.direct(directURL)

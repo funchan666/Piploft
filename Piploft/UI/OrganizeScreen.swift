@@ -5,11 +5,11 @@ struct OrganizeScreen: View {
     @EnvironmentObject private var drive: Drive
 
     var body: some View {
-        Column(spacing: 20) {
-            PageHead(title: L("Organize"))
+        Column(header: ShelfHeader {
             ViewSwitcher(values: OrganizeSection.allCases, selection: $desk.organizeSection) {
                 L($0 == .storage ? "Storage" : "Link inbox")
             }
+        }) {
             if desk.organizeSection == .inbox {
                 LinkInbox()
             } else if desk.tab == .organize {
@@ -22,6 +22,24 @@ struct OrganizeScreen: View {
                             actionTitle: L("Link inbox")
                         ) { desk.showLinkInbox() }
                     } else {
+                        if !report.typeTotals.isEmpty {
+                            VStack(alignment: .leading, spacing: 6) {
+                                SectionLine(title: L("Files by type"))
+                                Text(verbatim: L("Totals include files with a known size."))
+                                    .font(.footnote).foregroundStyle(Color.secondaryInk)
+                                VStack(spacing: 0) {
+                                    ForEach(report.typeTotals, id: \.kind) { total in
+                                        let count = total.count.formatted(.number.locale(appLocale))
+                                        RuleButton(title: fileTypeTitle(total.kind) + " (" + count + ")",
+                                                   value: total.bytes.map(formatBytes) ?? L("Size unavailable"),
+                                                   showsDivider: total.kind != report.typeTotals.last?.kind) {
+                                            desk.push(.storage(.fileType(total.kind)))
+                                        }
+                                    }
+                                }.padding(.horizontal, 16)
+                                    .background(Color.surface, in: RoundedRectangle(cornerRadius: 18))
+                            }
+                        }
                         RuleButton(title: L("Same-source copies"), value: report.groups.count.formatted(.number.locale(appLocale))) {
                             desk.push(.storage(.groups))
                         }
@@ -70,13 +88,19 @@ private struct StorageUsage: View {
     let capacity: Int64?
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 8) {
+                Glyph(name: "Organizer", size: 18)
+                Text(verbatim: L("Cloud storage")).font(.subheadline.weight(.semibold))
+            }
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .lastTextBaseline, spacing: 36) { amounts }.fixedSize(horizontal: true, vertical: true)
                 VStack(alignment: .leading, spacing: 10) { amounts }
             }
-            if let used, let capacity, capacity > 0 { Meter(fraction: Double(used) / Double(capacity)) }
-        }.padding(20).frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.insetSurface, in: RoundedRectangle(cornerRadius: 21))
+            if let used, let capacity, capacity > 0 {
+                Meter(fraction: Double(used) / Double(capacity), tint: .white, track: .white.opacity(0.32))
+            }
+        }.padding(20).padding(.top, 8).frame(maxWidth: .infinity, alignment: .leading)
+            .foregroundStyle(Color.white).background { IndexTabFace(color: .actionFill) }
     }
     @ViewBuilder private var amounts: some View {
         amount(L("Used"), used, prominent: true)
@@ -84,11 +108,19 @@ private struct StorageUsage: View {
     }
     private func amount(_ label: String, _ bytes: Int64?, prominent: Bool) -> some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(verbatim: label).font(.subheadline).foregroundStyle(Color.secondaryInk)
+            Text(verbatim: label).font(.subheadline)
             Text(verbatim: bytes.map(formatBytes) ?? L("Size unavailable"))
                 .font(prominent ? .title.weight(.semibold) : .title3.weight(.medium)).monospacedDigit()
-                .foregroundStyle(prominent ? Color.brand : .ink)
         }.accessibilityElement(children: .combine)
+    }
+}
+
+private func fileTypeTitle(_ kind: FileKind) -> String {
+    switch kind {
+    case .video: L("Videos")
+    case .image: L("Images")
+    case .document: L("Other files")
+    case .folder: L("Folder")
     }
 }
 
@@ -132,17 +164,25 @@ struct StorageListScreen: View {
         case .largest: L("Largest files")
         case .groups: L("Same-source copies")
         case .copies: L("Compare copies")
+        case .fileType(let kind): fileTypeTitle(kind)
         }
     }
     var body: some View {
         Column(spacing: 16) {
-            PageHead(title: title, back: true)
+            PageHead(title: title)
             StorageContent { inventory, report in
                 switch list {
                 case .largest:
                     if report.files.isEmpty { noRankedFiles }
                     LazyVStack(spacing: 0) {
                         ForEach(report.files) { item in StorageFileRow(item: item, inventory: inventory) }
+                    }
+                    StorageCoverage(report: report)
+                case .fileType(let kind):
+                    let files = report.files.filter { $0.kind == kind }
+                    if files.isEmpty { noRankedFiles }
+                    LazyVStack(spacing: 0) {
+                        ForEach(files) { item in StorageFileRow(item: item, inventory: inventory) }
                     }
                     StorageCoverage(report: report)
                 case .groups:

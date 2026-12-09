@@ -6,6 +6,7 @@ struct ShareScreen: View {
     @EnvironmentObject var desk: Desk
     @EnvironmentObject var drive: Drive
     @Environment(\.dynamicTypeSize) var type
+    @Environment(\.verticalSizeClass) private var verticalSize
     @State private var root: Entry?
     @State private var rows: [Entry] = []
     @State private var unchecked: Set<String> = []
@@ -28,10 +29,56 @@ struct ShareScreen: View {
         }
         return formatBytes(bytes)
     }
+    private var showsSaveBar: Bool { loaded && !rows.isEmpty }
+    private var inlineSaveBar: Bool { type.isAccessibilitySize || verticalSize == .compact }
+
     var body: some View {
+        VStack(spacing: 0) {
+            fileList
+            if showsSaveBar && !inlineSaveBar { saveBar }
+        }
+        .background { Color.paper.ignoresSafeArea(.container) }
+        .task(id: refresh) {
+            guard !loaded || problem != nil else { return }
+            loading = true
+            problem = nil
+            defer { loading = false }
+            do {
+                let entry: Entry
+                if let folder {
+                    entry = folder
+                } else {
+                    if let found = try await drive.reader.detail(code) {
+                        entry = found
+                    } else if let found = try await drive.reader.fallback(code) {
+                        entry = found
+                    } else { throw Issue("This share is no longer available.") }
+                }
+                root = entry
+                do { try drive.nameInboxLink(code, title: entry.name) } catch {
+                    desk.notice = error.localizedDescription
+                }
+                var seen = Set<String>()
+                var partial: [Entry] = []
+                let contents =
+                    entry.kind == .folder
+                    ? try await drive.reader.children(entry) { chunk in
+                        guard !Task.isCancelled else { return }
+                        partial += chunk.filter { seen.insert($0.id).inserted }
+                        rows = partial
+                    } : [entry]
+                try Task.checkCancellation()
+                root = entry
+                rows = contents
+                loaded = true
+            } catch is CancellationError {} catch { problem = error.localizedDescription }
+        }
+    }
+
+    private var fileList: some View {
         Column(spacing: 14) {
             PageHead(
-                title: root?.name ?? folder?.name ?? L("Shared files"), back: true,
+                title: root?.name ?? folder?.name ?? L("Shared files"),
                 backRowAction: L(drive.index.inbox.contains { $0.code == code } ? "View in inbox" : "Keep link"),
                 performBackRowAction: keepLink)
             if loading { ProgressMessage(line: L("Loading shared files…")) }
@@ -82,82 +129,50 @@ struct ShareScreen: View {
                     }
                 }
             }
-        }.safeAreaInset(edge: .bottom, spacing: 0) {
-            if loaded && !rows.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
-                    Button {
-                        desk.panel = .destination(
-                            FolderPickerRequest(title: L("Save to"), initial: target) { id in
-                                target = id
-                                desk.panel = nil
-                            })
-                    } label: {
-                        HStack(spacing: 8) {
-                            Text(verbatim: L("Save to")).foregroundStyle(Color.secondaryInk)
-                            Glyph(name: "Folder", size: 16).foregroundStyle(Color.brand)
-                            Text(
-                                verbatim: target == 0
-                                    ? L("My drive") : drive.inventory?.nodes[target]?.name ?? L("Destination")
-                            )
-                            .fontWeight(.semibold).lineLimit(2)
-                            Spacer(minLength: 0)
-                            Glyph(name: "Back", size: 12, forward: true).foregroundStyle(Color.secondaryInk)
-                        }.font(.subheadline).multilineTextAlignment(.leading).frame(minHeight: 44).contentShape(
-                            Rectangle())
-                    }.buttonStyle(.plain)
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 16) {
-                            totals.fixedSize(horizontal: true, vertical: true)
-                            Spacer(minLength: 0)
-                            saveButton.fixedSize(horizontal: true, vertical: false)
-                        }
-                        VStack(alignment: .leading, spacing: 8) {
-                            totals
-                            saveButton
-                        }
-                    }
-                }
-                .padding(.horizontal, 16).padding(.top, 3).padding(.bottom, 12)
-                .frame(maxWidth: 680)
-                .controlGlass(in: RoundedRectangle(cornerRadius: 23))
-                .padding(.horizontal, 12).padding(.vertical, 6).protectedBar()
-            }
-        }.task(id: refresh) {
-            guard !loaded || problem != nil else { return }
-            loading = true
-            problem = nil
-            defer { loading = false }
-            do {
-                let entry: Entry
-                if let folder {
-                    entry = folder
-                } else {
-                    if let found = try await drive.reader.detail(code) {
-                        entry = found
-                    } else if let found = try await drive.reader.fallback(code) {
-                        entry = found
-                    } else { throw Issue("This share is no longer available.") }
-                }
-                root = entry
-                do { try drive.nameInboxLink(code, title: entry.name) } catch {
-                    desk.notice = error.localizedDescription
-                }
-                var seen = Set<String>()
-                var partial: [Entry] = []
-                let contents =
-                    entry.kind == .folder
-                    ? try await drive.reader.children(entry) { chunk in
-                        guard !Task.isCancelled else { return }
-                        partial += chunk.filter { seen.insert($0.id).inserted }
-                        rows = partial
-                    } : [entry]
-                try Task.checkCancellation()
-                root = entry
-                rows = contents
-                loaded = true
-            } catch is CancellationError {} catch { problem = error.localizedDescription }
+            if showsSaveBar && inlineSaveBar { saveBar }
         }
     }
+
+    private var saveBar: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button {
+                desk.panel = .destination(
+                    FolderPickerRequest(title: L("Save to"), initial: target) { id in
+                        target = id
+                        desk.panel = nil
+                    })
+            } label: {
+                HStack(spacing: 8) {
+                    Text(verbatim: L("Save to")).foregroundStyle(Color.secondaryInk)
+                    Glyph(name: "Folder", size: 16).foregroundStyle(Color.brand)
+                    Text(
+                        verbatim: target == 0
+                            ? L("My drive") : drive.inventory?.nodes[target]?.name ?? L("Destination")
+                    )
+                    .fontWeight(.semibold).lineLimit(2)
+                    Spacer(minLength: 0)
+                    Glyph(name: "Back", size: 12, forward: true).foregroundStyle(Color.secondaryInk)
+                }.font(.subheadline).multilineTextAlignment(.leading).frame(minHeight: 44).contentShape(
+                    Rectangle())
+            }.buttonStyle(.plain)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 16) {
+                    totals.fixedSize(horizontal: true, vertical: true)
+                    Spacer(minLength: 0)
+                    saveButton.fixedSize(horizontal: true, vertical: false)
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    totals
+                    saveButton
+                }
+            }
+        }
+        .padding(.horizontal, 16).padding(.top, 3).padding(.bottom, 12)
+        .frame(maxWidth: 680)
+        .controlGlass(in: RoundedRectangle(cornerRadius: 23))
+        .padding(.horizontal, 12).padding(.vertical, 6).protectedBar()
+    }
+
     private func keepLink() {
         if drive.index.inbox.contains(where: { $0.code == code }) {
             desk.showLinkInbox()

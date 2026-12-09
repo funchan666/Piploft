@@ -6,146 +6,167 @@ struct ProfileScreen: View {
     @EnvironmentObject var drive: Drive
     @EnvironmentObject var ads: Advertising
     @EnvironmentObject var identity: Identity
+    @AppStorage(AppLanguage.preferenceKey) private var language = AppLanguage.defaultCode
+
+    var body: some View {
+        Column(spacing: 24, header: ShelfHeader {
+            if !drive.api.owner.isEmpty {
+                HStack(alignment: .firstTextBaseline, spacing: 9) {
+                    Text(verbatim: L("Account")).font(.subheadline.weight(.semibold))
+                    Text(verbatim: drive.api.owner).font(.subheadline).foregroundStyle(Color.secondaryInk)
+                        .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }) {
+            VStack(alignment: .leading, spacing: 6) {
+                SectionLine(title: L("Cloud storage"), action: L("Refresh")) { Task { await drive.refresh() } }
+                VStack(alignment: .leading, spacing: 12) {
+                    if let remaining = drive.remaining {
+                        ViewThatFits(in: .horizontal) {
+                            HStack(alignment: .lastTextBaseline, spacing: 8) { balance(remaining) }
+                                .fixedSize(horizontal: true, vertical: true)
+                            VStack(alignment: .leading, spacing: 2) { balance(remaining) }
+                        }
+                    } else {
+                        Text(verbatim: L("Checking space")).font(.headline)
+                    }
+                    if let used = drive.inventory?.used, let capacity = drive.capacity, capacity > 0 {
+                        Meter(fraction: Double(used) / Double(capacity))
+                        let share = (Double(used) / Double(capacity)).formatted(.percent.precision(.fractionLength(0)).locale(appLocale))
+                        Text(verbatim: String(format: L("%@ of %@ used"), locale: appLocale,
+                                              formatBytes(used), formatBytes(capacity)) + " · " + share)
+                            .font(.footnote).monospacedDigit().foregroundStyle(Color.secondaryInk)
+                    } else if let base = drive.quota.base, drive.member == false {
+                        Text(verbatim: L("Base storage") + " · " + formatBytes(base))
+                            .font(.footnote).foregroundStyle(Color.secondaryInk)
+                    }
+                    if let error = drive.error { Problem(message: error) { Task { await drive.refresh() } } }
+                    if drive.member == true {
+                        Text(verbatim: L("Plus is active.")).font(.subheadline.weight(.semibold)).foregroundStyle(Color.brand)
+                    }
+                    if ads.mayReward {
+                        TextAction(L("Get more space")) { showSpaceOptions() }
+                    }
+                }
+                .padding(18).frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.surface, in: RoundedRectangle(cornerRadius: 20))
+            }
+            ProfileSection(title: L("Preferences")) {
+                RuleButton(title: L("Language"), value: language.isEmpty ? L("System language") :
+                            (appLocale.localizedString(forIdentifier: language) ?? language)) { desk.panel = .language }
+                RuleButton(title: ProfileGroup.playback.title) { desk.push(.profileSettings(.playback)) }
+                RuleButton(title: ProfileGroup.support.title, showsDivider: false) { desk.push(.profileSettings(.support)) }
+            }
+            ProfileSection(title: L("Account")) {
+                RuleButton(title: L("Sign out"), showsDisclosure: false) {
+                    desk.note(L("Sign out of Billow?"), "",
+                              [Choice(L("Sign out"), primary: true) { identity.signOut() }, desk.cancel])
+                }
+                RuleButton(title: L("Delete account"), destructive: true, showsDisclosure: false, showsDivider: false) {
+                    confirmDeletion()
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func balance(_ bytes: Int64) -> some View {
+        Text(verbatim: formatBytes(bytes)).font(.largeTitle.weight(.bold)).monospacedDigit().tracking(-1.3)
+        Text(verbatim: L("Available")).font(.subheadline).foregroundStyle(Color.secondaryInk)
+    }
+
+    private func showSpaceOptions() {
+        desk.note(L("Get more space"), L("Upgrade to Plus for 10 TB of cloud storage."), [
+            Choice(L("See Plus plans"), primary: true) { desk.openPlans() },
+            Choice(L("Watch an ad for space") + " · " + formatBytes(drive.quota.reward)) {
+                desk.panel = nil
+                desk.activity {
+                    _ = try await ads.reward()
+                    await drive.refresh()
+                }
+            }, desk.cancel,
+        ])
+    }
+
+    private func confirmDeletion() {
+        desk.note(L("Delete this account?"), L("This permanently removes your account and its cloud files."), [
+            Choice(L("Delete account"), primary: true, destructive: true) {
+                desk.panel = nil
+                desk.activity {
+                    let result = try await drive.api.call(Settings.route("deleteAccount"), "POST",
+                                                          body: ["userId": drive.api.owner])
+                    guard Wire.strictBool(result) == true else { throw Issue.invalid }
+                    identity.signOut()
+                }
+            }, desk.cancel,
+        ])
+    }
+}
+
+private struct ProfileSection<Rows: View>: View {
+    let title: String
+    let rows: Rows
+    init(title: String, @ViewBuilder rows: () -> Rows) {
+        self.title = title
+        self.rows = rows()
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            SectionLine(title: title)
+            VStack(spacing: 0) { rows }
+                .padding(.horizontal, 16)
+                .background(Color.surface, in: RoundedRectangle(cornerRadius: 18))
+        }
+    }
+}
+
+struct ProfileSettingsScreen: View {
+    let group: ProfileGroup
+    @EnvironmentObject var desk: Desk
+    @EnvironmentObject var drive: Drive
+    @EnvironmentObject var ads: Advertising
     @AppStorage("piploft.rate") private var rate = 1.0
     @AppStorage("piploft.loop") private var loop = false
-    @AppStorage(AppLanguage.preferenceKey) private var language = AppLanguage.defaultCode
+
     var body: some View {
-        Column(spacing: 22) {
-            VStack(alignment: .leading, spacing: 7) {
-                PageHead(title: L("Profile"))
-                Text(verbatim: L("Account") + " · " + drive.api.owner)
-                    .font(.subheadline).foregroundStyle(Color.secondaryInk).textSelection(.enabled)
-            }
-            VStack(alignment: .leading, spacing: 10) {
-                SectionLine(title: L("Cloud storage"), action: L("Refresh")) { Task { await drive.refresh() } }
-                if let remaining = drive.remaining {
-                    ViewThatFits(in: .horizontal) {
-                        HStack(alignment: .lastTextBaseline, spacing: 8) { available(remaining) }
-                        VStack(alignment: .leading, spacing: 2) { available(remaining) }
-                    }
-                } else {
-                    Text(verbatim: L("Checking space")).font(.body).foregroundStyle(Color.secondaryInk)
-                }
-                if let used = drive.inventory?.used, let cap = drive.capacity, cap > 0 {
-                    Meter(fraction: Double(used) / Double(cap))
-                }
-                Text(verbatim: usageDetail).font(.caption).monospacedDigit().foregroundStyle(Color.secondaryInk)
-                if let base = drive.quota.base, drive.member == false {
-                    Text(verbatim: L("Base storage") + " · " + formatBytes(base)).font(.caption).foregroundStyle(
-                        Color.secondaryInk)
-                }
-                if ads.mayReward {
-                    TextAction(L("Get more space")) {
-                        desk.note(
-                            L("Get more space"), L("Upgrade to Plus for 10 TB of cloud storage."),
-                            [
-                                Choice(L("See Plus plans"), primary: true) { desk.openPlans() },
-                                Choice(L("Watch an ad for space") + " · " + formatBytes(drive.quota.reward)) {
-                                    desk.panel = nil
-                                    desk.activity {
-                                        _ = try await ads.reward()
-                                        await drive.refresh()
-                                    }
-                                }, desk.cancel,
-                            ])
-                    }
-                }
-                if let error = drive.error { Problem(message: error) { Task { await drive.refresh() } } }
-                Hairline()
-                Button {
-                    desk.openPlans()
-                } label: {
-                    HStack(spacing: 10) {
-                        Text(verbatim: L("Billow Plus")).font(.headline)
-                        Spacer(minLength: 0)
-                        Text(verbatim: L(drive.member == true ? "Plus is active." : "View membership plans")).font(
-                            .subheadline
-                        ).foregroundStyle(Color.brand)
-                        Glyph(name: "Back", size: 11, forward: true).foregroundStyle(Color.brand)
-                    }.multilineTextAlignment(.leading).frame(minHeight: 44).contentShape(Rectangle())
-                }.buttonStyle(.plain)
-            }.padding(20)
-                .background(Color.tintPaper.opacity(0.65), in: RoundedRectangle(cornerRadius: 22))
-            VStack(alignment: .leading, spacing: 0) {
-                SectionLine(title: L("Preferences"))
-                RuleButton(
-                    title: L("Language"),
-                    value: language.isEmpty
-                        ? L("System language")
-                        : (appLocale.localizedString(forIdentifier: language) ?? language)
-                ) { desk.panel = .language }
-                RuleButton(title: L("Playback speed"), value: String(format: "%g×", rate)) {
-                    desk.note(
-                        L("Playback speed"), "",
-                        [0.5, 1.0, 1.25, 1.5, 2].map { n in
+        Column(spacing: 16, header: PageHead(title: group.title)) {
+            VStack(spacing: 0) {
+                switch group {
+                case .playback:
+                    RuleButton(title: L("Playback speed"), value: String(format: "%g×", rate)) {
+                        desk.note(L("Playback speed"), "", [0.5, 1.0, 1.25, 1.5, 2].map { n in
                             Choice(String(format: "%g×", n), primary: n == rate) {
                                 rate = n
                                 desk.panel = nil
                             }
                         } + [desk.cancel])
-                }
-                RuleButton(title: L("Loop video"), value: L(loop ? "On" : "Off")) { loop.toggle() }
-                RuleButton(title: L("Clear preview cache")) {
-                    let bytes = PreviewCache.size(scope: drive.disk.scope)
-                    desk.note(
-                        L("Clear preview cache?"), formatBytes(bytes),
-                        [
+                    }
+                    RuleButton(title: L("Loop video"), value: L(loop ? "On" : "Off"),
+                               showsDisclosure: false) { loop.toggle() }
+                    RuleButton(title: L("Clear preview cache"), showsDisclosure: false, showsDivider: false) {
+                        desk.note(L("Clear preview cache?"), formatBytes(PreviewCache.size(scope: drive.disk.scope)), [
                             Choice(L("Clear"), primary: true) {
                                 desk.panel = nil
                                 desk.activity { try PreviewCache.clear(scope: drive.disk.scope) }
                             }, desk.cancel,
                         ])
-                }
-                if ads.optionsRequired {
-                    RuleButton(title: L("Ad privacy choices")) { desk.activity { try await ads.privacy() } }
-                }
-            }
-            VStack(alignment: .leading, spacing: 0) {
-                SectionLine(title: L("Help and account"))
-                RuleButton(title: L("Terms of use")) {
-                    desk.policy("terms", title: L("Terms of use")) { desk.panel = nil }
-                }
-                RuleButton(title: L("Privacy policy")) {
-                    desk.policy("privacy", title: L("Privacy policy")) { desk.panel = nil }
-                }
-                RuleButton(title: L("Website")) { desk.policy("website", title: L("Website")) { desk.panel = nil } }
-                RuleButton(title: L("Sign out")) {
-                    desk.note(
-                        L("Sign out of Billow?"), "",
-                        [Choice(L("Sign out"), primary: true) { identity.signOut() }, desk.cancel])
-                }
-                RuleButton(title: L("Delete account"), destructive: true) {
-                    desk.note(
-                        L("Delete this account?"), L("This permanently removes your account and its cloud files."),
-                        [
-                            Choice(L("Delete account"), primary: true, destructive: true) {
-                                desk.panel = nil
-                                desk.activity {
-                                    let result = try await drive.api.call(
-                                        Settings.route("deleteAccount"), "POST", body: ["userId": drive.api.owner])
-                                    guard Wire.strictBool(result) == true else { throw Issue.invalid }
-                                    identity.signOut()
-                                }
-                            }, desk.cancel,
-                        ])
+                    }
+                case .support:
+                    RuleButton(title: L("Terms of use")) {
+                        desk.policy("terms", title: L("Terms of use")) { desk.panel = nil }
+                    }
+                    RuleButton(title: L("Privacy policy")) {
+                        desk.policy("privacy", title: L("Privacy policy")) { desk.panel = nil }
+                    }
+                    RuleButton(title: L("Website"), showsDivider: ads.optionsRequired) {
+                        desk.policy("website", title: L("Website")) { desk.panel = nil }
+                    }
+                    if ads.optionsRequired {
+                        RuleButton(title: L("Ad privacy choices"), showsDivider: false) { desk.activity { try await ads.privacy() } }
+                    }
                 }
             }
+            .padding(.horizontal, 16).background(Color.surface, in: RoundedRectangle(cornerRadius: 18))
         }
-    }
-    @ViewBuilder private func available(_ bytes: Int64) -> some View {
-        Text(verbatim: formatBytes(bytes)).font(.largeTitle.weight(.semibold)).monospacedDigit().tracking(-1.2)
-        Text(verbatim: L("Available")).font(.subheadline).foregroundStyle(Color.secondaryInk)
-    }
-    private var usageDetail: String {
-        var parts = [
-            L("Used") + " " + (drive.inventory?.used.map(formatBytes) ?? "—"),
-            L("Total") + " " + (drive.capacity.map(formatBytes) ?? "—"),
-        ]
-        if let used = drive.inventory?.used, let cap = drive.capacity, cap > 0 {
-            parts.append(
-                (Double(used) / Double(cap)).formatted(.percent.precision(.fractionLength(0)).locale(appLocale)))
-        }
-        return parts.joined(separator: " · ")
     }
 }
 
@@ -155,78 +176,100 @@ struct PlansScreen: View {
     @EnvironmentObject var drive: Drive
     @Environment(\.dynamicTypeSize) private var type
     @State private var selected: Term = .year
+    @ScaledMetric(relativeTo: .largeTitle) private var capacitySize: CGFloat = 58
+
+    private var allPricesAreReferences: Bool {
+        Term.allCases.allSatisfy { shop.quotes[$0] == nil && $0.reference != nil }
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(verbatim: L("Billow Plus")).font(.system(.title, design: .serif, weight: .semibold)).tracking(-0.8).accessibilityAddTraits(
-                    .isHeader)
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                BackAction { desk.closePlans() }
                 Spacer(minLength: 0)
-                TextAction(L("Close"), color: .secondaryInk) { desk.closePlans() }.disabled(shop.busy)
-            }
-            VStack(alignment: .leading, spacing: 6) {
-                Text(verbatim: formatBytes(10_000_000_000_000)).font(.largeTitle.weight(.bold)).monospacedDigit()
-                    .tracking(-1.25)
-                    .foregroundStyle(Color.brand)
-                Text(verbatim: L("Cloud storage, ad-free browsing, and eligible video exports to Photos."))
-                    .font(.subheadline).foregroundStyle(Color.secondaryInk)
-            }
-            VStack(spacing: 0) {
-                ForEach(Term.allCases) { term in
-                    planRow(term)
-                    if term == .month { Hairline() }
-                }
-            }.clipShape(RoundedRectangle(cornerRadius: 12))
-                .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Color.hairline) }
-            Text(
-                verbatim: L("Subscriptions renew automatically unless cancelled in your Apple account before renewal.")
-            )
-            .font(.caption).foregroundStyle(Color.secondaryInk)
-            if let status = shop.status { Text(verbatim: status).font(.subheadline) }
-            if shop.busy { ProgressMessage(line: L("Checking your purchase…")) }
-            VStack(spacing: 0) {
-                Button(L(drive.member == true ? "Plus is active." : "Subscribe")) {
-                    Task { await shop.purchase(selected) }
-                }
-                .buttonStyle(LoftButton(primary: true)).disabled(shop.busy || drive.member == true)
-                TextAction(L("Restore purchases")) { Task { await shop.restore() } }.disabled(shop.busy)
-            }
-            HStack(spacing: 14) {
-                TextAction(L("Terms of use"), color: .secondaryInk) {
-                    desk.policy("terms", title: L("Terms of use")) { desk.panel = .plans }
-                }
-                Spacer(minLength: 0)
-                TextAction(L("Privacy policy"), color: .secondaryInk) {
-                    desk.policy("privacy", title: L("Privacy policy")) { desk.panel = .plans }
-                }
+                TextAction(L("Restore purchases")) { Task { await shop.restore() } }
             }.disabled(shop.busy)
+                .frame(maxWidth: 560).padding(.horizontal, 20).protectedBar(atTop: true)
+
+            Column(width: 560, spacing: 26) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(verbatim: L("Billow Plus")).font(.headline).foregroundStyle(Color.brand)
+                        .accessibilityAddTraits(.isHeader)
+                    Text(verbatim: formatBytes(10_000_000_000_000))
+                        .font(.system(size: capacitySize, weight: .medium, design: .serif)).tracking(-2)
+                    Text(verbatim: L("Cloud storage")).font(.title3.weight(.semibold))
+                    Text(verbatim: L("Browse without ads and save eligible videos to Photos."))
+                        .font(.body).foregroundStyle(Color.secondaryInk)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    VStack(spacing: 0) {
+                        ForEach(Term.allCases) { term in
+                            planRow(term)
+                            if term == .month { Hairline() }
+                        }
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 18))
+                    .overlay { RoundedRectangle(cornerRadius: 18).strokeBorder(Color.hairline).allowsHitTesting(false) }
+                    if allPricesAreReferences {
+                        Text(verbatim: L("Reference prices")).font(.footnote).foregroundStyle(Color.secondaryInk)
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 10) {
+                    if let status = shop.status, drive.member != true || status != L("Plus is active.") {
+                        Text(verbatim: status).font(.subheadline.weight(.medium))
+                    }
+                    if shop.busy { ProgressMessage(line: L("Checking your purchase…")) }
+                    Button(L(drive.member == true ? "Plus is active." : "Subscribe")) {
+                        Task { await shop.purchase(selected) }
+                    }.buttonStyle(LoftButton(primary: true)).disabled(shop.busy || drive.member == true)
+                    Text(verbatim: L("Subscriptions renew automatically unless cancelled in your Apple account before renewal."))
+                        .font(.footnote).foregroundStyle(Color.secondaryInk)
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 20) { legalLinks }.fixedSize(horizontal: true, vertical: true)
+                        VStack(alignment: .leading, spacing: 0) { legalLinks }
+                    }.disabled(shop.busy)
+                }
+            }
+        }
+        .background { Color.paper.ignoresSafeArea(.container) }
+        .accessibilityAction(.escape) { desk.closePlans() }
+    }
+
+    @ViewBuilder private var legalLinks: some View {
+        TextAction(L("Terms of use"), color: .secondaryInk) {
+            desk.policy("terms", title: L("Terms of use")) { desk.panel = nil }
+        }
+        TextAction(L("Privacy policy"), color: .secondaryInk) {
+            desk.policy("privacy", title: L("Privacy policy")) { desk.panel = nil }
         }
     }
+
     private func planRow(_ term: Term) -> some View {
         let amount = shop.quotes[term] ?? term.reference
-        let layout =
-            type.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
-            : AnyLayout(HStackLayout(spacing: 12))
+        let layout = type.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 12))
         return Button {
             selected = term
             shop.status = nil
         } label: {
-            HStack(alignment: .center, spacing: 12) {
+            HStack(spacing: 12) {
                 CheckField(selected: selected == term)
                 layout {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(verbatim: term.title).font(.headline)
-                        if shop.quotes[term] == nil && amount != nil {
+                    Text(verbatim: term.title).font(.headline).frame(maxWidth: .infinity, alignment: .leading)
+                    VStack(alignment: type.isAccessibilitySize ? .leading : .trailing, spacing: 2) {
+                        Text(verbatim: amount ?? L("Price pending")).font(.title3.weight(.semibold)).monospacedDigit()
+                        if !allPricesAreReferences, shop.quotes[term] == nil, amount != nil {
                             Text(verbatim: L("Reference price")).font(.caption).foregroundStyle(Color.secondaryInk)
                         }
-                    }.frame(maxWidth: .infinity, alignment: .leading)
-                    VStack(alignment: type.isAccessibilitySize ? .leading : .trailing, spacing: 3) {
-                        Text(verbatim: amount ?? L("Price pending")).font(.headline).monospacedDigit()
-                        Text(verbatim: term.period).font(.caption).foregroundStyle(Color.secondaryInk)
                     }
                 }
-            }.multilineTextAlignment(.leading).padding(14).frame(maxWidth: .infinity, minHeight: 68)
-                .background(selected == term ? Color.tintPaper : .surface).contentShape(Rectangle())
+            }
+            .fixedSize(horizontal: false, vertical: true).multilineTextAlignment(.leading)
+            .padding(.horizontal, 16).padding(.vertical, 12).frame(maxWidth: .infinity, minHeight: 62)
+            .background(selected == term ? Color.tintPaper : .surface).contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityAddTraits(selected == term ? .isSelected : []).disabled(shop.busy)
     }
 }

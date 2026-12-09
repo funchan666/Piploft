@@ -19,6 +19,21 @@ struct CopyGroup: Identifiable {
 }
 
 struct StorageReport {
+    struct TypeTotal {
+        let kind: FileKind
+        private(set) var count = 0
+        private(set) var bytes: Int64? = 0
+
+        init(kind: FileKind) { self.kind = kind }
+
+        mutating func include(size: Int64) {
+            count += 1
+            guard let subtotal = bytes else { return }
+            let sum = subtotal.addingReportingOverflow(size)
+            bytes = sum.overflow ? nil : sum.partialValue
+        }
+    }
+    let typeTotals: [TypeTotal]
     let files: [Entry]
     let groups: [CopyGroup]
     let hasUnknownSizes: Bool
@@ -26,6 +41,7 @@ struct StorageReport {
 
     init(_ inventory: Inventory) {
         var ranked: [Entry] = []
+        var totals: [FileKind: TypeTotal] = [:]
         var bySource: [CopySource: [Entry]] = [:]
         var unknownSizes = false
         var unopened = false
@@ -35,13 +51,15 @@ struct StorageReport {
             if let source = item.copySource { bySource[source, default: []].append(item) }
             if item.kind == .folder {
                 if item.needsStorageScan { unopened = true }
-            } else if item.size != nil {
+            } else if let size = item.size {
                 ranked.append(item)
+                totals[item.kind, default: TypeTotal(kind: item.kind)].include(size: size)
             } else {
                 unknownSizes = true
             }
         }
         files = ranked.sorted { ($0.size ?? 0, $0.node ?? 0) > ($1.size ?? 0, $1.node ?? 0) }
+        typeTotals = [FileKind.video, .image, .document].compactMap { totals[$0] }
         groups = bySource.compactMap { source, items -> CopyGroup? in
             guard items.count > 1 else { return nil }
             let copies = items.sorted { ($0.node ?? 0) < ($1.node ?? 0) }

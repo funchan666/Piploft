@@ -1,11 +1,12 @@
 #include "Common.xcconfig"
-// Folmi's shared Ecloud sandbox identity and test catalogue.
+// Billow uses the shared iOS App ID registered with the Ecloud test server.
 PIP_HOST = devapi.io-jp.com
 PIP_CLOUD_PREFIX = /app-api/ecloud
 PIP_NAME = $(PRODUCT_NAME)
 PRODUCT_BUNDLE_IDENTIFIER = im.seex.lobo
-PIP_PACKAGE = $(PRODUCT_BUNDLE_IDENTIFIER)
 DEVELOPMENT_TEAM = JPTS6M4T5B
+PIP_GOOGLE_IOS = 660966125696-tb9dsase81nfptg0hd9s2g0dro4e5r78.apps.googleusercontent.com
+PIP_GOOGLE_CALLBACK = com.googleusercontent.apps.660966125696-tb9dsase81nfptg0hd9s2g0dro4e5r78
 PIP_FORCE_SANDBOX_RECEIPTS = YES
 PIP_AD_APP = ca-app-pub-3940256099942544~1458002511
 PIP_MONTH_ID = coins_1.99

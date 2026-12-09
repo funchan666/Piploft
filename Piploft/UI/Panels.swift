@@ -48,7 +48,6 @@ struct PanelHost: View {
                     }
                 }
             }
-        case .plans: PlansScreen()
         case .name(let title, let value, let prompt, let allowsEmpty, let action):
             NamePanel(title: title, original: value, prompt: prompt ?? L("Folder or file name"), allowsEmpty: allowsEmpty,
                 focus: $editingName, action: action)
@@ -94,23 +93,60 @@ private struct FittingPanel<Content: View>: View {
 
 private struct WelcomeScreen: View {
     @EnvironmentObject var desk: Desk
+    @EnvironmentObject var drive: Drive
+    @ScaledMetric(relativeTo: .largeTitle) private var titleSize: CGFloat = 46
+
     var body: some View {
-        Column(width: 440, spacing: 0) {
-            Wordmark().padding(.top, 8)
-            Text(verbatim: L("Welcome to your drive")).font(.system(.largeTitle, design: .serif, weight: .semibold)).tracking(-1.15)
-                .padding(.top, 44).padding(.bottom, 10).accessibilityAddTraits(.isHeader)
-            Text(verbatim: L("Save shared files, organize them in folders, and resume your videos."))
-                .font(.body).foregroundStyle(Color.secondaryInk)
-            Hairline().padding(.top, 32).padding(.bottom, 20)
-            Text(verbatim: L("Billow Plus")).font(.title3.weight(.bold)).tracking(-0.4)
-            Text(verbatim: L("Plus includes 10 TB of cloud storage and ad-free browsing."))
-                .font(.body).foregroundStyle(Color.secondaryInk).padding(.top, 6)
-            VStack(spacing: 9) {
-                Button(L("Use for free")) { desk.finishWelcome(viewPlans: false) }.buttonStyle(
-                    LoftButton(primary: true))
-                Button(L("View paid plans")) { desk.finishWelcome(viewPlans: true) }.buttonStyle(LoftButton())
-            }.padding(.top, 28)
-        }.background(Color.paper.ignoresSafeArea())
+        GeometryReader { geometry in
+            let top: CGFloat = geometry.size.height > 550 ? 52 : 16
+            let margins = geometry.billowContentMargins
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    VStack(alignment: .leading, spacing: 14) {
+                        Text(verbatim: L("Welcome to Billow"))
+                            .font(.system(size: titleSize, weight: .semibold, design: .serif)).tracking(-1.3)
+                            .fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
+                        Text(verbatim: L("Save shared files, organize them in folders, and resume your videos."))
+                            .font(.body).foregroundStyle(.white.opacity(0.92))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 36)
+                    VStack(spacing: 10) {
+                        choice(L("Use for free"), detail: drive.quota.base.map {
+                            String(format: L("%@ of cloud storage"), locale: appLocale, formatBytes($0))
+                        } ?? L("Save and organize files."), primary: true) { desk.finishWelcome(viewPlans: false) }
+                        choice(L("View paid plans"), detail: L("Plus includes 10 TB of cloud storage and ad-free browsing."),
+                               primary: false) { desk.finishWelcome(viewPlans: true) }
+                    }.protectedBar()
+                }
+                .frame(maxWidth: 504, minHeight: max(0, geometry.size.height - top - 20), alignment: .topLeading)
+                .padding(.top, top).padding(.bottom, 20)
+                .padding(.leading, max(24, margins.leading)).padding(.trailing, max(24, margins.trailing))
+                .frame(maxWidth: .infinity)
+            }.scrollBounceBehavior(.basedOnSize)
+        }
+        .foregroundStyle(.white)
+        .background { Color.black.opacity(0.26).billowCover(cornerRadius: 0).ignoresSafeArea(.container) }
+        .preferredColorScheme(.dark)
+    }
+
+    private func choice(_ title: String, detail: String, primary: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 14) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(verbatim: title).font(.headline)
+                    Text(verbatim: detail).font(.subheadline)
+                        .foregroundStyle(primary ? Color.black.opacity(0.7) : Color.white.opacity(0.88))
+                }.frame(maxWidth: .infinity, alignment: .leading)
+                Glyph(name: "Back", size: 13, forward: true)
+            }
+            .fixedSize(horizontal: false, vertical: true).multilineTextAlignment(.leading)
+            .padding(.horizontal, 18).padding(.vertical, 14).frame(minHeight: 70)
+            .foregroundStyle(primary ? Color.black : .white)
+            .background(primary ? Color.white : Color.black.opacity(0.58), in: RoundedRectangle(cornerRadius: 19))
+            .overlay { RoundedRectangle(cornerRadius: 19).strokeBorder(.white.opacity(primary ? 0 : 0.32)) }
+            .contentShape(Rectangle())
+        }.buttonStyle(.plain)
     }
 }
 private struct DialogPlacement: Layout {
@@ -147,16 +183,23 @@ private struct DialogPlacement: Layout {
             proposal: ProposedViewSize(target.size))
     }
 }
+enum AccountPolicy: String, Identifiable {
+    case terms, privacy
+    var id: Self { self }
+    var title: String { self == .terms ? L("Terms of use") : L("Privacy policy") }
+    var url: URL? { Wire.url(Settings.value(rawValue)) }
+}
+
 struct WebPage: View {
     let title: String
-    let url: URL
+    let url: URL?
     let back: () -> Void
     @State private var problem: String?
     @State private var attempt = 0
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 12) {
-                Text(verbatim: title).font(.title3.weight(.semibold))
+                Text(verbatim: title).font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
                 Spacer()
                 TextAction(L("Close"), back)
             }.padding(.horizontal, 20).protectedBar(atTop: true)
@@ -167,8 +210,18 @@ struct WebPage: View {
                     attempt += 1
                 }
             }
-            PolicyReader(url: url, problem: $problem, attempt: attempt)
-        }.background(Color.surface.ignoresSafeArea())
+            if let url {
+                PolicyReader(url: url, problem: $problem, attempt: attempt).ignoresSafeArea(.container, edges: .bottom)
+            } else {
+                Column(width: 580, canvas: .surface) {
+                    Text(verbatim: L("This document is a placeholder in the test build."))
+                        .font(.body).foregroundStyle(Color.ink)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+        }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .foregroundStyle(Color.ink).background(Color.surface.ignoresSafeArea())
+            .accessibilityAction(.escape, back)
     }
 }
 struct NamePanel: View {

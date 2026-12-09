@@ -22,15 +22,21 @@ enum ShelfTab: String, CaseIterable {
     }
 }
 enum OrganizeSection: CaseIterable, Hashable { case storage, inbox }
-enum StorageList: Hashable { case largest, groups, copies(CopySource) }
+enum StorageList: Hashable { case largest, groups, copies(CopySource), fileType(FileKind) }
+enum ProfileGroup: Hashable {
+    case playback, support
+    var title: String { self == .playback ? L("Playback") : L("Help and privacy") }
+}
 enum Page: Hashable {
     case search
+    case plans
     case share(String, Entry?)
     case cloud(Int64, String)
     case local
     case history(Bool)
     case storage(StorageList)
     case addInboxLink
+    case profileSettings(ProfileGroup)
 }
 struct Choice: Identifiable {
     let id = UUID()
@@ -59,11 +65,10 @@ enum Panel {
     case welcome
     case note(Note)
     case dailyOffer(Note)
-    case plans
     case destination(FolderPickerRequest)
     case name(String, String, prompt: String? = nil, allowsEmpty: Bool = false, (String) -> Void)
     case language
-    case web(String, URL, () -> Void)
+    case web(String, URL?, () -> Void)
 }
 struct MediaRoute: Identifiable {
     let id = UUID()
@@ -160,19 +165,29 @@ final class Desk: ObservableObject {
     }
     var cancel: Choice { Choice(L("Cancel")) { [weak self] in self?.panel = nil } }
     func openPlans(back: (() -> Void)? = nil) {
+        guard currentPage != .plans else { return }
         returnFromPlans = back
         shop.status = nil
-        panel = .plans
+        panel = nil
+        push(.plans)
     }
     func closePlans() {
-        guard !shop.busy else { return }
-        panel = nil
+        guard currentPage == .plans, !shop.busy else { return }
+        pop()
+        didLeavePlans()
+    }
+    func didLeavePlans() {
         let go = returnFromPlans
         returnFromPlans = nil
         go?()
         if drive.member == true { ads.clearPending() } else if ads.pending { Task { await presentPendingAd() } }
+        checkGuide()
     }
     func policy(_ key: String, title: String, back: @escaping () -> Void) {
+        if let document = AccountPolicy(rawValue: key) {
+            panel = .web(document.title, document.url, back)
+            return
+        }
         guard let url = Wire.url(Settings.value(key)) else {
             notice = Issue.setup.localizedDescription
             return
@@ -232,6 +247,7 @@ final class Desk: ObservableObject {
         default: panel = nil
         }
         returnFromPlans = nil
+        if currentPage == .plans { pop() }
         media = nil
         nextMedia = nil
         tab = .home
@@ -243,7 +259,7 @@ final class Desk: ObservableObject {
     }
     private func presentPendingAd() async { await ads.automatic(3, suitable: suitableForAd) }
     func afterMilestone() {
-        guard drive.member == false, media == nil, panel == nil, ads.interstitialDue else { return }
+        guard drive.member == false, media == nil, panel == nil, currentPage != .plans, ads.interstitialDue else { return }
         ads.markPending()
         afterAd = true
         note(
@@ -259,7 +275,7 @@ final class Desk: ObservableObject {
         afterAd = false
         Task {
             await ads.automatic(3) {
-                self.drive.api.active && self.panel == nil && self.media == nil && !self.shop.busy
+                self.drive.api.active && self.panel == nil && self.media == nil && self.currentPage != .plans && !self.shop.busy
             }
         }
     }
@@ -270,7 +286,7 @@ final class Desk: ObservableObject {
     func checkGuide(duringOpen: Bool = false) {
         guard started, drive.api.active else { return }
         if duringOpen { openingGuideRequested = true }
-        guard !refreshingOpeningRights, panel == nil, media == nil, !busy, !ads.busy, !shop.busy else { return }
+        guard !refreshingOpeningRights, panel == nil, currentPage != .plans, media == nil, !busy, !ads.busy, !shop.busy else { return }
         let defaults = UserDefaults.standard
         let seen = scope + ".guide"
         let day = scope + ".offerDay"

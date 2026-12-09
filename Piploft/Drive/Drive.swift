@@ -51,7 +51,6 @@ final class Drive: ObservableObject {
     @Published private(set) var member: Bool?
     @Published private(set) var quota = Quota()
     @Published private(set) var adList: [Object] = []
-    @Published private(set) var channels: [String] = []
     @Published private(set) var revision = 0
     @Published private(set) var writing = false
     @Published var error: String?
@@ -178,6 +177,13 @@ final class Drive: ObservableObject {
     func removeInboxLink(_ code: String) throws {
         try editIndex { $0.inbox.removeAll { $0.code == code } }
     }
+    func setInboxPin(_ code: String, pinned: Bool) throws {
+        try loadIndexIfNeeded()
+        guard let i = index.inbox.firstIndex(where: { $0.code == code }) else { return }
+        let currentlyPinned = index.inbox[i].pinnedAt != nil
+        guard currentlyPinned != pinned else { return }
+        try editIndex { $0.inbox[i].pinnedAt = pinned ? Date() : nil }
+    }
     var capacity: Int64? {
         guard let member else { return nil }
         if member { return 10_000_000_000_000 }
@@ -266,7 +272,7 @@ final class Drive: ObservableObject {
             let q = [
                 "name": name, "platform": "IOS", "userId": api.owner,
                 "version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.2.0",
-                "time": TimeZone.current.identifier, "input": lang, "lang": lang,
+                "time": TimeZone.current.identifier, "lang": lang,
             ]
             let raw = try await api.call(Settings.cloud("release-package/getV2"), query: q)
             guard let obj = raw as? Object else { throw Issue.invalid }
@@ -274,14 +280,6 @@ final class Drive: ObservableObject {
             guard releaseJob?.id == id else { return obj }
             quota = Quota(obj["quotaConfig"] as? Object ?? [:])
             adList = obj["adList"] as? [Object] ?? []
-            let collection = (obj["lcList"] as? Object)?["us"]
-            if let codes = collection as? [String] {
-                channels = codes.compactMap(Links.code)
-            } else if let text = collection as? String {
-                channels = text.split(separator: ",").compactMap { Links.code(String($0)) }
-            } else {
-                channels = []
-            }
             return obj
         }
         releaseJob = (id, lang, job)

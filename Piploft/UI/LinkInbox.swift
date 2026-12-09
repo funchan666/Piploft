@@ -18,9 +18,15 @@ struct LinkInbox: View {
             ) { desk.push(.addInboxLink) }
         } else {
             VStack(alignment: .leading, spacing: 0) {
-                SectionLine(title: L("On this device"), action: L("Add a link")) { desk.push(.addInboxLink) }
+                let pins = drive.index.pinnedLinks
+                SectionLine(title: L(pins.isEmpty ? "On this device" : "Pinned to Home"), action: L("Add a link")) {
+                    desk.push(.addInboxLink)
+                }
                 LazyVStack(spacing: 0) {
-                    ForEach(drive.index.inbox) { link in row(link) }
+                    ForEach(pins) { link in row(link) }
+                    let others = drive.index.inbox.filter { $0.pinnedAt == nil }
+                    if !pins.isEmpty && !others.isEmpty { SectionLine(title: L("Other links")).padding(.top, 12) }
+                    ForEach(others) { link in row(link) }
                 }
             }
         }
@@ -44,6 +50,11 @@ struct LinkInbox: View {
                 }.buttonStyle(.plain)
                 IconAction(glyph: "More", label: L("More") + " · " + link.displayName) {
                     desk.note(link.displayName, link.displayName == link.code ? "" : link.code, [
+                        Choice(L(link.pinnedAt == nil ? "Pin to Home" : "Unpin from Home")) {
+                            desk.panel = nil
+                            do { try drive.setInboxPin(link.code, pinned: link.pinnedAt == nil) }
+                            catch { desk.notice = error.localizedDescription }
+                        },
                         Choice(L("Edit label"), primary: true) { editLabel(link) },
                         Choice(L("Remove link"), destructive: true) { confirmRemoval(link) }, desk.cancel,
                     ])
@@ -83,7 +94,7 @@ struct AddInboxLinkScreen: View {
 
     var body: some View {
         Column(width: 520, spacing: 20, dismissKeyboard: { focus = nil }) {
-            PageHead(title: L("Add a link"), back: true)
+            PageHead(title: L("Add a link"))
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
                     Text(verbatim: L("Share link or short code")).font(.headline)
