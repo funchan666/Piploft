@@ -31,6 +31,17 @@ struct Entry: Hashable, Codable, Identifiable {
     var sort: String?
     var ancestors: [String] = []
 
+    static func preferredOriginal(_ candidates: [URL?], stream: URL?) -> URL? {
+        let urls = candidates.compactMap { $0 }
+        return urls.first { $0 != stream && $0.pathExtension.lowercased() != "m3u8" } ?? urls.first
+    }
+
+    private static func mediaURLs(_ row: Object) -> (stream: URL?, original: URL?) {
+        let urls = [Wire.url(row["fileUrl"]), Wire.url(row["originUrl"])]
+        let stream = Wire.url(row["m3u8Url"]) ?? urls.compactMap { $0 }.first { $0.pathExtension.lowercased() == "m3u8" }
+        return (stream, preferredOriginal(urls, stream: stream))
+    }
+
     static func cloud(_ row: Object) throws -> Self {
         guard let id = Wire.count(row["id"]), id > 0, let parent = Wire.count(row["parentId"]),
             let folder = Wire.bool(row["isFolder"]),
@@ -39,7 +50,7 @@ struct Entry: Hashable, Codable, Identifiable {
         let rawSource = Wire.string(row["externalLinks"])
         let code = Links.code(rawSource)
         if rawSource != nil && code == nil { throw Issue.invalid }
-        let stream = Wire.url(row["m3u8Url"])
+        let (stream, original) = mediaURLs(row)
         return Self(
             id: "c\(id)", name: name,
             kind: folder ? .folder : .resolve(name, mime: Wire.string(row["mimeType"]), stream: stream),
@@ -47,7 +58,8 @@ struct Entry: Hashable, Codable, Identifiable {
             personal: folder && code == nil && Wire.string(row["flowNetDiskId"]) == nil
                 && Wire.count(row["childrenSyncStatus"]) != 1,
             childrenSyncStatus: Wire.count(row["childrenSyncStatus"]),
-            created: Wire.date(row["createTime"]), stream: stream, original: Wire.url(row["fileUrl"]) ?? Wire.url(row["originUrl"]),
+            created: Wire.date(row["createTime"]), stream: stream,
+            original: original,
             preview: Wire.url(row["previewUrl"]), cover: Wire.url(row["coverImage"]))
     }
     static func sourceCodes(_ row: Object) -> [String] {
@@ -74,14 +86,13 @@ struct Entry: Hashable, Codable, Identifiable {
         let title =
             name == nil || (folder && name == "ROOT")
             ? Wire.string(row["folderName"]) ?? Wire.string(extra?["channelName"]) ?? L("Shared files") : name!
-        let stream = Wire.url(disk["m3u8Url"])
-        let urls = [Wire.url(disk["fileUrl"]), Wire.url(disk["originUrl"])].compactMap { $0 }
+        let (stream, original) = mediaURLs(disk)
         return Self(
             id: "s:" + key, name: title,
             kind: folder ? .folder : .resolve(title, mime: Wire.string(disk["mimeType"]), stream: stream),
             size: Wire.count(disk["fileSize"]), source: virtual ?? requested ?? aliases.first, virtual: virtual,
             created: Wire.date(disk["createTime"]), stream: stream,
-            original: urls.first { $0.pathExtension.lowercased() != "m3u8" } ?? urls.first,
+            original: original,
             preview: Wire.url(disk["previewUrl"]), cover: Wire.url(disk["coverImage"]) ?? Wire.url(row["shortCover"]) ?? Wire.url(row["cover"]),
             sort: Wire.string(extra?["sortOrder"]))
     }

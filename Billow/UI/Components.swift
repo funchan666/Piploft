@@ -340,7 +340,8 @@ struct EmptyShelf: View {
 
 struct FileBadge: View {
     let item: Entry
-    private var ext: String { (item.name as NSString).pathExtension.uppercased() }
+    var format: String? = nil
+    private var ext: String { format ?? (item.name as NSString).pathExtension.uppercased() }
     private var symbol: String? { item.kind == .folder ? "Folder" : (ext.isEmpty || ext.count > 5 ? "Document" : nil) }
     private var colors: (ink: Color, fill: Color) {
         if item.kind == .folder { return (.brand, .tintPaper) }
@@ -362,6 +363,7 @@ struct FileBadge: View {
 
 struct EntryRow: View {
     let item: Entry
+    var format: String? = nil
     var subtitle: String? = nil
     var open: () -> Void
     var trailing: (() -> Void)? = nil
@@ -372,7 +374,7 @@ struct EntryRow: View {
             HStack(spacing: 4) {
                 Button(action: open) {
                     HStack(spacing: 12) {
-                        FileBadge(item: item)
+                        FileBadge(item: item, format: format)
                         VStack(alignment: .leading, spacing: 4) {
                             Text(verbatim: item.name).font(.body.weight(.medium)).lineLimit(2)
                             Text(verbatim: subtitle ?? item.displaySize).font(.caption).monospacedDigit()

@@ -403,7 +403,15 @@ struct DeskSurface: View {
                 if !busy, let value = identity.incoming { desk.receive(value, identity: identity) }
                 if !busy { desk.checkGuide() }
             }
-            .fullScreenCover(item: $desk.media, onDismiss: { desk.mediaClosed(); desk.checkGuide() }) { route in
+            .background {
+                if let route = desk.media, route.item.kind == .video {
+                    MoviePresentation(route: route, desk: desk).id(route.id)
+                }
+            }
+            .fullScreenCover(item: Binding(
+                get: { desk.media.flatMap { $0.item.kind == .video ? nil : $0 } },
+                set: { if desk.media?.item.kind != .video { desk.media = $0 } }
+            ), onDismiss: { desk.mediaClosed(); desk.checkGuide() }) { route in
                 MediaScreen(route: route).environmentObject(desk).environmentObject(desk.drive)
             }
     }

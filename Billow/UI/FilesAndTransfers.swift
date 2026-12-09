@@ -222,7 +222,7 @@ private struct LocalDirectory: View {
             LazyVStack(spacing: 0) {
                 ForEach(items) { file in
                     EntryRow(
-                        item: file.entry,
+                        item: file.entry, format: file.package ? "HLS" : nil,
                         open: { desk.open(file.entry, queue: items.map(\.entry).filter { $0.kind == .video }) },
                         trailing: { options(file) })
                 }
@@ -351,14 +351,14 @@ struct TransfersScreen: View {
     @ViewBuilder private func transferRow(_ row: Transfer) -> some View {
         if row.state == .complete {
             EntryRow(
-                item: row.source,
+                item: row.source, format: row.packagePath != nil ? "HLS" : nil,
                 open: {
                     if let file = device.book.files.first(where: { $0.id == row.localID }) { desk.open(file.entry) }
                 })
         } else {
             VStack(spacing: 0) {
                 HStack(alignment: .top, spacing: 12) {
-                    FileBadge(item: row.source)
+                    FileBadge(item: row.source, format: row.fraction != nil || row.packagePath != nil ? "HLS" : nil)
                     VStack(alignment: .leading, spacing: 7) {
                         Text(verbatim: row.source.name).font(.body.weight(.medium)).lineLimit(2)
                         if row.state == .failed {
@@ -370,9 +370,14 @@ struct TransfersScreen: View {
                             {
                                 Meter(fraction: f)
                             }
-                            let received = formatBytes(row.received)
-                            Text(verbatim: row.expected.map { received + " / " + formatBytes($0) } ?? received)
-                                .font(.caption).monospacedDigit().foregroundStyle(Color.secondaryInk)
+                            Group {
+                                if let fraction = row.fraction {
+                                    Text(fraction, format: .percent.precision(.fractionLength(0)))
+                                } else {
+                                    let received = formatBytes(row.received)
+                                    Text(verbatim: row.expected.map { received + " / " + formatBytes($0) } ?? received)
+                                }
+                            }.font(.caption).monospacedDigit().foregroundStyle(Color.secondaryInk)
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading)
                     if row.state == .failed {

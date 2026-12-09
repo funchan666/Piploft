@@ -443,7 +443,9 @@ final class Drive: ObservableObject {
                 }
             }
             node.stream = download ? detail?.stream ?? node.stream : node.stream ?? detail?.stream
-            node.original = download ? detail?.original ?? node.original : node.original ?? detail?.original
+            node.original = download
+                ? Entry.preferredOriginal([detail?.original, node.original], stream: node.stream)
+                : node.original ?? detail?.original
             node.preview = node.preview ?? detail?.preview
             if let kind = detail?.kind, node.kind == .document { node.kind = kind }
             let media =

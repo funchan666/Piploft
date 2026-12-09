@@ -23,11 +23,42 @@ struct Transfer: Codable, Identifiable {
     var localID: String?
     var problem: String?
     var packagePath: String?
+    var streamFinished: Bool?
 }
 
 struct DeviceIndex: Codable {
     var files: [DeviceFile] = []
     var transfers: [Transfer] = []
+}
+
+private enum OfflineStream {
+    private static var home: URL { URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true) }
+
+    static func reference(to location: URL) -> String? {
+        // AVFoundation can return a Library path relative to the app container.
+        let relative = location.relativePath
+        if relative.hasPrefix("Library/"), !relative.split(separator: "/").contains("..") { return relative }
+        guard location.isFileURL else { return nil }
+        let url = location.absoluteURL.standardizedFileURL
+        let base = home.resolvingSymlinksInPath().standardizedFileURL.pathComponents
+        let components = url.resolvingSymlinksInPath().standardizedFileURL.pathComponents
+        if components.starts(with: base), components.count > base.count {
+            return components.dropFirst(base.count).joined(separator: "/")
+        }
+        // System-managed locations outside the app container must be reopened at the URL supplied.
+        return url.path
+    }
+
+    static func url(_ reference: String) -> URL {
+        if reference.hasPrefix("/") { return URL(fileURLWithPath: reference, isDirectory: true) }
+        return home.appendingPathComponent(reference, isDirectory: true)
+    }
+
+    static func isAvailable(_ reference: String) -> Bool {
+        let location = url(reference)
+        return FileManager.default.fileExists(atPath: location.path)
+            && AVURLAsset(url: location).assetCache?.isPlayableOffline == true
+    }
 }
 
 private enum TransferEvent {
@@ -43,6 +74,8 @@ private enum TransferEvent {
 
 private final class TransferDelegate: NSObject, URLSessionDownloadDelegate, AVAssetDownloadDelegate, @unchecked Sendable
 {
+    // Both sessions deliver on the main serial delegate queue. Only HLS tasks use this map.
+    private var earlyLocations: [Int: String] = [:]
     let directory: URL
     let deliver: @MainActor (TransferEvent) -> Void
     init(directory: URL, deliver: @escaping @MainActor (TransferEvent) -> Void) {
@@ -102,11 +135,12 @@ private final class TransferDelegate: NSObject, URLSessionDownloadDelegate, AVAs
         if total.isFinite, total > 0, seconds.isFinite { post(.fraction(id, min(1, seconds / total))) }
     }
     private func recordPackage(_ task: AVAssetDownloadTask, at location: URL) {
-        guard let id = attempt(task) else { return }
-        let home = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
-            .resolvingSymlinksInPath().standardizedFileURL.path + "/"
-        let path = location.resolvingSymlinksInPath().standardizedFileURL.path
-        if path.hasPrefix(home) { post(.package(id, String(path.dropFirst(home.count)))) }
+        guard let path = OfflineStream.reference(to: location) else { return }
+        if let id = attempt(task) {
+            post(.package(id, path))
+        } else {
+            earlyLocations[task.taskIdentifier] = path
+        }
     }
     @available(iOS 18.0, *)
     func urlSession(_ session: URLSession, assetDownloadTask: AVAssetDownloadTask, willDownloadTo location: URL) {
@@ -116,10 +150,17 @@ private final class TransferDelegate: NSObject, URLSessionDownloadDelegate, AVAs
         recordPackage(assetDownloadTask, at: location)
     }
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        let stream = task as? AVAssetDownloadTask
+        let earlyPath = stream.flatMap { earlyLocations.removeValue(forKey: $0.taskIdentifier) }
         guard let id = attempt(task) else { return }
         if let error {
             post(.failure(id, error.localizedDescription))
-        } else if task is AVAssetDownloadTask {
+        } else if let stream {
+            if let earlyPath {
+                post(.package(id, earlyPath))
+            } else if stream.urlAsset.url.isFileURL {
+                recordPackage(stream, at: stream.urlAsset.url)
+            }
             post(.finish(id))
         }
     }
@@ -198,8 +239,12 @@ final class DeviceLibrary: ObservableObject {
         for i in book.transfers.indices
         where book.transfers[i].state == .active && previouslyActive.contains(book.transfers[i].attempt)
             && !preparingStreams.contains(book.transfers[i].attempt) && !ids.contains(book.transfers[i].attempt.uuidString) {
-            book.transfers[i].state = .failed
-            book.transfers[i].problem = L("Download interrupted. Retry to continue.")
+            if let path = book.transfers[i].packagePath, OfflineStream.isAvailable(path) {
+                finish(i, path: path, package: true)
+            } else {
+                book.transfers[i].state = .failed
+                book.transfers[i].problem = L("Download interrupted. Retry to continue.")
+            }
         }
         for i in book.transfers.indices where book.transfers[i].state == .complete {
             if !book.files.contains(where: {
@@ -227,8 +272,7 @@ final class DeviceLibrary: ObservableObject {
         do { try drive.disk.write(book, "device.json") } catch { self.error = error.localizedDescription }
     }
     func url(_ file: DeviceFile) -> URL {
-        let base = file.package ? URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true) : directory
-        return base.appendingPathComponent(file.path)
+        file.package ? OfflineStream.url(file.path) : directory.appendingPathComponent(file.path)
     }
     func importFiles(_ urls: [URL]) throws {
         try drive.api.check()
@@ -270,6 +314,14 @@ final class DeviceLibrary: ObservableObject {
             throw Issue("Save this file to your drive first.")
         }
         if book.transfers.contains(where: { $0.source.id == item.id && $0.state == .active }) { return }
+        if let retry {
+            guard let i = book.transfers.firstIndex(where: { $0.id == retry && $0.state == .failed }) else { return }
+            if let path = book.transfers[i].packagePath, OfflineStream.isAvailable(path) {
+                finish(i, path: path, package: true)
+                persist()
+                return
+            }
+        }
         let attempt = UUID()
         let task: URLSessionTask
         if url.pathExtension.lowercased() == "m3u8" {
@@ -285,7 +337,8 @@ final class DeviceLibrary: ObservableObject {
             }
             var next = book
             if let retry { next.transfers.removeAll { $0.id == retry } }
-            next.transfers.insert(Transfer(id: retry ?? UUID(), source: item, attempt: attempt, state: .active), at: 0)
+            next.transfers.insert(Transfer(id: retry ?? UUID(), source: item, attempt: attempt, state: .active,
+                fraction: task is AVAssetDownloadTask ? 0 : nil), at: 0)
             try drive.disk.write(next, "device.json")
             book = next
             task.taskDescription = attempt.uuidString
@@ -302,8 +355,14 @@ final class DeviceLibrary: ObservableObject {
             throw Issue("This stream is unavailable for offline viewing.")
         }
         try drive.api.check()
-        return hlsSession.makeAssetDownloadTask(
-            downloadConfiguration: AVAssetDownloadConfiguration(asset: asset, title: title))
+        if #available(iOS 18, *) {
+            return hlsSession.makeAssetDownloadTask(
+                downloadConfiguration: AVAssetDownloadConfiguration(asset: asset, title: title))
+        }
+        // On iOS 17 use the single-asset API paired with didFinishDownloadingTo.
+        guard let task = hlsSession.makeAssetDownloadTask(asset: asset, assetTitle: title, assetArtworkData: nil, options: nil)
+        else { throw Issue("This stream is unavailable for offline viewing.") }
+        return task
     }
     private func continueAsStream(attempt: UUID, url: URL, title: String) {
         guard preparingStreams.insert(attempt).inserted else { return }
@@ -360,7 +419,9 @@ final class DeviceLibrary: ObservableObject {
         case .playlist(_, let url):
             continueAsStream(attempt: id, url: url, title: book.transfers[i].source.name)
             return
-        case .package(_, let path): book.transfers[i].packagePath = path
+        case .package(_, let path):
+            book.transfers[i].packagePath = path
+            if book.transfers[i].streamFinished == true { finishStream(i) }
         case .failure(_, let text):
             book.transfers[i].state = .failed
             book.transfers[i].problem = text
@@ -378,16 +439,21 @@ final class DeviceLibrary: ObservableObject {
                 book.transfers[i].problem = error.localizedDescription
             }
         case .finish:
-            if let path = book.transfers[i].packagePath,
-                FileManager.default.fileExists(atPath: URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(path).path) {
-                finish(i, path: path, package: true)
-            } else {
-                book.transfers[i].state = .failed
-                book.transfers[i].problem = L("The stream did not finish downloading.")
-            }
+            book.transfers[i].streamFinished = true
+            finishStream(i)
         }
         persist()
     }
+
+    private func finishStream(_ index: Int) {
+        guard let path = book.transfers[index].packagePath, OfflineStream.isAvailable(path) else {
+            book.transfers[index].state = .failed
+            book.transfers[index].problem = L("Offline file is unavailable. Download it again.")
+            return
+        }
+        finish(index, path: path, package: true)
+    }
+
     private func finish(_ index: Int, path: String, package: Bool) {
         let origin = book.transfers[index].source
         var entry = Entry(
@@ -398,6 +464,7 @@ final class DeviceLibrary: ObservableObject {
         }
         book.files.insert(DeviceFile(entry: entry, path: path, package: package), at: 0)
         book.transfers[index].localID = entry.id
+        book.transfers[index].problem = nil
         book.transfers[index].state = .complete
     }
     func saveVideoToPhotos(_ file: DeviceFile) async throws {

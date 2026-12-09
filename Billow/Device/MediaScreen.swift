@@ -41,7 +41,6 @@ enum PreviewCache {
 @MainActor
 final class Playback: ObservableObject {
     let player: AVPlayer
-    @Published var ready = false
     @Published var toolsVisible = true
     @Published var problem: String?
     private let route: MediaRoute, drive: Drive
@@ -74,9 +73,6 @@ final class Playback: ObservableObject {
         transport = player.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
             Task { @MainActor in
                 guard let self, self.started else { return }
-                self.ready =
-                    self.player.currentItem?.status == .readyToPlay
-                    && self.player.timeControlStatus != .waitingToPlayAtSpecifiedRate
                 if self.player.timeControlStatus == .playing {
                     self.scheduleHide()
                 } else {
@@ -131,7 +127,6 @@ final class Playback: ObservableObject {
             }
             guard !Task.isCancelled, started, item.status == .readyToPlay else { return }
             didSeek = true
-            ready = true
             player.play()
             checkpoint()
         }
@@ -169,6 +164,7 @@ final class Playback: ObservableObject {
         )
     }
     func stop() {
+        guard started else { return }
         checkpoint()
         started = false
         resumeTask?.cancel()
@@ -180,7 +176,6 @@ final class Playback: ObservableObject {
         didSeek = false
         endedAt = nil
         unrestoredPosition = nil
-        ready = false
         toolsVisible = true
         if let time {
             player.removeTimeObserver(time)
@@ -193,32 +188,6 @@ final class Playback: ObservableObject {
         status = nil
         transport = nil
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-    }
-}
-struct MovieController: UIViewControllerRepresentable {
-    @ObservedObject var playback: Playback
-    let fillsScreen: Bool
-    let queueVisible: Bool
-    let toolbarHeight: CGFloat
-    func makeUIViewController(context: Context) -> AVPlayerViewController {
-        let vc = AVPlayerViewController()
-        vc.player = playback.player
-        vc.allowsPictureInPicturePlayback = true
-        vc.canStartPictureInPictureAutomaticallyFromInline = true
-        vc.view.backgroundColor = .black
-        configure(vc)
-        return vc
-    }
-    func updateUIViewController(_ vc: AVPlayerViewController, context: Context) {
-        configure(vc)
-    }
-    private func configure(_ vc: AVPlayerViewController) {
-        let gravity: AVLayerVideoGravity = fillsScreen ? .resizeAspectFill : .resizeAspect
-        if vc.videoGravity != gravity { vc.videoGravity = gravity }
-        let showsControls = playback.ready && !queueVisible
-        if vc.showsPlaybackControls != showsControls { vc.showsPlaybackControls = showsControls }
-        // Reserve room for the app toolbar in AVKit's controls while the picture fills the view.
-        if vc.additionalSafeAreaInsets.top != toolbarHeight { vc.additionalSafeAreaInsets.top = toolbarHeight }
     }
 }
 struct QuickPreview: UIViewControllerRepresentable {
@@ -247,131 +216,228 @@ struct MediaScreen: View {
     @State private var problem: String?
     @State private var attempt = 0
     var body: some View {
-        Group {
-            if route.item.kind == .video {
-                MovieScreen(route: route, drive: drive)
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                FileBadge(item: route.item)
+                Text(verbatim: route.item.name).font(.headline).lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                TextAction(L("Close")) { desk.media = nil }
+            }.padding(.horizontal, 16).padding(.vertical, 5).protectedBar(atTop: true)
+            Hairline()
+            if let local {
+                QuickPreview(url: local).ignoresSafeArea(.container, edges: .bottom)
+            } else if let problem {
+                Problem(message: problem) { attempt += 1 }.padding(20)
+                Spacer()
             } else {
-                VStack(spacing: 0) {
-                    HStack(spacing: 10) {
-                        FileBadge(item: route.item)
-                        Text(verbatim: route.item.name).font(.headline).lineLimit(2)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        TextAction(L("Close")) { desk.media = nil }
-                    }.padding(.horizontal, 16).padding(.vertical, 5).protectedBar(atTop: true)
-                    Hairline()
-                    if let local {
-                        QuickPreview(url: local).ignoresSafeArea(.container, edges: .bottom)
-                    } else if let problem {
-                        Problem(message: problem) { attempt += 1 }.padding(20)
-                        Spacer()
-                    } else {
-                        ProgressMessage(line: L("Opening file…")).padding(.horizontal, 20)
-                        Spacer()
-                    }
-                }.background { Color.paper.ignoresSafeArea(.container) }.task(id: attempt) {
-                    problem = nil
-                    do {
-                        let file = try await PreviewCache.fetch(
-                            route.url, name: route.item.name, scope: drive.disk.scope)
-                        try drive.api.check()
-                        guard QLPreviewController.canPreview(file as NSURL) else {
-                            throw Issue("This file format cannot be previewed.")
-                        }
-                        local = file
-                    } catch is CancellationError {} catch { problem = error.localizedDescription }
-                }
+                ProgressMessage(line: L("Opening file…")).padding(.horizontal, 20)
+                Spacer()
             }
+        }.background { Color.paper.ignoresSafeArea(.container) }.task(id: attempt) {
+            problem = nil
+            do {
+                let file = try await PreviewCache.fetch(
+                    route.url, name: route.item.name, scope: drive.disk.scope)
+                try drive.api.check()
+                guard QLPreviewController.canPreview(file as NSURL) else {
+                    throw Issue("This file format cannot be previewed.")
+                }
+                local = file
+            } catch is CancellationError {} catch { problem = error.localizedDescription }
         }
     }
 }
-struct MovieScreen: View {
+// The workspace presents AVKit itself so its fullscreen controls own the only movie presentation.
+struct MoviePresentation: UIViewControllerRepresentable {
     let route: MediaRoute
-    @StateObject private var playback: Playback
-    @EnvironmentObject var desk: Desk
-    @Environment(\.scenePhase) private var phase
+    let desk: Desk
+
+    func makeUIViewController(context: Context) -> MoviePresenter { MoviePresenter(route: route, desk: desk) }
+    func updateUIViewController(_ presenter: MoviePresenter, context: Context) {}
+    static func dismantleUIViewController(_ presenter: MoviePresenter, coordinator: ()) { presenter.close() }
+}
+
+@MainActor
+final class MoviePresenter: UIViewController, AVPlayerViewControllerDelegate, UIGestureRecognizerDelegate {
+    private let route: MediaRoute
+    private let desk: Desk
+    private let playback: Playback
+    private let movie = AVPlayerViewController()
+    private weak var accessoryView: UIView?
+    private var closing = false
+    private var finished = false
+
+    init(route: MediaRoute, desk: Desk) {
+        self.route = route
+        self.desk = desk
+        self.playback = Playback(route: route, drive: desk.drive)
+        super.init(nibName: nil, bundle: nil)
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        guard !closing, !finished, movie.player == nil, desk.media?.id == route.id else { return }
+        movie.modalPresentationStyle = .fullScreen
+        movie.delegate = self
+        movie.player = playback.player
+        movie.videoGravity = .resizeAspectFill
+        movie.allowsPictureInPicturePlayback = true
+        let title = AVMutableMetadataItem()
+        title.identifier = .commonIdentifierTitle
+        title.value = route.item.name as NSString
+        title.extendedLanguageTag = "und"
+        playback.player.currentItem?.externalMetadata = [title]
+
+        let accessories = MovieAccessories(route: route, desk: desk, playback: playback) { [weak movie] fill in
+            movie?.videoGravity = fill ? .resizeAspectFill : .resizeAspect
+        }
+        let language = AppLanguage.selection
+        let host = UIHostingController(rootView: accessories
+            .environment(\.locale, AppLanguage.locale(for: language))
+            .environment(\.layoutDirection, AppLanguage.resolvedCode(language).hasPrefix("ar") ? .rightToLeft : .leftToRight))
+        movie.addChild(host)
+        host.sizingOptions = [.intrinsicContentSize]
+        host.view.backgroundColor = .clear
+        host.view.translatesAutoresizingMaskIntoConstraints = false
+        movie.view.addSubview(host.view)
+        let safe = movie.view.safeAreaLayoutGuide
+        NSLayoutConstraint.activate([
+            host.view.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -8),
+            host.view.leadingAnchor.constraint(greaterThanOrEqualTo: safe.leadingAnchor, constant: 8),
+            host.view.centerYAnchor.constraint(equalTo: safe.centerYAnchor),
+            host.view.heightAnchor.constraint(lessThanOrEqualTo: safe.heightAnchor, multiplier: 0.7),
+            host.view.widthAnchor.constraint(lessThanOrEqualToConstant: 380)
+        ])
+        host.didMove(toParent: movie)
+        accessoryView = host.view
+        let tap = UITapGestureRecognizer(target: self, action: #selector(toggleAccessories))
+        tap.cancelsTouchesInView = false
+        tap.delegate = self
+        movie.view.addGestureRecognizer(tap)
+        NotificationCenter.default.addObserver(self, selector: #selector(checkpoint),
+            name: UIScene.willDeactivateNotification, object: view.window?.windowScene)
+        present(movie, animated: true) { [weak self] in
+            guard let self, !self.closing, !self.finished else { return }
+            self.playback.start()
+        }
+    }
+
+    @objc private func toggleAccessories() { playback.toggleTools() }
+    @objc private func checkpoint() { playback.checkpoint() }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        guard let accessoryView, let view = touch.view else { return true }
+        return !view.isDescendant(of: accessoryView)
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+        shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool { true }
+
+    func playerViewControllerShouldAutomaticallyDismissAtPictureInPictureStart(_ playerViewController: AVPlayerViewController) -> Bool {
+        false
+    }
+
+    func playerViewController(_ playerViewController: AVPlayerViewController,
+        restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void) {
+        completionHandler(!closing && movie.presentingViewController != nil)
+    }
+
+    func playerViewController(_ playerViewController: AVPlayerViewController,
+        willEndFullScreenPresentationWithAnimationCoordinator coordinator: UIViewControllerTransitionCoordinator) {
+        coordinator.animate(alongsideTransition: nil) { [self] transition in
+            if !transition.isCancelled { finish() }
+        }
+    }
+
+    func close() {
+        guard !closing, !finished else { return }
+        closing = true
+        if movie.isBeingPresented, let transition = movie.transitionCoordinator {
+            transition.animate(alongsideTransition: nil) { [self] _ in dismissMovie() }
+        } else {
+            dismissMovie()
+        }
+    }
+
+    private func dismissMovie() {
+        guard !finished else { return }
+        if movie.presentingViewController != nil {
+            movie.dismiss(animated: true) { [self] in finish() }
+        } else {
+            finish()
+        }
+    }
+
+    private func finish() {
+        guard !finished else { return }
+        finished = true
+        NotificationCenter.default.removeObserver(self)
+        playback.stop()
+        movie.player = nil
+        movie.delegate = nil
+        if desk.media?.id == route.id { desk.media = nil }
+        if desk.media == nil {
+            desk.mediaClosed()
+            desk.checkGuide()
+        }
+    }
+}
+
+private struct MovieAccessories: View {
+    let route: MediaRoute
+    @ObservedObject var desk: Desk
+    @ObservedObject var playback: Playback
+    let setFill: (Bool) -> Void
     @State private var queueVisible = false
     @State private var fillsScreen = true
-    @State private var toolbarHeight: CGFloat = 44
     @ScaledMetric(relativeTo: .body) private var rowHeight: CGFloat = 50
 
-    init(route: MediaRoute, drive: Drive) {
-        self.route = route
-        _playback = StateObject(wrappedValue: Playback(route: route, drive: drive))
-    }
     var body: some View {
-        GeometryReader { geometry in
-            ZStack(alignment: .top) {
-                Color.black.ignoresSafeArea(.container)
-                MovieController(playback: playback, fillsScreen: fillsScreen, queueVisible: queueVisible,
-                                toolbarHeight: chromeVisible ? toolbarHeight : 0)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .ignoresSafeArea(.container)
-                    .simultaneousGesture(TapGesture().onEnded { playback.toggleTools() })
-                if chromeVisible {
-                    VStack(alignment: .leading, spacing: 0) {
-                        toolbar
-                        if let problem = playback.problem { Text(verbatim: problem).font(.subheadline).padding(14) }
-                        if let issue = desk.notice {
-                            HStack(spacing: 12) {
-                                Text(verbatim: issue).font(.subheadline).frame(maxWidth: .infinity, alignment: .leading)
-                                if !desk.showingSaveSuccess {
-                                    TextAction(L("Done"), color: .white) { desk.notice = nil }
-                                }
-                            }.padding(.horizontal, 16)
-                        }
-                        if queueVisible {
-                            Text(verbatim: L("Play queue")).font(.headline).padding(.horizontal, 18).padding(
-                                .vertical, 8)
-                            ScrollView {
-                                LazyVStack(spacing: 0) {
-                                    ForEach(route.queue) { row in
-                                        Button {
-                                            queueVisible = false
-                                            if row.id != route.originID { desk.open(row, queue: route.queue) }
-                                        } label: {
-                                            HStack(spacing: 10) {
-                                                Text(verbatim: row.name).font(.subheadline).lineLimit(2)
-                                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                                if row.id == route.originID { Glyph(name: "Play", size: 12) }
-                                            }.padding(.horizontal, 18).frame(minHeight: rowHeight)
-                                                .background(
-                                                    row.id == route.originID ? Color.white.opacity(0.16) : .clear
-                                                )
-                                                .multilineTextAlignment(.leading).contentShape(Rectangle())
-                                        }.buttonStyle(.plain).accessibilityAddTraits(
-                                            row.id == route.originID ? .isSelected : [])
-                                    }
-                                }
-                            }.frame(height: min(CGFloat(route.queue.count) * rowHeight, geometry.size.height * 0.42))
-                        }
-                    }.foregroundStyle(.white)
-                        .background { Color.black.opacity(queueVisible ? 0.96 : 0.72).ignoresSafeArea(.container, edges: [.top, .horizontal]) }
+        if playback.toolsVisible || queueVisible || playback.problem != nil || desk.notice != nil {
+            VStack(alignment: .trailing, spacing: 0) {
+                HStack(spacing: 6) {
+                    TextAction(L(fillsScreen ? "Fit video" : "Fill screen"), color: .white) {
+                        fillsScreen.toggle()
+                        setFill(fillsScreen)
+                        playback.scheduleHide()
+                    }
+                    if route.queue.count > 1 {
+                        IconAction(glyph: "List", label: L("Play queue"), color: .white) { queueVisible.toggle() }
+                            .accessibilityAddTraits(queueVisible ? .isSelected : [])
+                    }
                 }
-            }.frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-        .statusBarHidden(true)
-        .persistentSystemOverlays(chromeVisible ? .automatic : .hidden)
-        .accessibilityAction(.escape) { desk.media = nil }
-        .onAppear { playback.start() }.onDisappear { playback.stop() }
-            .onChange(of: phase) { _, p in if p != .active { playback.checkpoint() } }
-    }
-
-    private var chromeVisible: Bool { playback.toolsVisible || queueVisible || playback.problem != nil || desk.notice != nil }
-
-    private var toolbar: some View {
-        HStack(spacing: 6) {
-            IconAction(glyph: "Back", label: L("Close"), color: .white) { desk.media = nil }
-            Text(verbatim: route.item.name).font(.subheadline.weight(.semibold)).lineLimit(2)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            TextAction(L(fillsScreen ? "Fit video" : "Fill screen"), color: .white) {
-                fillsScreen.toggle()
-                playback.scheduleHide()
-            }.layoutPriority(1)
-            if route.queue.count > 1 {
-                IconAction(glyph: "List", label: L("Play queue"), color: .white) { queueVisible.toggle() }
-                    .accessibilityAddTraits(queueVisible ? .isSelected : [])
+                if let problem = playback.problem { Text(verbatim: problem).font(.subheadline).padding(8) }
+                if let notice = desk.notice {
+                    HStack {
+                        Text(verbatim: notice).font(.subheadline)
+                        if !desk.showingSaveSuccess { TextAction(L("Done"), color: .white) { desk.notice = nil } }
+                    }.padding(.horizontal, 8)
+                }
+                if queueVisible {
+                    Text(verbatim: L("Play queue")).font(.headline)
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(8)
+                    ScrollView {
+                        LazyVStack(spacing: 0) {
+                            ForEach(route.queue) { row in
+                                Button {
+                                    queueVisible = false
+                                    if row.id != route.originID { desk.open(row, queue: route.queue) }
+                                } label: {
+                                    HStack {
+                                        Text(verbatim: row.name).lineLimit(2).multilineTextAlignment(.leading)
+                                        Spacer()
+                                        if row.id == route.originID { Glyph(name: "Play", size: 12) }
+                                    }.padding(.horizontal, 10).frame(minHeight: rowHeight).contentShape(Rectangle())
+                                }.buttonStyle(.plain).accessibilityAddTraits(row.id == route.originID ? .isSelected : [])
+                            }
+                        }
+                    }.frame(idealHeight: min(CGFloat(route.queue.count), 5) * rowHeight)
+                }
             }
-        }.padding(.horizontal, 8).protectedBar(atTop: true)
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { toolbarHeight = $0 }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 4)
+            .background(Color.black.opacity(queueVisible ? 0.95 : 0.70), in: RoundedRectangle(cornerRadius: 12))
+        }
     }
 }

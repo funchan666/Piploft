@@ -26,7 +26,7 @@
               "locale": "en_US"
             }
           ],
-          "productID": "billowdrive.plus.monthly",
+          "productID": "coins_1.99",
           "recurringSubscriptionPeriod": "P1M",
           "referenceName": "Billow Plus month",
           "subscriptionGroupID": "8AE3551A",
@@ -46,7 +46,7 @@
               "locale": "en_US"
             }
           ],
-          "productID": "billowdrive.plus.yearly",
+          "productID": "conis_4.99",
           "recurringSubscriptionPeriod": "P1Y",
           "referenceName": "Billow Plus year",
           "subscriptionGroupID": "8AE3551A",
