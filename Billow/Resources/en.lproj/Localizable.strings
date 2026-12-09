@@ -343,7 +343,3 @@
 "Plan change confirmed. Your new plan starts at the next renewal." = "Plan change confirmed. Your new plan starts at the next renewal.";
 "Switch to %@" = "Switch to %@";
 "An earlier Apple transaction is blocking this plan. Try Restore purchases with the original account." = "An earlier Apple transaction is blocking this plan. Try Restore purchases with the original account.";
-"Clear old sandbox transactions" = "Clear old sandbox transactions";
-"This ends unmatched test transactions for this plan on this device. They may no longer be delivered to the original Billow account." = "This ends unmatched test transactions for this plan on this device. They may no longer be delivered to the original Billow account.";
-"No matching sandbox transaction could be cleared. Check your Sandbox Apple Account in Settings." = "No matching sandbox transaction could be cleared. Check your Sandbox Apple Account in Settings.";
-"Queue checked. Tap the plan again to continue." = "Queue checked. Tap the plan again to continue.";

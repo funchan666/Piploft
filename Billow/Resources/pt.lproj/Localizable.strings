@@ -343,7 +343,3 @@
 "Plan change confirmed. Your new plan starts at the next renewal." = "Mudança confirmada. Seu novo plano começa na próxima renovação.";
 "Switch to %@" = "Mudar para %@";
 "An earlier Apple transaction is blocking this plan. Try Restore purchases with the original account." = "Uma transação anterior da Apple está bloqueando este plano. Restaure as compras com a conta original.";
-"Clear old sandbox transactions" = "Limpar transações de teste antigas";
-"This ends unmatched test transactions for this plan on this device. They may no longer be delivered to the original Billow account." = "Isso encerra neste dispositivo as transações de teste deste plano sem pedido correspondente. Elas podem deixar de ser entregues à conta Billow original.";
-"No matching sandbox transaction could be cleared. Check your Sandbox Apple Account in Settings." = "Nenhuma transação de teste pôde ser apagada. Confira a conta de teste Apple nos Ajustes.";
-"Queue checked. Tap the plan again to continue." = "Fila verificada. Toque no plano novamente para continuar.";

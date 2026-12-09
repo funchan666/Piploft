@@ -343,7 +343,3 @@
 "Plan change confirmed. Your new plan starts at the next renewal." = "Perubahan dikonfirmasi. Paket baru Anda dimulai saat perpanjangan berikutnya.";
 "Switch to %@" = "Ganti ke %@";
 "An earlier Apple transaction is blocking this plan. Try Restore purchases with the original account." = "Transaksi Apple sebelumnya memblokir paket ini. Pulihkan pembelian dengan akun asal.";
-"Clear old sandbox transactions" = "Hapus transaksi sandbox lama";
-"This ends unmatched test transactions for this plan on this device. They may no longer be delivered to the original Billow account." = "Transaksi uji paket ini yang tidak memiliki pesanan yang cocok akan diakhiri di perangkat ini. Transaksi tersebut mungkin tidak akan dikirim lagi ke akun Billow asal.";
-"No matching sandbox transaction could be cleared. Check your Sandbox Apple Account in Settings." = "Tidak ada transaksi sandbox yang dapat dihapus. Periksa Akun Apple Sandbox di Pengaturan.";
-"Queue checked. Tap the plan again to continue." = "Antrean telah diperiksa. Ketuk paket lagi untuk melanjutkan.";
