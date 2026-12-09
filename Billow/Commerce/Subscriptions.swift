@@ -158,6 +158,7 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
     private var journalKey: String { drive.disk.scope + ".orders" }
     private var observing = false
     private var startedAt = Date.distantPast
+    private var finishes: [SKPaymentTransaction: ContinuousClock.Instant] = [:]
     private var startupRecovery: Task<Void, Never>?
     private var deliveries: Task<Void, Never>?
     private var timeout: Task<Void, Never>?
@@ -185,6 +186,7 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
 
     func stop() {
         observing = false
+        finishes.removeAll()
         queue.remove(self)
         startupRecovery?.cancel()
         startupRecovery = nil
@@ -508,15 +510,33 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
         await deliveries?.value
         if holdCheckout { return true }
         // StoreKit can replay an unfinished transaction instead of presenting a new sheet for the same SKU.
-        let remaining = queue.transactions.filter { $0.payment.productIdentifier == product }
+        var remaining = queue.transactions.filter { $0.payment.productIdentifier == product }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+        while !remaining.isEmpty, remaining.allSatisfy({ finishes[$0] != nil }), ContinuousClock.now < deadline {
+            do {
+                try await Task.sleep(for: .milliseconds(200))
+                try drive.api.check()
+            } catch { return true }
+            guard observing else { return true }
+            remaining = queue.transactions.filter { $0.payment.productIdentifier == product }
+        }
         guard !remaining.isEmpty else { return false }
-        if remaining.contains(where: { $0.transactionState == .purchasing || $0.transactionState == .deferred }) {
+        if remaining.allSatisfy({ finishes[$0] != nil }) {
+            status = L("The purchase is awaiting confirmation.")
+        } else if remaining.contains(where: { $0.transactionState == .purchasing || $0.transactionState == .deferred }) {
             status = L("The purchase is awaiting confirmation.")
         } else {
             status = L("An earlier Apple transaction is blocking this plan. Try Restore purchases with the original account.")
         }
         log.notice("StoreKit already has a transaction for this product. New payment was not submitted.")
         return true
+    }
+
+    private func finish(_ tx: SKPaymentTransaction) {
+        let now = ContinuousClock.now
+        if let requested = finishes[tx], requested.duration(to: now) < .seconds(10) { return }
+        finishes[tx] = now
+        queue.finishTransaction(tx)
     }
 
     private enum DeliverySource { case startup, purchase, restore, observer }
@@ -575,7 +595,7 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
                    await isTestQueue(signed) {
                     try drive.api.check()
                     guard observing, queue.transactions.contains(tx) else { return false }
-                    queue.finishTransaction(tx)
+                    finish(tx)
                     log.notice("Finished unmatched sandbox transaction for \(product, privacy: .public)")
                     return false
                 }
@@ -583,7 +603,7 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
             guard var order = linked else {
                 try drive.api.check()
                 if state == .failed, !current, queue.transactions.contains(tx) {
-                    queue.finishTransaction(tx)
+                    finish(tx)
                     log.notice("Finished failed StoreKit transaction without a matching order.")
                     return false
                 }
@@ -607,7 +627,7 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
                 let canceled = (tx.error as? SKError)?.code == .paymentCancelled
                 try await send(order, transaction: tx.transactionIdentifier ?? "", receipt: verificationData(),
                                status: canceled ? "canceled" : "error")
-                queue.finishTransaction(tx)
+                finish(tx)
                 try Vault.put(orders().filter { $0.id != order.id }, name: journalKey)
                 if current || restoring {
                     status = canceled ? L("Purchase cancelled.") : (tx.error?.localizedDescription ?? Issue.invalid.localizedDescription)
@@ -628,7 +648,7 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
                 order.failure = nil
                 try update(order)
             }
-            queue.finishTransaction(tx)
+            finish(tx)
             if alreadyConfirmed { return false }
             let active = (try? await drive.rights()) == true
             try drive.api.check()
@@ -692,6 +712,13 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
         guard observing, drive.api.active, restoring else { return }
         startTimeout()
         queue.restoreCompletedTransactions()
+    }
+
+    nonisolated func paymentQueue(_ queue: SKPaymentQueue, removedTransactions transactions: [SKPaymentTransaction]) {
+        Task { @MainActor in
+            for tx in transactions { finishes.removeValue(forKey: tx) }
+            log.notice("StoreKit removed \(transactions.count) finished transactions from the queue.")
+        }
     }
 
     nonisolated func paymentQueue(_ queue: SKPaymentQueue, updatedTransactions transactions: [SKPaymentTransaction]) {
