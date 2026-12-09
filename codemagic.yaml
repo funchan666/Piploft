@@ -1,0 +1,89 @@
+workflows:
+  billow-ios-app-store:
+    name: Billow iOS App Store
+    max_build_duration: 120
+    instance_type: mac_mini_m2
+
+    integrations:
+      app_store_connect: Billow
+
+    environment:
+      ios_signing:
+        distribution_type: app_store
+        bundle_identifier: io.silverquay.billowdrives
+
+      vars:
+        BUNDLE_ID: "io.silverquay.billowdrives"
+        XCODE_PROJECT: "Billow.xcodeproj"
+        XCODE_SCHEME: "billow"
+        APP_STORE_APPLE_ID: "6844995590"
+
+      xcode: latest
+
+    scripts:
+      - name: Verify native iOS project configuration
+        script: |
+          set -eo pipefail
+          cd "$CM_BUILD_DIR"
+          xcodebuild -project "$XCODE_PROJECT" -scheme "$XCODE_SCHEME" \
+            -configuration Release -destination 'generic/platform=iOS' -showBuildSettings -json |
+            python3 -c '
+          import json, os, sys
+          settings = next(t["buildSettings"] for t in json.load(sys.stdin) if t["target"] == "Billow")
+          for key in ("PRODUCT_BUNDLE_IDENTIFIER", "BILLOW_PACKAGE"):
+              if settings.get(key) != os.environ["BUNDLE_ID"]:
+                  sys.exit(f"Release {key} does not match BUNDLE_ID")
+          '
+
+      - name: Set up App Store signing
+        script: |
+          set -e
+          cd "$CM_BUILD_DIR"
+          xcode-project use-profiles --project "$XCODE_PROJECT" \
+            --custom-export-options='{"manageAppVersionAndBuildNumber":false}'
+
+      - name: Set next App Store build number
+        script: |
+          set -e
+          LATEST_BUILD_NUMBER="$(
+            app-store-connect get-latest-testflight-build-number \
+              "$APP_STORE_APPLE_ID" --platform IOS
+          )"
+          NEXT_BUILD_NUMBER="${PROJECT_BUILD_NUMBER:-${BUILD_NUMBER:-1}}"
+          case "$LATEST_BUILD_NUMBER" in
+            '') ;;
+            *[!0-9]*) echo "Unexpected App Store Connect build number: $LATEST_BUILD_NUMBER" >&2; exit 1 ;;
+            *) if [ "$NEXT_BUILD_NUMBER" -le "$LATEST_BUILD_NUMBER" ]; then
+                 NEXT_BUILD_NUMBER=$((LATEST_BUILD_NUMBER + 1))
+               fi ;;
+          esac
+          echo "Using build number: $NEXT_BUILD_NUMBER"
+          echo "NEXT_BUILD_NUMBER=$NEXT_BUILD_NUMBER" >> "$CM_ENV"
+
+      - name: Build signed IPA
+        script: |
+          set -e
+          cd "$CM_BUILD_DIR"
+          xcode-project build-ipa \
+            --project "$XCODE_PROJECT" --scheme "$XCODE_SCHEME" --config Release \
+            --archive-xcargs "CURRENT_PROJECT_VERSION=$NEXT_BUILD_NUMBER" \
+            --ipa-directory build/ios/ipa
+
+    artifacts:
+      - build/ios/ipa/*.ipa
+      - /tmp/xcodebuild_logs/*.log
+      - $HOME/Library/Developer/Xcode/DerivedData/**/Build/**/*.app
+      - $HOME/Library/Developer/Xcode/DerivedData/**/Build/**/*.dSYM
+
+    publishing:
+      email:
+        recipients:
+          - funchan@126.com
+        notify:
+          success: true
+          failure: true
+
+      app_store_connect:
+        auth: integration
+        submit_to_testflight: false
+        submit_to_app_store: false
