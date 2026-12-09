@@ -5,7 +5,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
-	<string>Billow</string>
+	<string>$(PRODUCT_NAME)</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -72,6 +72,8 @@
 		<string>$(PIP_EMAIL_REGISTER)</string>
 		<key>emailSend</key>
 		<string>$(PIP_EMAIL_SEND)</string>
+		<key>forceSandboxReceipts</key>
+		<string>$(PIP_FORCE_SANDBOX_RECEIPTS)</string>
 		<key>googleCallback</key>
 		<string>$(PIP_GOOGLE_CALLBACK)</string>
 		<key>googleIOS</key>

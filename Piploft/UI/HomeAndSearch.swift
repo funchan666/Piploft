@@ -8,19 +8,7 @@ struct HomeScreen: View {
 
     var body: some View {
         Column(spacing: 22) {
-            PageHead(title: Settings.displayName, plus: true)
-            Button {
-                desk.push(.search)
-            } label: {
-                HStack(spacing: 10) {
-                    Glyph(name: "Search", size: 18)
-                    Text(verbatim: L("Search files or open a link")).font(.body).multilineTextAlignment(.leading)
-                    Spacer(minLength: 0)
-                }.padding(.horizontal, 14).padding(.vertical, 10).frame(minHeight: 48)
-                    .foregroundStyle(Color.secondaryInk).contentShape(Capsule())
-                    .controlGlass(in: Capsule(), interactive: true)
-            }.buttonStyle(.plain)
-
+            PageHead(title: L("Home"), plus: true)
             if let first = drive.index.watched.first(where: { !$0.isFinished }) ?? drive.index.watched.first {
                 VStack(alignment: .leading, spacing: 8) {
                     SectionLine(title: L(first.isFinished ? "Watch again" : "Continue watching"), action: L("View all")) {
@@ -45,10 +33,20 @@ struct HomeScreen: View {
                         } else {
                             Text(verbatim: L("Browse files")).font(.title2.weight(.semibold))
                         }
-                    }.frame(maxWidth: .infinity, alignment: .leading).padding(20)
-                        .foregroundStyle(.white).background(Color.feature, in: RoundedRectangle(cornerRadius: 14))
+                    }.padding(24).frame(maxWidth: .infinity, minHeight: 156, alignment: .leading)
+                        .foregroundStyle(.white).billowCover(cornerRadius: 24)
                 }.buttonStyle(.plain)
             }
+            Button {
+                desk.push(.search)
+            } label: {
+                HStack(spacing: 12) {
+                    Glyph(name: "Search", size: 19).foregroundStyle(Color.brand)
+                    Text(verbatim: L("Search files or open a link")).font(.body).multilineTextAlignment(.leading)
+                    Spacer(minLength: 0)
+                }.padding(.horizontal, 17).padding(.vertical, 10).frame(minHeight: 52)
+                    .foregroundStyle(Color.secondaryInk).controlGlass(in: Capsule(), interactive: true)
+            }.buttonStyle(.plain)
             if drive.recentSaved.isEmpty, drive.index.watched.isEmpty, drive.inventory != nil, drive.error == nil {
                 EmptyShelf(
                     "ShareLink", title: L("Save your first file"),
@@ -91,16 +89,17 @@ struct HomeScreen: View {
         }.task(id: drive.channels) { await loadCollections() }
     }
     func loadCollections() async {
-        var entries: [Entry] = []
-        var problem: String?
-        for code in drive.channels {
-            do { if let row = try await drive.reader.detail(code) { entries.append(row) } } catch {
-                problem = error.localizedDescription
-            }
+        let codes = drive.channels
+        do {
+            let matches = try await drive.reader.details(for: codes)
+            try Task.checkCancellation()
+            guard drive.api.active, drive.channels == codes else { return }
+            var seen = Set<String>()
+            collections = codes.compactMap { matches[$0] }.filter { seen.insert($0.id).inserted }
+            collectionProblem = nil
+        } catch {
+            if drive.api.active && !Task.isCancelled && drive.channels == codes { collectionProblem = error.localizedDescription }
         }
-        guard !Task.isCancelled else { return }
-        collections = entries
-        collectionProblem = problem
     }
 }
 private struct ResumePanel: View {
@@ -124,8 +123,8 @@ private struct ResumePanel: View {
                 if stamp.duration > 0 {
                     Meter(fraction: stamp.seconds / stamp.duration, tint: .white, track: .white.opacity(0.25))
                 }
-            }.padding(20).frame(maxWidth: .infinity, alignment: .leading).foregroundStyle(.white)
-                .background(Color.feature, in: RoundedRectangle(cornerRadius: 14))
+            }.padding(24).frame(maxWidth: .infinity, minHeight: 156, alignment: .leading).foregroundStyle(.white)
+                .billowCover(cornerRadius: 24)
         }.buttonStyle(.plain).accessibilityLabel(Text(verbatim: stamp.name)).accessibilityValue(
             Text(verbatim: progressLabel(stamp)))
     }
@@ -232,7 +231,7 @@ struct SearchScreen: View {
         return url
     }
     var body: some View {
-        Column {
+        Column(dismissKeyboard: { focus = false }) {
             PageHead(title: L("Search"), back: true)
             HStack {
                 Glyph(name: "Search", size: 18).foregroundStyle(Color.secondaryInk)

@@ -330,9 +330,11 @@ final class Desk: ObservableObject {
                         Choice(L("Save to my drive"), primary: true) {
                             self.panel = nil
                             self.beginSave([entry], parent: parent) { confirmed in
-                                if confirmed[entry.virtual ?? ""] != nil, self.openID == token {
+                                if let saved = confirmed[entry.id], self.openID == token {
+                                    var resolved = entry
+                                    resolved.virtual = saved.source
                                     Task {
-                                        do { try await self.resolve(entry, queue: queue, token: token) } catch {
+                                        do { try await self.resolve(resolved, queue: queue, token: token, parent: parent) } catch {
                                             self.notice = error.localizedDescription
                                         }
                                     }
@@ -399,11 +401,11 @@ final class Desk: ObservableObject {
             }
         }
     }
-    func beginSave(_ entries: [Entry], parent: Int64, completion: @escaping ([String: Entry]) -> Void) {
+    func beginSave(_ entries: [Entry], parent: Int64, completeFolder: Entry? = nil, completion: @escaping ([String: Entry]) -> Void) {
         let context = currentPage
         let tab = tab
         activity {
-            let plan = try await self.drive.plan(entries, parent: parent)
+            let plan = try await self.drive.plan(entries, parent: parent, completeFolder: completeFolder)
             guard self.currentPage == context && self.tab == tab else { return }
             let stillHere = { self.currentPage == context && self.tab == tab && self.drive.api.active }
             if self.drive.member == true && plan.fits {
@@ -424,7 +426,7 @@ final class Desk: ObservableObject {
                 Choice(L("See Plus plans"), primary: true) {
                     self.openPlans {
                         if self.drive.member == true {
-                            self.beginSave(entries, parent: plan.parent, completion: completion)
+                            self.beginSave(entries, parent: plan.parent, completeFolder: plan.completeFolder, completion: completion)
                         } else {
                             self.showSaveOffer(plan, entries: entries, current: current, completion: completion)
                         }
@@ -446,7 +448,7 @@ final class Desk: ObservableObject {
                     self.activity {
                         let earned = try await self.ads.reward()
                         guard current() else { return }
-                        let updated = try await self.drive.plan(entries, parent: plan.parent)
+                        let updated = try await self.drive.plan(entries, parent: plan.parent, completeFolder: plan.completeFolder)
                         guard current() else { return }
                         if earned && updated.fits {
                             try await self.write(updated, free: true, current: current, completion: completion)
@@ -470,7 +472,7 @@ final class Desk: ObservableObject {
         guard current() else { return }
         let outcome = try await drive.commit(plan, allowFree: free)
         guard current() else { return }
-        completion(outcome.saved)
+        completion(plan.linksByEntryID.compactMapValues { outcome.saved[$0] })
         if !outcome.problems.isEmpty {
             notice = ([L("Saved") + " · \(outcome.saved.count)"] + outcome.problems.map { $0.0 + " — " + $0.1 }).joined(
                 separator: "\n")

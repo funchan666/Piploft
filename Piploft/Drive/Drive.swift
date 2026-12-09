@@ -13,6 +13,9 @@ struct SavePlan: Identifiable {
     let revision: Int
     let owner: String
     let items: [Measured]
+    let linksByEntryID: [String: String]
+    let completeFolder: Entry?
+    let verifiedFolderAt: Date?
     let parent: Int64
     let total: Int64
     let free: Int64
@@ -54,7 +57,7 @@ final class Drive: ObservableObject {
     @Published var error: String?
     private var latestRead: (UUID, Task<Inventory, Error>)?
     private var rightsJob: Task<Bool, Error>?
-    private var releaseJob: Task<Object, Error>?
+    private var releaseJob: (id: UUID, language: String, task: Task<Object, Error>)?
     @Published private(set) var journalReadable = true
     init(api: API) {
         self.api = api
@@ -239,18 +242,36 @@ final class Drive: ObservableObject {
             throw error
         }
     }
+    private static func keyboardLanguage() -> String {
+        func focusedEditor(in view: UIView) -> UIView? {
+            if view.isFirstResponder && view is UIKeyInput { return view }
+            for child in view.subviews {
+                if let editor = focusedEditor(in: child) { return editor }
+            }
+            return nil
+        }
+        let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .filter { $0.activationState == .foregroundActive }.compactMap(\.keyWindow)
+        let mode = windows.lazy.compactMap { focusedEditor(in: $0) }.first?.textInputMode
+            ?? UIApplication.shared.textInputMode
+        guard let language = mode?.primaryLanguage, language != "emoji" else { return "" }
+        return language
+    }
     @discardableResult func release() async throws -> Object {
-        if let job = releaseJob { return try await job.value }
+        guard let name = Settings.value("name") else { throw Issue.setup }
+        let lang = Self.keyboardLanguage()
+        if let job = releaseJob, job.language == lang { return try await job.task.value }
+        let id = UUID()
         let job = Task { @MainActor () throws -> Object in
-            let keyboard = UITextInputMode.activeInputModes.first?.primaryLanguage
-            let lang = keyboard == "emoji" ? "" : keyboard ?? ""
             let q = [
-                "name": Settings.value("name") ?? "Piploft", "platform": "IOS", "userId": api.owner,
+                "name": name, "platform": "IOS", "userId": api.owner,
                 "version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.2.0",
                 "time": TimeZone.current.identifier, "input": lang, "lang": lang,
             ]
             let raw = try await api.call(Settings.cloud("release-package/getV2"), query: q)
             guard let obj = raw as? Object else { throw Issue.invalid }
+            try api.check()
+            guard releaseJob?.id == id else { return obj }
             quota = Quota(obj["quotaConfig"] as? Object ?? [:])
             adList = obj["adList"] as? [Object] ?? []
             let collection = (obj["lcList"] as? Object)?["us"]
@@ -258,11 +279,13 @@ final class Drive: ObservableObject {
                 channels = codes.compactMap(Links.code)
             } else if let text = collection as? String {
                 channels = text.split(separator: ",").compactMap { Links.code(String($0)) }
+            } else {
+                channels = []
             }
             return obj
         }
-        releaseJob = job
-        defer { releaseJob = nil }
+        releaseJob = (id, lang, job)
+        defer { if releaseJob?.id == id { releaseJob = nil } }
         return try await job.value
     }
     func invalidate() {
@@ -438,7 +461,7 @@ final class Drive: ObservableObject {
         if let detailError { throw detailError }
         throw Issue("A preview is unavailable for this file.")
     }
-    func plan(_ entries: [Entry], parent: Int64) async throws -> SavePlan {
+    func plan(_ entries: [Entry], parent: Int64, completeFolder: Entry? = nil) async throws -> SavePlan {
         guard !writing, !entries.isEmpty else { throw Issue("Select files to save.") }
         defer { saveProgress = nil }
         try await finishStorageScan()
@@ -449,14 +472,49 @@ final class Drive: ObservableObject {
         try snapshot.destination(parent, limit: limit)
         let existing = snapshot.bindings(in: parent)
         let version = revision
-        let items = try await measurements(for: entries, existing: existing)
+        let resolved = try await reader.resolvingSaveLinks(entries)
+        var linksByID: [String: String] = [:]
+        for entry in resolved {
+            guard entry.node == nil, let link = entry.virtual, linksByID[entry.id].map({ $0 == link }) ?? true
+            else { throw Issue.invalid }
+            linksByID[entry.id] = link
+        }
+        let group = try await verifiedFolderSelection(resolved, folder: completeFolder, existing: existing)
+        let items: [Measured]
+        if let group { items = group } else { items = try await measurements(for: resolved, existing: existing) }
         guard version == revision else { throw Issue("The folder changed. Refresh and try again.") }
         let total = try items.reduce(Int64(0)) { try Wire.add($0, $1.bytes) }
         let enoughSpace = fits(items, existing: existing, used: used, limit: limit)
         let canCheckPrevious = !enoughSpace && !recoveredBindings(items, parent: parent, existing: existing).isEmpty
         return SavePlan(
-            revision: version, owner: api.owner, items: items, parent: parent, total: total, free: max(0, limit - used),
+            revision: version, owner: api.owner, items: items, linksByEntryID: linksByID, completeFolder: completeFolder,
+            verifiedFolderAt: group == nil ? nil : Date(), parent: parent,
+            total: total, free: max(0, limit - used),
             fits: enoughSpace, canCheckPrevious: canCheckPrevious)
+    }
+
+    // A fully loaded folder containing only new files can be checked with one subtree preview.
+    private func verifiedFolderSelection(_ entries: [Entry], folder: Entry?, existing: [String: [Entry]]) async throws -> [Measured]? {
+        guard entries.count > 1, let folder, folder.kind == .folder, let parent = folder.virtual else { return nil }
+        var links = Set<String>()
+        var items: [Measured] = []
+        var total: Int64 = 0
+        for entry in entries {
+            guard entry.ancestors.last == parent, entry.kind != .folder, let link = entry.virtual, link != parent,
+                existing[link] == nil, links.insert(link).inserted, let bytes = entry.size,
+                let next = try? Wire.add(total, bytes) else { return nil }
+            total = next
+            items.append(Measured(entry: entry, link: link, bytes: bytes, checkedAt: nil))
+        }
+        updateSaveProgress("Checking files", done: 0, total: entries.count)
+        do {
+            let stats = try await preview(parent)
+            guard stats.count == Int64(items.count), stats.bytes == total else { return nil }
+        } catch {
+            try api.check()
+            return nil
+        }
+        return items
     }
 
     private func measurements(
@@ -464,7 +522,7 @@ final class Drive: ObservableObject {
     ) async throws -> [Measured] {
         let freshSince = Date().addingTimeInterval(-Self.previewLifetime)
         recentPreviews = recentPreviews.filter { ($0.value.checkedAt ?? .distantPast) >= freshSince }
-        var seen = Set<String>()
+        var folderByLink: [String: Bool] = [:]
         var order: [String] = []
         var values: [String: Measured] = [:]
         var previews: [(Entry, String)] = []
@@ -472,7 +530,11 @@ final class Drive: ObservableObject {
             guard let link = row.virtual, !link.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw Issue("This file is missing its save link. Refresh the share.")
             }
-            guard seen.insert(link).inserted else { continue }
+            let folder = row.kind == .folder
+            if let previous = folderByLink.updateValue(folder, forKey: link) {
+                guard previous == folder else { throw Issue.invalid }
+                continue
+            }
             order.append(link)
             if let copies = existing[link] {
                 guard copies.allSatisfy({ ($0.kind == .folder) == (row.kind == .folder) }) else { throw Issue.invalid }
@@ -510,14 +572,18 @@ final class Drive: ObservableObject {
             return item
         }
     }
-    private func measure(_ row: Entry, link: String) async throws -> Measured {
-        let version = revision
+    private func preview(_ link: String) async throws -> (count: Int64, bytes: Int64) {
         let raw = try await api.call(Settings.cloud("resource/bind/preview"), "POST", body: ["externalLinks": link])
         guard let obj = raw as? Object, let count = Wire.count(obj["fileCount"]),
-            let bytes = Wire.count(obj["selectedBytes"]),
-            count > 0 || bytes == 0, row.kind == .folder || count == 1
+            let bytes = Wire.count(obj["selectedBytes"]), count > 0 || bytes == 0
         else { throw Issue.invalid }
-        let item = Measured(entry: row, link: link, bytes: bytes, checkedAt: Date())
+        return (count, bytes)
+    }
+    private func measure(_ row: Entry, link: String) async throws -> Measured {
+        let version = revision
+        let stats = try await preview(link)
+        guard row.kind == .folder || stats.count == 1 else { throw Issue.invalid }
+        let item = Measured(entry: row, link: link, bytes: stats.bytes, checkedAt: Date())
         if version == revision, recentPreviews.count < 1024 || recentPreviews[link] != nil {
             recentPreviews[link] = item
         }
@@ -577,7 +643,14 @@ final class Drive: ObservableObject {
             }
             let cached = plan.revision == revision
                 ? Dictionary(uniqueKeysWithValues: outstanding.map { ($0.link, $0) }) : [:]
-            let items = try await measurements(for: outstanding.map(\.entry), existing: existing, cached: cached)
+            let items: [Measured]
+            if let checked = plan.verifiedFolderAt, plan.revision == revision,
+                checked >= Date().addingTimeInterval(-Self.previewLifetime),
+                outstanding.count == plan.items.count, outstanding.allSatisfy({ existing[$0.link] == nil }) {
+                items = outstanding
+            } else {
+                items = try await measurements(for: outstanding.map(\.entry), existing: existing, cached: cached)
+            }
             guard let availableLimit = capacity else { throw Issue("Your storage usage could not be confirmed.") }
             guard fits(items, existing: existing, used: used, limit: availableLimit) else {
                 throw Issue("There is not enough cloud space.")
@@ -594,7 +667,8 @@ final class Drive: ObservableObject {
                 }
                 let additions = chunk.filter { existing[$0.link] == nil }.map {
                     PendingBind(
-                        source: $0.link, parent: plan.parent, folder: $0.entry.kind == .folder, prior: [], bytes: $0.bytes)
+                        source: $0.link, parent: plan.parent, folder: $0.entry.kind == .folder, prior: [],
+                        bytes: $0.checkedAt == nil ? nil : $0.bytes)
                 }
                 if !additions.isEmpty {
                     let links = Set(additions.map(\.source))

@@ -132,10 +132,11 @@ struct ShareScreen: View {
                 if let folder {
                     entry = folder
                 } else {
-                    guard let found = try await drive.reader.detail(code) else {
-                        throw Issue("This share is no longer available.")
-                    }
-                    entry = found
+                    if let found = try await drive.reader.detail(code) {
+                        entry = found
+                    } else if let found = try await drive.reader.fallback(code) {
+                        entry = found
+                    } else { throw Issue("This share is no longer available.") }
                 }
                 root = entry
                 do { try drive.nameInboxLink(code, title: entry.name) } catch {
@@ -201,8 +202,9 @@ struct ShareScreen: View {
     private var saveButton: some View {
         Button(L("Save selection")) {
             let captured = choices
-            desk.beginSave(captured, parent: target) { confirmed in
-                for row in captured where row.virtual.flatMap({ confirmed[$0] }) != nil { unchecked.insert(row.id) }
+            let whole = loaded && captured.count == rows.count && root?.kind == .folder ? root : nil
+            desk.beginSave(captured, parent: target, completeFolder: whole) { confirmed in
+                for row in captured where confirmed[row.id] != nil { unchecked.insert(row.id) }
             }
         }.buttonStyle(LoftButton(primary: true)).disabled(choices.isEmpty || problem != nil || loading)
     }

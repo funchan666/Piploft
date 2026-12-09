@@ -41,7 +41,27 @@ enum Settings {
 enum AppLanguage {
     static let preferenceKey = "piploft.language"
     static let defaultCode = "en"
+    static let supported = ["en", "zh-Hans", "ja", "ko", "id", "pt", "es", "ar"]
     static var selection: String { UserDefaults.standard.string(forKey: preferenceKey) ?? defaultCode }
+    private static let originalArguments = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+    private static let systemLanguages = UserDefaults.standard.stringArray(forKey: "AppleLanguages") ?? Locale.preferredLanguages
+
+    static func resolvedCode(_ choice: String) -> String {
+        if supported.contains(choice) { return choice }
+        let preferences = choice.isEmpty ? systemLanguages : [choice]
+        return Bundle.preferredLocalizations(from: supported, forPreferences: preferences).first ?? defaultCode
+    }
+
+    // Native authentication controls resolve their bundle language at process startup.
+    // Keep the original language list so Follow System can restore it during the same session.
+    static func applyToNativeControls(_ choice: String = selection) {
+        let defaults = UserDefaults.standard
+        let original = originalArguments["AppleLanguages"]
+        _ = systemLanguages
+        var arguments = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+        arguments["AppleLanguages"] = choice.isEmpty ? original : [choice]
+        defaults.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain)
+    }
 
     static func locale(for code: String) -> Locale {
         code.isEmpty ? .autoupdatingCurrent : Locale(identifier: code)
@@ -49,9 +69,9 @@ enum AppLanguage {
 }
 
 func L(_ key: String) -> String {
-    let choice = AppLanguage.selection
-    let path = choice.isEmpty ? nil : Bundle.main.path(forResource: choice, ofType: "lproj")
-    return (path.flatMap(Bundle.init(path:)) ?? .main).localizedString(forKey: key, value: key, table: nil)
+    let choice = AppLanguage.resolvedCode(AppLanguage.selection)
+    guard let path = Bundle.main.path(forResource: choice, ofType: "lproj"), let bundle = Bundle(path: path) else { return key }
+    return bundle.localizedString(forKey: key, value: key, table: nil)
 }
 var appLocale: Locale { AppLanguage.locale(for: AppLanguage.selection) }
 
@@ -104,7 +124,14 @@ enum Wire {
 struct Rejection: LocalizedError {
     let code: Int
     let message: String
-    var errorDescription: String? { message }
+    var errorDescription: String? {
+        if AppLanguage.resolvedCode(AppLanguage.selection) == "en",
+            message.range(of: "\\p{Han}", options: .regularExpression) != nil {
+            if code == 1002000001 { return "The distribution package does not exist. (\(code))" }
+            return L("The request failed. Try again.") + " (\(code))"
+        }
+        return message
+    }
 }
 
 private final class NoRedirect: NSObject, URLSessionTaskDelegate {
@@ -155,6 +182,8 @@ final class API {
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 25)
         request.httpMethod = method
         request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue(AppLanguage.resolvedCode(AppLanguage.selection),
+            forHTTPHeaderField: "Accept-Language")
         if let token = session?.token { request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization") }
         if let body {
             request.httpBody = try JSONSerialization.data(withJSONObject: body)

@@ -2,7 +2,7 @@
 // Folmi's shared Ecloud sandbox identity and test catalogue.
 PIP_HOST = devapi.io-jp.com
 PIP_CLOUD_PREFIX = /app-api/ecloud
-PIP_NAME = Folmi
+PIP_NAME = $(PRODUCT_NAME)
 PRODUCT_BUNDLE_IDENTIFIER = im.seex.lobo
 PIP_PACKAGE = $(PRODUCT_BUNDLE_IDENTIFIER)
 DEVELOPMENT_TEAM = JPTS6M4T5B

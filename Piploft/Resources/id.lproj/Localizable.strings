@@ -80,8 +80,9 @@
 "Delete from your drive?" = "Hapus dari drive?";
 "Locked" = "Terkunci";
 "Sign in with email" = "Masuk dengan email";
-"Continue with X" = "Lanjutkan dengan X";
-"Continue with email" = "Lanjutkan dengan email";
+"Sign in with X" = "Masuk dengan X";
+"X sign-in is unavailable in this build. Choose another method." = "Login dengan X belum tersedia di versi ini. Pilih metode lain.";
+"Sign in with Apple" = "Masuk dengan Apple";
 "Other sign-in methods" = "Metode masuk lain";
 "Your shared files, saved and ready to revisit." = "Simpan file bersama dan buka kembali kapan saja.";
 "Create an account" = "Buat akun";
@@ -92,7 +93,7 @@
 "Code sent to" = "Kode dikirim ke";
 "Verify and register" = "Verifikasi dan daftar";
 "Verify and sign in" = "Verifikasi dan masuk";
-"Verify your email to access your drive." = "Verifikasi email untuk mengakses drive Anda.";
+"Enter your email to get a verification code." = "Masukkan alamat email untuk mendapatkan kode verifikasi.";
 "Signing in…" = "Sedang masuk…";
 "Account" = "Akun";
 "Sign out" = "Keluar";
@@ -228,7 +229,8 @@
 "Billow Plus" = "Billow Plus";
 "Save shared files, organize them in folders, and resume your videos." = "Simpan file yang dibagikan, atur dalam folder, dan lanjutkan video dari posisi terakhir.";
 "View paid plans" = "Lihat paket berbayar";
-"Sign in to your drive" = "Masuk ke drive Anda";
+"A place for your files." = "Ruang untuk file Anda.";
+"Save shared files and resume videos where you left off." = "Simpan file yang dibagikan dan lanjutkan menonton video dari posisi terakhir.";
 "Access your saved files and watch history." = "Lihat file yang disimpan dan riwayat tontonan Anda.";
 "Import" = "Impor";
 "Queue" = "Antrean";
@@ -290,3 +292,6 @@
 "Add to inbox" = "Tambahkan ke kotak tautan";
 "Enter a share link or short code." = "Masukkan tautan berbagi atau kode pendek.";
 "This link is already in your inbox." = "Tautan ini sudah ada di kotak tautan.";
+"Sign in" = "Masuk";
+"Sign in with Google" = "Masuk dengan Google";
+"Enter code" = "Masukkan kode";

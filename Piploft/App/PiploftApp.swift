@@ -1,8 +1,14 @@
 import AuthenticationServices
-import GoogleSignInSwift
 import SwiftUI
 
 @main
+enum BillowLaunch {
+    @MainActor static func main() {
+        AppLanguage.applyToNativeControls()
+        PiploftApp.main()
+    }
+}
+
 struct PiploftApp: App {
     @UIApplicationDelegateAdaptor(BackgroundSessions.self) private var background
     @StateObject private var identity = Identity()
@@ -21,11 +27,12 @@ struct PiploftApp: App {
             .environment(\.locale, AppLanguage.locale(for: language))
             .environment(
                 \.layoutDirection,
-                (language.isEmpty ? Bundle.main.preferredLocalizations.first : language)?.hasPrefix("ar") == true
+                AppLanguage.resolvedCode(language).hasPrefix("ar")
                     ? .rightToLeft : .leftToRight
             )
             .background(WindowProbe { identity.window = $0 }.allowsHitTesting(false))
             .tint(.brand)
+            .onChange(of: language) { _, next in AppLanguage.applyToNativeControls(next) }
             .onOpenURL { identity.accept($0) }
             .onChange(of: phase, initial: true) { _, phase in
                 if phase == .active { Task { await identity.checkValidity() } }
@@ -36,67 +43,217 @@ struct PiploftApp: App {
 
 struct LoginScreen: View {
     @EnvironmentObject private var identity: Identity
-    @Environment(\.colorScheme) private var scheme
+    @Environment(\.authorizationController) private var authorizationController
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .largeTitle) private var introductionTitleSize: CGFloat = 62
+    @ScaledMetric(relativeTo: .body) private var providerFontSize: CGFloat = 20.5
     @State private var emailForm = false
     @State private var registering = false
     @State private var email = ""
     @State private var code = ""
     @State private var sent: String?
-    @State private var sendingCode = false
-    @FocusState private var focus: Int?
+    private enum Field { case email, code }
+    @FocusState private var focus: Field?
     private var address: String { email.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var proof: String { code.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var valid: Bool { address.range(of: "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$", options: .regularExpression) != nil }
+    private var sendingCode: Bool { identity.activity == .sendCode }
+    private var verifyingEmail: Bool { identity.activity == .signIn(.email) }
 
     var body: some View {
-        Column(width: 428, spacing: 0) {
-            Wordmark().padding(.top, 8)
-            VStack(alignment: .leading, spacing: 10) {
-                Text(
-                    verbatim: L(
-                        emailForm ? (registering ? "Create an account" : "Sign in with email") : "Sign in to your drive"
-                    )
-                )
-                .font(.largeTitle.weight(.bold)).tracking(-1.2).accessibilityAddTraits(.isHeader)
-                Text(
-                    verbatim: L(
-                        emailForm
-                            ? "Verify your email to access your drive." : "Access your saved files and watch history.")
-                )
-                .font(.body).foregroundStyle(Color.secondaryInk)
-            }.padding(.top, emailForm ? 26 : 48).padding(.bottom, 30)
-            Group {
-                if emailForm { emailFields } else { providers }
-            }.disabled(identity.working)
-            if identity.working { ProgressMessage(line: L(sendingCode ? "Sending code…" : "Signing in…")) }
-            if let message = identity.message {
-                Text(verbatim: message).font(.callout).foregroundStyle(Color.ember).padding(.top, 14)
+        ZStack {
+            backdrop
+            if emailForm {
+                emailPage
+            } else {
+                landingPage
             }
-        }.onChange(of: address) { _, _ in
+        }
+        .foregroundStyle(.white)
+        .preferredColorScheme(.dark)
+        .onChange(of: identity.message) { _, message in
+            if let message { UIAccessibility.post(notification: .announcement, argument: message) }
+        }
+        .onChange(of: address) { _, _ in
+            code = ""
+            sent = nil
+            identity.message = nil
+        }
+        .onChange(of: registering) { _, _ in
             code = ""
             sent = nil
             identity.message = nil
         }
     }
-    private var providers: some View {
-        VStack(spacing: 12) {
-            SignInWithAppleButton(
-                .continue, onRequest: { identity.prepareApple($0) },
-                onCompletion: { result in Task { await identity.finishApple(result) } }
-            ).signInWithAppleButtonStyle(scheme == .dark ? .white : .black)
-                .frame(height: 52).clipShape(RoundedRectangle(cornerRadius: 10))
-            GoogleSignInButton(scheme: scheme == .dark ? .dark : .light, style: .wide) {
-                identity.perform { try await identity.google() }
-            }.frame(maxWidth: .infinity, minHeight: 48)
-            VStack(spacing: 0) {
-                RuleButton(title: L("Continue with X")) { identity.perform { try await identity.x() } }
-                RuleButton(title: L("Continue with email")) {
-                    emailForm = true
-                    identity.message = nil
-                    focus = 1
+    private var backdrop: some View {
+        GeometryReader { screen in
+            Image("GlassCover")
+                .resizable().scaledToFill()
+                .frame(width: screen.size.width, height: screen.size.height).clipped()
+                .overlay {
+                    LinearGradient(stops: [
+                        .init(color: .clear, location: 0.38),
+                        .init(color: .black.opacity(0.18), location: 0.60),
+                        .init(color: .black.opacity(0.52), location: 1)
+                    ], startPoint: .top, endPoint: .bottom)
                 }
-            }.padding(.top, 12)
         }
+        .ignoresSafeArea().allowsHitTesting(false).accessibilityHidden(true)
+    }
+
+    private var landingPage: some View {
+        GeometryReader { geometry in
+            let margins = geometry.billowContentMargins
+            let leading = max(28, margins.leading)
+            let trailing = max(28, margins.trailing)
+            let usesColumns = geometry.size.width - leading - trailing >= 650 && !dynamicTypeSize.isAccessibilitySize
+            let verticalInset = usesColumns || dynamicTypeSize.isAccessibilitySize
+                ? 24 : min(88, max(24, (geometry.size.height - 480) * 0.25))
+            let layout = usesColumns
+                ? AnyLayout(HStackLayout(alignment: .center, spacing: 40))
+                : AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+            ScrollView {
+                layout {
+                    introduction.frame(maxWidth: .infinity, alignment: .leading)
+                    if !usesColumns { Spacer(minLength: 36) }
+                    signInActions.frame(maxWidth: usesColumns ? 390 : .infinity)
+                }
+                .frame(maxWidth: usesColumns ? 940 : 410,
+                       minHeight: max(0, geometry.size.height - 2 * verticalInset))
+                .padding(.vertical, verticalInset)
+                .padding(.leading, leading).padding(.trailing, trailing)
+                .frame(maxWidth: .infinity)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+        }
+    }
+
+    private var introduction: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(verbatim: L("A place for your files."))
+                .font(dynamicTypeSize.isAccessibilitySize
+                      ? .system(.largeTitle, design: .serif, weight: .medium)
+                      : .system(size: introductionTitleSize, weight: .medium, design: .serif))
+                .tracking(-1.5).fixedSize(horizontal: false, vertical: true)
+                .accessibilityAddTraits(.isHeader)
+            Text(verbatim: L("Save shared files and resume videos where you left off."))
+                .font(.body).foregroundStyle(.white.opacity(0.90))
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : 252, alignment: .leading)
+        }
+    }
+
+    private var emailPage: some View {
+        Column(width: 420, spacing: 22, canvas: .clear, dismissKeyboard: { focus = nil }) {
+            Button(action: leaveEmail) {
+                Glyph(name: "Back", size: 15).frame(width: 46, height: 46)
+                    .controlGlass(in: Circle(), interactive: true)
+            }.buttonStyle(.plain).accessibilityLabel(Text(verbatim: L("Other sign-in methods")))
+            VStack(alignment: .leading, spacing: 8) {
+                displayHeading(L(registering ? "Create an account" : "Sign in with email"))
+                Text(verbatim: L("Enter your email to get a verification code."))
+                    .font(.body).foregroundStyle(.white.opacity(0.86))
+                    .fixedSize(horizontal: false, vertical: true)
+            }.padding(.top, 8)
+            ViewSwitcher(values: [false, true], selection: $registering) {
+                L($0 ? "Create an account" : "Sign in")
+            }.disabled(identity.working)
+            emailFields
+            errorNotice
+        }
+        .accessibilityAction(.escape) { leaveEmail() }
+        .onAppear { focus = .email }
+    }
+
+    private var signInActions: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            errorNotice
+            providers.disabled(identity.working)
+        }
+    }
+    private func displayHeading(_ title: String) -> some View {
+        Text(verbatim: title).font(.largeTitle.weight(.semibold)).tracking(-1.0)
+            .foregroundStyle(.white)
+            .fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
+    }
+    @ViewBuilder private var errorNotice: some View {
+        if let message = identity.message {
+            Text(verbatim: message).font(.callout.weight(.medium)).foregroundStyle(.white)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 16).padding(.vertical, 12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .controlGlass(in: RoundedRectangle(cornerRadius: 16), tint: .black.opacity(0.45))
+        }
+    }
+    private var providers: some View {
+        LoginButtonColumn(spacing: 10) {
+            providerButton(.apple) {
+                identity.perform(.signIn(.apple)) { try await identity.apple(using: authorizationController) }
+            }
+            providerButton(.google) {
+                identity.perform(.signIn(.google)) { try await identity.google() }
+            }
+            providerButton(.x) {
+                identity.perform(.signIn(.x)) { try await identity.x() }
+            }
+            providerButton(.email) {
+                identity.message = nil
+                emailForm = true
+            }
+        }
+    }
+
+    private func providerButton(_ method: SignInMethod, action: @escaping () -> Void) -> some View {
+        let rowHeight = max(48, (providerFontSize * 2.33).rounded())
+        let columnWidth = min(rowHeight, 72)
+        let markSize = min(providerFontSize, 29)
+        let light = method == .apple || method == .google
+        let signingIn = identity.activity == .signIn(method)
+        let sending = method == .email && sendingCode
+        let ink: Color = light ? .black : .white
+        return Button(action: action) {
+            HStack(spacing: 2) {
+                Group {
+                    switch method {
+                    case .apple:
+                        Image("AppleProvider").renderingMode(.original).resizable().scaledToFit().blendMode(.multiply)
+                    case .google:
+                        Image("GoogleProvider").renderingMode(.original).resizable().scaledToFit()
+                            .frame(width: markSize, height: markSize)
+                    case .x:
+                        Image("XProvider").resizable().scaledToFit().frame(width: markSize, height: markSize)
+                    case .email:
+                        Glyph(name: "Back", size: markSize * 0.78, forward: true)
+                    }
+                }
+                .frame(width: columnWidth, height: columnWidth).accessibilityHidden(true)
+                Text(verbatim: method.title)
+                    .font(.system(size: providerFontSize, weight: .medium))
+                    .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.leading, 12).padding(.trailing, 42)
+            .frame(maxWidth: .infinity, minHeight: rowHeight, maxHeight: .infinity)
+            .foregroundStyle(ink)
+            .background {
+                if method == .email {
+                    Capsule().fill(.clear).controlGlass(in: Capsule(), interactive: true)
+                } else {
+                    Capsule().fill(light ? Color.white : .black)
+                        .overlay { if method == .x { Capsule().strokeBorder(.white.opacity(0.52)) } }
+                }
+            }
+            .clipShape(Capsule()).contentShape(Capsule())
+            .overlay(alignment: .trailing) {
+                if signingIn || sending {
+                    ProgressView().controlSize(.small).tint(ink)
+                        .padding(.trailing, 16).allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
+        }
+        .buttonStyle(SignInPressStyle())
+        .accessibilityLabel(Text(verbatim: method.title))
+        .accessibilityValue(Text(verbatim: signingIn ? L("Signing in…") : (sending ? L("Sending code…") : "")))
     }
     private var emailFields: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -104,50 +261,59 @@ struct LoginScreen: View {
                 Text(verbatim: L("Email address")).font(.subheadline.weight(.semibold))
                 TextField("", text: $email, prompt: Text(verbatim: "name@example.com"))
                     .keyboardType(.emailAddress).textContentType(.emailAddress)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled().focused($focus, equals: 1)
-                    .submitLabel(.next).onSubmit { focus = 2 }.fieldSurface(focused: focus == 1)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled().focused($focus, equals: .email)
+                    .submitLabel(.next).onSubmit { focus = .code }.fieldSurface(focused: focus == .email)
+                    .disabled(identity.working)
                     .accessibilityLabel(Text(verbatim: L("Email address")))
             }
             VStack(alignment: .leading, spacing: 6) {
                 Text(verbatim: L("Verification code")).font(.subheadline.weight(.semibold))
                 HStack(spacing: 12) {
-                    TextField("", text: $code).keyboardType(.asciiCapable).textContentType(.oneTimeCode)
-                        .focused($focus, equals: 2).submitLabel(.done).onSubmit { verify() }
+                    TextField("", text: $code, prompt: Text(verbatim: L("Enter code")))
+                        .keyboardType(.asciiCapable).textContentType(.oneTimeCode)
+                        .focused($focus, equals: .code).submitLabel(.done).onSubmit {
+                            focus = nil
+                            verify()
+                        }
                         .accessibilityLabel(Text(verbatim: L("Verification code")))
-                    TextAction(L(sent == address ? "Send again" : "Send code")) {
-                        let requested = address
-                        let mode = registering
-                        identity.perform {
-                            sendingCode = true
-                            defer { sendingCode = false }
-                            try await identity.sendCode(email: requested, register: mode)
-                            if requested == address && mode == registering {
-                                sent = requested
-                                focus = 2
+                        .disabled(identity.working)
+                    TextAction(L(sent == address ? "Send again" : "Send code"), sendVerificationCode)
+                        .disabled(!valid || identity.working)
+                        .opacity(sendingCode ? 0 : 1)
+                        .overlay {
+                            if sendingCode {
+                                ProgressView().controlSize(.small).tint(.white)
+                                    .accessibilityLabel(Text(verbatim: L("Sending code…")))
                             }
                         }
-                    }.disabled(!valid)
-                }.fieldSurface(focused: focus == 2)
+                }.fieldSurface(focused: focus == .code)
                 if let sent, sent == address {
                     Text(verbatim: L("Code sent to") + " " + sent).font(.caption).foregroundStyle(Color.secondaryInk)
                 }
             }
-            Button(L(registering ? "Verify and register" : "Verify and sign in")) { verify() }
-                .buttonStyle(LoftButton(primary: true)).disabled(!valid || proof.isEmpty)
-            RuleButton(title: L(registering ? "I already have an account" : "Create an account")) {
-                registering.toggle()
-                code = ""
-                sent = nil
-                identity.message = nil
-            }
-            TextAction(L("Other sign-in methods")) {
-                emailForm = false
-                code = ""
-                sent = nil
-                identity.message = nil
-                focus = nil
+            Button(verifyingEmail ? L("Signing in…") : L(registering ? "Verify and register" : "Verify and sign in"),
+                   action: verify)
+                .buttonStyle(LoftButton(primary: true, isLoading: verifyingEmail))
+                .disabled(!valid || proof.isEmpty || identity.working)
+        }
+    }
+    private func sendVerificationCode() {
+        let requested = address
+        let mode = registering
+        identity.perform(.sendCode) {
+            try await identity.sendCode(email: requested, register: mode)
+            if emailForm && requested == address && mode == registering {
+                sent = requested
+                focus = .code
             }
         }
+    }
+    private func leaveEmail() {
+        focus = nil
+        code = ""
+        sent = nil
+        emailForm = false
+        identity.message = nil
     }
     private func verify() {
         guard valid, !proof.isEmpty else { return }
@@ -155,7 +321,49 @@ struct LoginScreen: View {
         let entered = proof
         let mode = registering
         focus = nil
-        identity.perform { try await identity.email(requested, code: entered, register: mode) }
+        identity.perform(.signIn(.email)) { try await identity.email(requested, code: entered, register: mode) }
+    }
+}
+
+private extension SignInMethod {
+    var title: String {
+        switch self {
+        case .apple: L("Sign in with Apple")
+        case .google: L("Sign in with Google")
+        case .x: L("Sign in with X")
+        case .email: L("Sign in with email")
+        }
+    }
+}
+
+private struct SignInPressStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.overlay {
+            Capsule().fill(.gray.opacity(configuration.isPressed ? 0.18 : 0))
+                .allowsHitTesting(false).accessibilityHidden(true)
+        }
+    }
+}
+
+// All four targets take the height required by the longest localized label.
+private struct LoginButtonColumn: Layout {
+    let spacing: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? subviews.map { $0.sizeThatFits(.unspecified).width }.max() ?? 0
+        let row = ProposedViewSize(width: width, height: nil)
+        let height = subviews.map { $0.sizeThatFits(row).height }.max() ?? 0
+        return CGSize(width: width, height: height * CGFloat(subviews.count) + spacing * CGFloat(max(0, subviews.count - 1)))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard !subviews.isEmpty else { return }
+        let height = (bounds.height - spacing * CGFloat(subviews.count - 1)) / CGFloat(subviews.count)
+        let row = ProposedViewSize(width: bounds.width, height: height)
+        for (index, subview) in subviews.enumerated() {
+            subview.place(at: CGPoint(x: bounds.midX, y: bounds.minY + CGFloat(index) * (height + spacing)),
+                anchor: .top, proposal: row)
+        }
     }
 }
 

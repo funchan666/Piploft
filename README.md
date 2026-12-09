@@ -9,29 +9,33 @@
 | 配置项 | 当前值 |
 | --- | --- |
 | 应用显示名 | `Billow` |
-| Ecloud 测试发行配置请求名 | `Piploft`，由 `PIP_NAME` 单独配置，后台登记名待核实 |
+| Ecloud 测试发行配置请求名 | `Billow`，取自应用名称 `$(PRODUCT_NAME)` |
 | 服务主机及网盘前缀 | `devapi.io-jp.com`、`/app-api/ecloud` |
-| Bundle ID 及业务 packageName | `com.smartplay.iaptest.dev`，来自登录文档 |
+| Bundle ID 及业务 packageName | `im.seex.lobo`，沿用 Folmi 1.1.0 的共享测试身份 |
 | Apple 测试签名 | 自动签名，团队 `JPTS6M4T5B`，客户端已启用 Sign in with Apple |
 | App 分享入口 | `billow://open?link=<短码>`。已发出的 `piploft://open?link=<短码>` 仍可打开，也可粘贴到搜索页或链接收件箱。Universal Links 需要本包关联域名 |
-| 本地测试月付商品 | `com.piploft.testing.plus.month`，USD 4.99／月 |
-| 本地测试年付商品 | `com.piploft.testing.plus.year`，USD 39.99／年 |
+| 测试月付档 | `coins_1.99`，本地参考价 USD 9.99，Flow 下单参数 `usdPrice=999` |
+| 测试年付档 | `conis_4.99`，本地参考价 USD 99.99，Flow 下单参数 `usdPrice=9999` |
 | 广告 | Google iOS 示例 App ID `ca-app-pub-3940256099942544~1458002511` 及开屏、插页、激励测试广告位 |
 | 服务条款、隐私政策、官网、注销接口 | 本包地址待提供，配置项在 [Common.xcconfig](Config/Common.xcconfig) |
 
 原有 `Piploft` Scheme 也连接同一测试服，应用产物为 `Billow.app`。测试配置向 Flow 上报新购和恢复购买时使用 `sandBoxTest: true`。Apple 沙盒购买联调需要 App Store Connect 和 Flow 测试后台登记相同商品。`Piploft Local StoreKit` 另配有 [Xcode 本地订阅目录](Config/Piploft.storekit)。本地参考价和 Flow 下单金额分别配置，客户端在后台核实权益后开通会员。
 
+客户端向测试服请求 `release-package/getV2` 时发送 `name=Billow`、`platform=IOS` 和当前版本 `1.2.0`。测试后台按同名 `Billow` 配置发行记录。
+
 ## 登录与首次使用
 
 首次启动默认使用英语。用户可在 Profile → Language 中切换语言或选择跟随系统，选择会在下次启动时保留。
 
-Billow 的桌面图标采用 E 款 Nimbus 双云设计。玻璃文件袋里前后叠放着两朵云，袋面带有小写 b。启动页、登录页和新用户引导使用同一原稿的缩图。[双云原稿](Design/Billow-Frost-Clouds/E-Nimbus-Twin.png) · [桌面图标](Piploft/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png)
+登录和邮箱页使用同一张全屏钴蓝玻璃背景。Apple、Google、X 和邮箱使用等宽等高的按钮和统一的文字起点，默认显示英语。Apple 按钮会打开系统授权面板。邮箱、搜索、链接收件箱和命名弹窗均可轻点空白处收起键盘并保留草稿。[Apple 登录按钮资源](https://developer.apple.com/documentation/signinwithapple/incorporating-sign-in-with-apple-into-other-platforms) · [X 品牌素材](https://about.x.com/en/who-we-are/brand-toolkit)
+
+Billow 的桌面图标采用 E 款 Nimbus 双云设计。玻璃文件袋里前后叠放着两朵云，袋面带有小写 b。启动页和新用户引导使用同一原稿的缩图。[双云原稿](Design/Billow-Frost-Clouds/E-Nimbus-Twin.png) · [桌面图标](Piploft/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png)
 
 此前的设计稿保留在 Design 目录，记录改名前的布局与视觉。[历史英文界面稿](Design/Piploft-UI-Preview.png) · [历史底栏与空状态稿](Design/Piploft-Icon-and-Empty-States.png)
 
 Google Sign-In SDK 取得 `idToken` 后，客户端调用 `POST /app-api/ecloud/auth/google-login`。Apple 系统授权返回 `identityToken` 后，客户端调用 `POST /app-api/ecloud/auth/apple-login`，随请求发送本次交给 Apple 的同一个一次性 `nonce`，并用当前 App 的 Bundle ID 填写 `packageName`。两种方式都使用 `ios` 渠道。成功后将 Ecloud 返回的会话存入钥匙串，后续网盘请求使用该会话的 `accessToken`。实现见 [Identity.swift](Piploft/Accounts/Identity.swift)。
 
-测试 Google 登录时，在本机的 `Config/Testing.local.xcconfig` 填写匹配测试 Bundle ID 的 `PIP_GOOGLE_IOS` 及反向回调 Scheme `PIP_GOOGLE_CALLBACK`。若服务端按 Web Client ID 验证受众，同时填写 `PIP_GOOGLE_WEB`。Apple 真机登录需要测试团队为该 Bundle ID 开通 Sign in with Apple 并签名。
+测试 Google 登录时，在本机的 `Config/Testing.local.xcconfig` 填写为 `im.seex.lobo` 签发的 `PIP_GOOGLE_IOS` 及反向回调 Scheme `PIP_GOOGLE_CALLBACK`。若服务端按 Web Client ID 验证受众，同时填写 `PIP_GOOGLE_WEB`。Apple 真机登录需要测试团队为 `im.seex.lobo` 开通 Sign in with Apple，Ecloud 测试服也需接受这个受众。登录文档中的示例包名是 `com.smartplay.iaptest.dev`。
 
 X 使用授权码和 PKCE，回调地址为 `piploft://oauth/x`。X 的测试 Client ID、业务换票路径及邮箱发码、验证码登录和注册路径待确认。客户端已准备好对应表单、回调及业务会话处理。具体请求字段在 [Identity.swift](Piploft/Accounts/Identity.swift)，以收到的服务端契约为准。邮箱流程依赖实际收件验证，所有方式均须取得业务 Token 才能进入网盘。
 
@@ -41,7 +45,7 @@ X 使用授权码和 PKCE，回调地址为 `piploft://oauth/x`。X 的测试 Cl
 
 首页展示当前账户的保存和观看历史，优先推荐最近一部尚未看完的视频。搜索记录在打开搜索页后显示。从观看历史进入时按文件恢复进度，播完的视频可从头重看。流媒体暂时无法跳到断点时，原进度会保留到播放追上该位置或播完。
 
-分享目录每层首开默认全选，翻页和切换布局会保留手动选择。免费账户即使空间足够也会看到订阅选项，并可继续免费保存。批量操作分别显示预检和保存进度。客户端按选中顺序去重，最多同时预检四个短链。核实过的预检结果在当前账户的目录状态未变时最多复用 60 秒，写入前仍刷新会员权益、用量及目标目录。空间按目标目录中的新增绑定计算，同一短链存入另一目录时单独计量。
+分享目录每层首开默认全选，翻页和切换布局会保留手动选择。免费账户即使空间足够也会看到订阅选项，并可继续免费保存。批量操作分别显示预检和保存进度。全选已加载完的目录且所有子项都是首次转存的文件时，客户端用一次目录预检核对数量和总字节数。选了部分文件、含子文件夹或数量与容量对不上时，改按各自的虚拟短链核对，最多四项并行。核实过的预检结果在本次目录状态未变时最多复用 60 秒，写入前仍刷新权益、用量及目标目录。写入始终使用各个选中节点自己的短链。
 
 写入使用 `POST /app-api/ecloud/resource/bind/batch`，请求包含短链数组 `externalLinks` 和数字 `parentId`，根目录为 `0`。每批最多 100 项，超过时顺序分批。客户端逐批核对节点数、返回顺序、短链、父目录、文件类型及服务端报告的大小。某批被拒绝时服务端整批回滚，分享页保留失败及尚未发送的勾选，已确认的项目计入保存历史。超时后再次保存会先核对目标目录，已确认的项目从本次待保存列表移除。实现见 [Drive.swift](Piploft/Drive/Drive.swift)。
 

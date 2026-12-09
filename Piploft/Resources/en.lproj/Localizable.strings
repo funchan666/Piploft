@@ -80,8 +80,9 @@
 "Delete from your drive?" = "Delete from your drive?";
 "Locked" = "Locked";
 "Sign in with email" = "Sign in with email";
-"Continue with X" = "Continue with X";
-"Continue with email" = "Continue with email";
+"Sign in with X" = "Sign in with X";
+"X sign-in is unavailable in this build. Choose another method." = "X sign-in is unavailable in this build. Choose another method.";
+"Sign in with Apple" = "Sign in with Apple";
 "Other sign-in methods" = "Other sign-in methods";
 "Your shared files, saved and ready to revisit." = "Your shared files, saved and ready to revisit.";
 "Create an account" = "Create an account";
@@ -92,7 +93,7 @@
 "Code sent to" = "Code sent to";
 "Verify and register" = "Verify and register";
 "Verify and sign in" = "Verify and sign in";
-"Verify your email to access your drive." = "Verify your email to access your drive.";
+"Enter your email to get a verification code." = "Enter your email to get a verification code.";
 "Signing in…" = "Signing in…";
 "Account" = "Account";
 "Sign out" = "Sign out";
@@ -228,7 +229,8 @@
 "Billow Plus" = "Billow Plus";
 "Save shared files, organize them in folders, and resume your videos." = "Save shared files, organize them in folders, and resume your videos.";
 "View paid plans" = "View paid plans";
-"Sign in to your drive" = "Sign in to your drive";
+"A place for your files." = "A place for your files.";
+"Save shared files and resume videos where you left off." = "Save shared files and resume videos where you left off.";
 "Access your saved files and watch history." = "Access your saved files and watch history.";
 "Import" = "Import";
 "Queue" = "Queue";
@@ -290,3 +292,6 @@
 "Add to inbox" = "Add to inbox";
 "Enter a share link or short code." = "Enter a share link or short code.";
 "This link is already in your inbox." = "This link is already in your inbox.";
+"Sign in" = "Sign in";
+"Sign in with Google" = "Sign in with Google";
+"Enter code" = "Enter code";

@@ -49,16 +49,14 @@ private struct CloudDirectory: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if parent == 0 {
-                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                VStack(alignment: .leading, spacing: 10) {
                     Text(verbatim: L("Available")).font(.subheadline).foregroundStyle(Color.secondaryInk)
-                    Spacer(minLength: 0)
-                    Text(verbatim: drive.remaining.map(formatBytes) ?? L("Checking space")).font(
-                        .subheadline.weight(.semibold)
-                    ).monospacedDigit()
-                }
-                if let available = drive.remaining, let capacity = drive.capacity, capacity > 0 {
-                    Meter(fraction: Double(available) / Double(capacity)).padding(.top, 9)
-                }
+                    Text(verbatim: drive.remaining.map(formatBytes) ?? L("Checking space"))
+                        .font(.title2.weight(.semibold)).monospacedDigit().tracking(-0.5)
+                    if let available = drive.remaining, let capacity = drive.capacity, capacity > 0 {
+                        Meter(fraction: Double(available) / Double(capacity))
+                    }
+                }.padding(.bottom, 20).frame(maxWidth: .infinity, alignment: .leading)
             }
             if !loading && problem == nil && rows.isEmpty {
                 EmptyShelf(
@@ -68,7 +66,6 @@ private struct CloudDirectory: View {
                     actionTitle: L("New folder"), action: createFolder)
             } else {
                 SectionLine(title: L("Cloud files"), action: L("New folder"), run: createFolder)
-                    .padding(.top, parent == 0 ? 20 : 0)
                 if let problem { Problem(message: problem) { retry += 1 } }
                 if loading { ProgressMessage(line: L("Loading files…")) }
             }

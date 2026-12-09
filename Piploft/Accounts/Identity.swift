@@ -72,14 +72,22 @@ extension Data {
     }
 }
 
+enum SignInMethod {
+    case apple, google, x, email
+}
+
 @MainActor
 final class Identity: NSObject, ObservableObject, ASWebAuthenticationPresentationContextProviding {
+    enum Activity: Equatable {
+        case signIn(SignInMethod)
+        case sendCode
+    }
     @Published private(set) var api: API?
-    @Published var working = false
+    @Published private(set) var activity: Activity?
+    var working: Bool { activity != nil }
     @Published var message: String?
     @Published var incoming: ShareIntent?
     weak var window: UIWindow?
-    private var appleNonce: String?
     private var webSession: ASWebAuthenticationSession?
     private var xCallback: (state: String, continuation: CheckedContinuation<URL, Error>)?
     private var handledShares = Set<String>()
@@ -197,32 +205,17 @@ final class Identity: NSObject, ObservableObject, ASWebAuthenticationPresentatio
         }
         install(session)
     }
-    func prepareApple(_ request: ASAuthorizationAppleIDRequest) {
-        message = nil
-        do {
-            let hash = Settings.digest(try randomString())
-            appleNonce = hash
-            request.nonce = hash
-            request.requestedScopes = [.email, .fullName]
-            working = true
-        } catch {
-            appleNonce = nil
-            message = error.localizedDescription
-        }
-    }
-    func finishApple(_ result: Result<ASAuthorization, Error>) async {
-        guard let nonce = appleNonce else { return }
-        appleNonce = nil
-        defer { working = false }
-        do {
-            let auth = try result.get()
-            guard let credential = auth.credential as? ASAuthorizationAppleIDCredential,
-                let data = credential.identityToken, let token = String(data: data, encoding: .utf8), !token.isEmpty
-            else { throw Issue.invalid }
-            try await login(
-                Settings.cloud("auth/apple-login"), values: ["identityToken": token, "nonce": nonce],
-                provider: "apple", appleID: credential.user)
-        } catch { report(error) }
+    func apple(using controller: AuthorizationController) async throws {
+        let nonce = Settings.digest(try randomString())
+        let request = ASAuthorizationAppleIDProvider().createRequest()
+        request.nonce = nonce
+        request.requestedScopes = [.email, .fullName]
+        let result = try await controller.performRequest(request)
+        guard case .appleID(let credential) = result, let data = credential.identityToken,
+            let token = String(data: data, encoding: .utf8), !token.isEmpty else { throw Issue.invalid }
+        try await login(
+            Settings.cloud("auth/apple-login"), values: ["identityToken": token, "nonce": nonce],
+            provider: "apple", appleID: credential.user)
     }
     func google() async throws {
         guard let controller = presenter, let id = Settings.value("googleIOS"),
@@ -235,10 +228,11 @@ final class Identity: NSObject, ObservableObject, ASWebAuthenticationPresentatio
         try await login(Settings.cloud("auth/google-login"), values: ["idToken": token], provider: "google")
     }
     func x() async throws {
-        let path = try Settings.route("xExchange")
-        guard let client = Settings.value("xClient"), let scheme = Settings.value("scheme"), window != nil else {
-            throw Issue.setup
+        guard let path = try? Settings.route("xExchange"), let client = Settings.value("xClient"),
+            let scheme = Settings.value("scheme") else {
+            throw Issue("X sign-in is unavailable in this build. Choose another method.")
         }
+        guard window != nil else { throw Issue("The authorization window could not open.") }
         let verifier = try randomString()
         let state = try randomString()
         let redirect = scheme + "://oauth/x"
@@ -302,12 +296,12 @@ final class Identity: NSObject, ObservableObject, ASWebAuthenticationPresentatio
             Settings.route(register ? "emailRegister" : "emailLogin"),
             values: ["email": email, "code": code], provider: "email", registered: register)
     }
-    func perform(_ operation: @escaping () async throws -> Void) {
+    func perform(_ activity: Activity, _ operation: @escaping () async throws -> Void) {
         guard !working else { return }
-        working = true
+        self.activity = activity
         message = nil
         Task {
-            defer { working = false }
+            defer { self.activity = nil }
             do { try await operation() } catch { report(error) }
         }
     }

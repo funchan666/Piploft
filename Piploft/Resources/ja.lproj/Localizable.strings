@@ -80,8 +80,9 @@
 "Delete from your drive?" = "ドライブから削除しますか？";
 "Locked" = "ロック中";
 "Sign in with email" = "メールでサインイン";
-"Continue with X" = "Xで続ける";
-"Continue with email" = "メールで続ける";
+"Sign in with X" = "Xでログイン";
+"X sign-in is unavailable in this build. Choose another method." = "このバージョンではXでログインできません。別の方法を選んでください。";
+"Sign in with Apple" = "Appleでサインイン";
 "Other sign-in methods" = "他のサインイン方法";
 "Your shared files, saved and ready to revisit." = "共有ファイルを保存して、いつでも見返せます。";
 "Create an account" = "アカウントを作成";
@@ -92,7 +93,7 @@
 "Code sent to" = "コードの送信先";
 "Verify and register" = "認証して登録";
 "Verify and sign in" = "認証してサインイン";
-"Verify your email to access your drive." = "ドライブに入るにはメールアドレスを確認してください。";
+"Enter your email to get a verification code." = "メールアドレスを入力して確認コードを受け取ってください。";
 "Signing in…" = "サインイン中…";
 "Account" = "アカウント";
 "Sign out" = "サインアウト";
@@ -228,7 +229,8 @@
 "Billow Plus" = "Billow Plus";
 "Save shared files, organize them in folders, and resume your videos." = "共有ファイルを保存してフォルダで整理し、動画を続きから再生できます。";
 "View paid plans" = "有料プランを見る";
-"Sign in to your drive" = "ドライブにログイン";
+"A place for your files." = "ファイルの保管場所";
+"Save shared files and resume videos where you left off." = "共有ファイルを保存して、動画を前回の続きから再生できます。";
 "Access your saved files and watch history." = "保存したファイルと視聴履歴を確認できます。";
 "Import" = "読み込み";
 "Queue" = "待機中";
@@ -290,3 +292,6 @@
 "Add to inbox" = "受信箱に追加";
 "Enter a share link or short code." = "共有リンクまたは短縮コードを入力してください。";
 "This link is already in your inbox." = "このリンクはすでに受信箱にあります。";
+"Sign in" = "ログイン";
+"Sign in with Google" = "Googleでログイン";
+"Enter code" = "コードを入力";

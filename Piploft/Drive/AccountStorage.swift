@@ -26,7 +26,7 @@ struct PendingBind: Codable {
     let parent: Int64
     let folder: Bool
     let prior: Set<Int64>
-    let bytes: Int64
+    let bytes: Int64?
 }
 
 struct Reward: Codable {

@@ -80,8 +80,9 @@
 "Delete from your drive?" = "¿Eliminar de tu unidad?";
 "Locked" = "Bloqueado";
 "Sign in with email" = "Entrar con correo";
-"Continue with X" = "Continuar con X";
-"Continue with email" = "Continuar con correo";
+"Sign in with X" = "Iniciar sesión con X";
+"X sign-in is unavailable in this build. Choose another method." = "El inicio de sesión con X no está disponible en esta versión. Elige otro método.";
+"Sign in with Apple" = "Iniciar sesión con Apple";
 "Other sign-in methods" = "Otros métodos de acceso";
 "Your shared files, saved and ready to revisit." = "Guarda tus archivos compartidos y vuelve a ellos cuando quieras.";
 "Create an account" = "Crear una cuenta";
@@ -92,7 +93,7 @@
 "Code sent to" = "Código enviado a";
 "Verify and register" = "Verificar y registrarse";
 "Verify and sign in" = "Verificar e iniciar sesión";
-"Verify your email to access your drive." = "Verifica tu correo para acceder a tu unidad.";
+"Enter your email to get a verification code." = "Introduce tu correo electrónico para recibir un código de verificación.";
 "Signing in…" = "Iniciando sesión…";
 "Account" = "Cuenta";
 "Sign out" = "Cerrar sesión";
@@ -228,7 +229,8 @@
 "Billow Plus" = "Billow Plus";
 "Save shared files, organize them in folders, and resume your videos." = "Guarda archivos compartidos, organízalos en carpetas y retoma tus vídeos donde los dejaste.";
 "View paid plans" = "Ver planes de pago";
-"Sign in to your drive" = "Inicia sesión en tu unidad";
+"A place for your files." = "Un lugar para tus archivos.";
+"Save shared files and resume videos where you left off." = "Guarda archivos compartidos y sigue viendo tus vídeos donde los dejaste.";
 "Access your saved files and watch history." = "Accede a tus archivos guardados y al historial de reproducción.";
 "Import" = "Importar";
 "Queue" = "Cola";
@@ -290,3 +292,6 @@
 "Add to inbox" = "Añadir a la bandeja";
 "Enter a share link or short code." = "Introduce un enlace compartido o un código corto.";
 "This link is already in your inbox." = "Este enlace ya está en tu bandeja.";
+"Sign in" = "Iniciar sesión";
+"Sign in with Google" = "Iniciar sesión con Google";
+"Enter code" = "Introduce el código";

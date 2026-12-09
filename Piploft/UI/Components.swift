@@ -18,19 +18,21 @@ struct Hairline: View {
 struct LoftButton: ButtonStyle {
     var primary = false
     var destructive = false
+    var isLoading = false
     @Environment(\.isEnabled) private var enabled
-    init(primary: Bool = false, destructive: Bool = false) {
+    init(primary: Bool = false, destructive: Bool = false, isLoading: Bool = false) {
         self.primary = primary
         self.destructive = destructive
+        self.isLoading = isLoading
     }
     func makeBody(configuration: Configuration) -> some View {
         let fill = primary ? (destructive ? Color.dangerFill : .actionFill) : .surface
         let label = primary ? Color.actionLabel : (destructive ? .ember : .ink)
-        return configuration.label.font(.headline).multilineTextAlignment(.center)
-            .padding(.horizontal, 16).padding(.vertical, 11).frame(maxWidth: .infinity, minHeight: 50)
-            .foregroundStyle(enabled ? label : .secondaryInk)
-            .background(enabled ? fill : .insetSurface, in: RoundedRectangle(cornerRadius: 12))
-            .overlay { if !primary { RoundedRectangle(cornerRadius: 12).strokeBorder(Color.hairline) } }
+        return configuration.label.font(.body.weight(.semibold)).multilineTextAlignment(.center)
+            .padding(.horizontal, 18).padding(.vertical, 12).frame(maxWidth: .infinity, minHeight: 52)
+            .foregroundStyle(enabled || isLoading ? label : .secondaryInk)
+            .background(enabled || isLoading ? fill : .insetSurface, in: RoundedRectangle(cornerRadius: 16))
+            .overlay { if !primary { RoundedRectangle(cornerRadius: 16).strokeBorder(Color.hairline).allowsHitTesting(false) } }
             .opacity(configuration.isPressed ? 0.76 : 1)
     }
 }
@@ -80,9 +82,9 @@ struct IconAction: View {
 struct Wordmark: View {
     var body: some View {
         HStack(spacing: 9) {
-            Image("Mark").resizable().frame(width: 30, height: 30)
-                .clipShape(RoundedRectangle(cornerRadius: 7)).accessibilityHidden(true)
-            Text(verbatim: Settings.displayName).font(.title3.weight(.bold)).tracking(-0.7)
+            Image("Mark").resizable().frame(width: 32, height: 32)
+                .clipShape(RoundedRectangle(cornerRadius: 9)).accessibilityHidden(true)
+            Text(verbatim: Settings.displayName).font(.system(.title2, design: .serif, weight: .semibold)).tracking(-0.8)
         }.accessibilityElement(children: .combine)
     }
 }
@@ -93,7 +95,7 @@ struct SectionLine: View {
     var run: (() -> Void)? = nil
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Text(verbatim: title).font(.title3.weight(.bold)).tracking(-0.45).accessibilityAddTraits(.isHeader)
+            Text(verbatim: title).font(.title3.weight(.semibold)).tracking(-0.45).accessibilityAddTraits(.isHeader)
             Spacer(minLength: 0)
             if let action, let run { TextAction(action, run) }
         }.frame(minHeight: 36)
@@ -127,7 +129,7 @@ struct PageHead: View {
                 }
             }
             HStack(alignment: .center, spacing: 12) {
-                Text(verbatim: title).font(.largeTitle.weight(.bold)).tracking(-1.15)
+                Text(verbatim: title).font(.system(.largeTitle, design: .serif, weight: .semibold)).tracking(-1.15)
                     .frame(maxWidth: .infinity, alignment: .leading).accessibilityAddTraits(.isHeader)
                 if plus {
                     Button {
@@ -135,7 +137,7 @@ struct PageHead: View {
                     } label: {
                         Text(verbatim: "Plus").font(.subheadline.weight(.bold)).tracking(-0.25)
                             .padding(.horizontal, 14).padding(.vertical, 6)
-                            .foregroundStyle(Color.brand).background(Color.tintPaper, in: Capsule())
+                            .foregroundStyle(Color.brand).controlGlass(in: Capsule(), interactive: true, tint: Color.brand.opacity(0.1))
                             .frame(minWidth: 44, minHeight: 44)
                     }.buttonStyle(.plain).accessibilityLabel(Text(verbatim: L("View membership plans")))
                 }
@@ -169,13 +171,13 @@ struct ViewSwitcher<Value: Hashable>: View {
                         .padding(.horizontal, 6).padding(.vertical, 5).frame(maxWidth: .infinity, minHeight: 44)
                         .background {
                             if selection == value {
-                                RoundedRectangle(cornerRadius: 9).fill(Color.tintPaper)
+                                RoundedRectangle(cornerRadius: 13).fill(Color.tintPaper)
                                     .matchedGeometryEffect(id: "selection", in: indicator)
                             }
                         }.contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityAddTraits(selection == value ? .isSelected : [])
             }
-        }.padding(3).controlGlass(in: RoundedRectangle(cornerRadius: 13))
+        }.padding(4).controlGlass(in: RoundedRectangle(cornerRadius: 17))
             .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: selection)
     }
 }
@@ -236,14 +238,12 @@ struct EmptyShelf: View {
                     if let actionTitle, let action { TextAction(actionTitle, action) }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(16).frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.surface, in: RoundedRectangle(cornerRadius: 16))
-            .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(Color.hairline).allowsHitTesting(false) }
+            .padding(.vertical, 12).frame(maxWidth: .infinity, alignment: .leading)
         } else {
-            VStack(spacing: 0) {
-                emblem.padding(.bottom, 17)
-                VStack(spacing: 6) { message }
-                    .multilineTextAlignment(.center).frame(maxWidth: 300)
+            VStack(alignment: .leading, spacing: 0) {
+                emblem.padding(.bottom, 22)
+                VStack(alignment: .leading, spacing: 7) { message }
+                    .multilineTextAlignment(.leading).frame(maxWidth: 330, alignment: .leading)
                 if let actionTitle, let action {
                     Button(action: action) {
                         Text(verbatim: actionTitle).font(.subheadline.weight(.semibold))
@@ -253,16 +253,17 @@ struct EmptyShelf: View {
                     }.buttonStyle(.plain).padding(.top, 18)
                 }
             }
-            .padding(.horizontal, 12).padding(.vertical, 22)
-            .frame(maxWidth: .infinity, minHeight: min(480, columnHeight * 0.56))
+            .padding(24)
+            .frame(maxWidth: .infinity, minHeight: min(272, columnHeight * 0.34), alignment: .leading)
+            .background(Color.tintPaper.opacity(0.65), in: RoundedRectangle(cornerRadius: 24))
         }
     }
 
     private var emblem: some View {
-        Glyph(name: glyph, size: compact ? 23 : 33)
+        Glyph(name: glyph, size: compact ? 23 : 29)
             .foregroundStyle(Color.brand)
             .padding(.top, compact ? 0 : 5)
-            .frame(width: compact ? 42 : 78, height: compact ? 42 : 60)
+            .frame(width: compact ? 46 : 62, height: compact ? 46 : 48)
             .background {
                 if compact {
                     RoundedRectangle(cornerRadius: 13).fill(Color.tintPaper)
@@ -274,7 +275,7 @@ struct EmptyShelf: View {
     }
 
     @ViewBuilder private var message: some View {
-        Text(verbatim: title).font(compact ? .headline : .title2.weight(.bold)).tracking(compact ? -0.2 : -0.6)
+        Text(verbatim: title).font(compact ? .headline : .system(.title2, design: .serif, weight: .semibold)).tracking(compact ? -0.2 : -0.6)
             .foregroundStyle(Color.ink).fixedSize(horizontal: false, vertical: true)
             .accessibilityAddTraits(.isHeader)
         if !detail.isEmpty {
@@ -301,8 +302,8 @@ struct FileBadge: View {
             } else {
                 Text(verbatim: ext).font(.system(size: 11, weight: .bold, design: .monospaced)).tracking(-0.25)
             }
-        }.frame(width: 44, height: 38).foregroundStyle(colors.ink)
-            .background(colors.fill, in: RoundedRectangle(cornerRadius: 8)).accessibilityHidden(true)
+        }.frame(width: 46, height: 44).foregroundStyle(colors.ink)
+            .background(colors.fill, in: RoundedRectangle(cornerRadius: 12)).accessibilityHidden(true)
     }
 }
 
@@ -429,27 +430,46 @@ struct Problem: View {
 struct Column<Content: View>: View {
     let width: CGFloat
     let spacing: CGFloat
+    let canvas: Color
+    let dismissKeyboard: (() -> Void)?
     let content: Content
-    init(width: CGFloat = 720, spacing: CGFloat = 20, @ViewBuilder content: () -> Content) {
+    init(width: CGFloat = 720, spacing: CGFloat = 20, canvas: Color = .paper, dismissKeyboard: (() -> Void)? = nil,
+         @ViewBuilder content: () -> Content) {
         self.width = width
         self.spacing = spacing
+        self.canvas = canvas
+        self.dismissKeyboard = dismissKeyboard
         self.content = content()
     }
     var body: some View {
         GeometryReader { geometry in
-            let insets = horizontalInsets(geometry)
+            let insets = geometry.billowContentMargins
             ScrollView {
                 VStack(alignment: .leading, spacing: spacing) { content }
                     .environment(\.columnHeight, geometry.size.height)
                     .frame(maxWidth: width, alignment: .leading)
                     .padding(.leading, max(20, insets.leading)).padding(.trailing, max(20, insets.trailing))
-                    .padding(.top, 16).padding(.bottom, 28).frame(maxWidth: .infinity)
+                    .padding(.top, 16).padding(.bottom, 28)
+                    .frame(maxWidth: .infinity, minHeight: dismissKeyboard == nil ? nil : geometry.size.height,
+                        alignment: .top)
+                    .background { if let dismissKeyboard { KeyboardBackdrop(dismiss: dismissKeyboard) } }
             }
-        }.scrollDismissesKeyboard(.interactively).background(Color.paper).foregroundStyle(Color.ink)
+        }.scrollDismissesKeyboard(.interactively).background(canvas).foregroundStyle(Color.ink)
     }
-    private func horizontalInsets(_ geometry: GeometryProxy) -> EdgeInsets {
-        if #available(iOS 27.1, *) { return geometry.contentMargins(for: .container, edges: .horizontal) }
+}
+
+extension GeometryProxy {
+    var billowContentMargins: EdgeInsets {
+        if #available(iOS 27.1, *) { return contentMargins(for: .container, edges: .horizontal) }
         return EdgeInsets()
+    }
+}
+
+// The hit target sits behind the form. Fields, selection handles, buttons and scrolling keep their normal gestures.
+struct KeyboardBackdrop: View {
+    let dismiss: () -> Void
+    var body: some View {
+        Color.clear.contentShape(Rectangle()).onTapGesture(perform: dismiss).accessibilityHidden(true)
     }
 }
 
@@ -535,15 +555,26 @@ private struct ControlGlass<Outline: InsettableShape>: ViewModifier {
 }
 
 extension View {
+    func billowCover(cornerRadius: CGFloat) -> some View {
+        background {
+            GeometryReader { geometry in
+                Color.feature.overlay {
+                    Image("GlassCover").resizable().scaledToFill()
+                        .frame(width: geometry.size.width, height: geometry.size.height).clipped()
+                }.allowsHitTesting(false).accessibilityHidden(true)
+            }
+        }.clipShape(RoundedRectangle(cornerRadius: cornerRadius))
+    }
     func controlGlass<S: InsettableShape>(in shape: S, interactive: Bool = false, tint: Color? = nil) -> some View {
         modifier(ControlGlass(shape: shape, interactive: interactive, tint: tint))
     }
     func fieldSurface(focused: Bool = false) -> some View {
-        padding(.horizontal, 14).padding(.vertical, 3).frame(minHeight: 50)
-            .background(Color.surface, in: RoundedRectangle(cornerRadius: 10))
+        padding(.horizontal, 16).padding(.vertical, 3).frame(minHeight: 54)
+            .background(focused ? Color.surface : .insetSurface, in: RoundedRectangle(cornerRadius: 15))
             .overlay {
-                RoundedRectangle(cornerRadius: 10).strokeBorder(
+                RoundedRectangle(cornerRadius: 15).strokeBorder(
                     focused ? Color.brand : .hairline, lineWidth: focused ? 1.5 : 1)
+                    .allowsHitTesting(false)
             }
     }
     func protectedBar(atTop: Bool = false) -> some View { modifier(BarProtection(atTop: atTop)) }

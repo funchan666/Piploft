@@ -80,8 +80,9 @@
 "Delete from your drive?" = "هل تريد الحذف من مساحة تخزينك؟";
 "Locked" = "مقفل";
 "Sign in with email" = "تسجيل الدخول بالبريد الإلكتروني";
-"Continue with X" = "المتابعة باستخدام X";
-"Continue with email" = "المتابعة بالبريد الإلكتروني";
+"Sign in with X" = "تسجيل الدخول باستخدام X";
+"X sign-in is unavailable in this build. Choose another method." = "تسجيل الدخول باستخدام X غير متاح في هذا الإصدار. اختر طريقة أخرى.";
+"Sign in with Apple" = "تسجيل الدخول باستخدام Apple";
 "Other sign-in methods" = "طرق أخرى لتسجيل الدخول";
 "Your shared files, saved and ready to revisit." = "احفظ ملفاتك المشتركة وارجع إليها متى شئت.";
 "Create an account" = "إنشاء حساب";
@@ -92,7 +93,7 @@
 "Code sent to" = "أُرسل الرمز إلى";
 "Verify and register" = "تحقق وأنشئ حسابًا";
 "Verify and sign in" = "تحقق وسجّل الدخول";
-"Verify your email to access your drive." = "تحقق من بريدك للوصول إلى مساحة تخزينك.";
+"Enter your email to get a verification code." = "أدخل بريدك الإلكتروني لتلقّي رمز التحقق.";
 "Signing in…" = "جارٍ تسجيل الدخول…";
 "Account" = "الحساب";
 "Sign out" = "تسجيل الخروج";
@@ -228,7 +229,8 @@
 "Billow Plus" = "Billow Plus";
 "Save shared files, organize them in folders, and resume your videos." = "احفظ الملفات المشتركة ونظّمها في مجلدات وتابع مقاطع الفيديو من حيث توقفت.";
 "View paid plans" = "عرض الخطط المدفوعة";
-"Sign in to your drive" = "سجّل الدخول إلى مساحتك";
+"A place for your files." = "مساحة لملفاتك.";
+"Save shared files and resume videos where you left off." = "احفظ الملفات المشتركة وتابع مشاهدة مقاطع الفيديو من حيث توقفت.";
 "Access your saved files and watch history." = "اطّلع على ملفاتك المحفوظة وسجل المشاهدة.";
 "Import" = "استيراد";
 "Queue" = "قائمة الانتظار";
@@ -290,3 +292,6 @@
 "Add to inbox" = "إضافة إلى صندوق الروابط";
 "Enter a share link or short code." = "أدخل رابط مشاركة أو رمزًا مختصرًا.";
 "This link is already in your inbox." = "هذا الرابط موجود بالفعل في صندوق الروابط.";
+"Sign in" = "تسجيل الدخول";
+"Sign in with Google" = "تسجيل الدخول باستخدام Google";
+"Enter code" = "أدخل الرمز";

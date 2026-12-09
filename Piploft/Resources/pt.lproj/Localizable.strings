@@ -80,8 +80,9 @@
 "Delete from your drive?" = "Excluir do drive?";
 "Locked" = "Bloqueado";
 "Sign in with email" = "Entrar com e-mail";
-"Continue with X" = "Continuar com X";
-"Continue with email" = "Continuar com e-mail";
+"Sign in with X" = "Entrar com o X";
+"X sign-in is unavailable in this build. Choose another method." = "O login com o X está indisponível nesta versão. Escolha outro método.";
+"Sign in with Apple" = "Entrar com a Apple";
 "Other sign-in methods" = "Outras formas de entrar";
 "Your shared files, saved and ready to revisit." = "Salve seus arquivos compartilhados e volte a eles quando quiser.";
 "Create an account" = "Criar uma conta";
@@ -92,7 +93,7 @@
 "Code sent to" = "Código enviado para";
 "Verify and register" = "Verificar e cadastrar";
 "Verify and sign in" = "Verificar e entrar";
-"Verify your email to access your drive." = "Verifique seu e-mail para acessar o drive.";
+"Enter your email to get a verification code." = "Digite seu e-mail para receber um código de verificação.";
 "Signing in…" = "Entrando…";
 "Account" = "Conta";
 "Sign out" = "Sair";
@@ -228,7 +229,8 @@
 "Billow Plus" = "Billow Plus";
 "Save shared files, organize them in folders, and resume your videos." = "Salve arquivos compartilhados, organize-os em pastas e retome seus vídeos de onde parou.";
 "View paid plans" = "Ver planos pagos";
-"Sign in to your drive" = "Entrar no seu drive";
+"A place for your files." = "Um lugar para seus arquivos.";
+"Save shared files and resume videos where you left off." = "Salve arquivos compartilhados e continue vendo seus vídeos de onde parou.";
 "Access your saved files and watch history." = "Acesse seus arquivos salvos e seu histórico de visualização.";
 "Import" = "Importar";
 "Queue" = "Fila";
@@ -290,3 +292,6 @@
 "Add to inbox" = "Adicionar à caixa de links";
 "Enter a share link or short code." = "Insira um link de compartilhamento ou um código curto.";
 "This link is already in your inbox." = "Este link já está na sua caixa de links.";
+"Sign in" = "Entrar";
+"Sign in with Google" = "Entrar com o Google";
+"Enter code" = "Digite o código";

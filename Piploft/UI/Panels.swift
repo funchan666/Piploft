@@ -2,6 +2,11 @@ import SwiftUI
 
 struct PanelHost: View {
     let panel: Panel
+    @FocusState private var editingName: Bool
+    private var dismissKeyboard: (() -> Void)? {
+        guard case .name = panel else { return nil }
+        return { editingName = false }
+    }
     var body: some View {
         ZStack {
             switch panel {
@@ -10,9 +15,10 @@ struct PanelHost: View {
                 WebPage(title: title, url: url, back: back)
             default:
                 Color.black.opacity(0.38).ignoresSafeArea().accessibilityHidden(true)
+                if let dismissKeyboard { KeyboardBackdrop(dismiss: dismissKeyboard).ignoresSafeArea() }
                 GeometryReader { proxy in
                     DialogPlacement(blocks: Self.blocks(proxy)) {
-                        FittingPanel { contents }
+                        FittingPanel(dismissKeyboard: dismissKeyboard) { contents }
                     }
                 }
             }
@@ -44,7 +50,8 @@ struct PanelHost: View {
             }
         case .plans: PlansScreen()
         case .name(let title, let value, let prompt, let allowsEmpty, let action):
-            NamePanel(title: title, original: value, prompt: prompt ?? L("Folder or file name"), allowsEmpty: allowsEmpty, action: action)
+            NamePanel(title: title, original: value, prompt: prompt ?? L("Folder or file name"), allowsEmpty: allowsEmpty,
+                focus: $editingName, action: action)
         case .destination(let req): DestinationPanel(request: req)
         case .language: LanguagePanel()
         case .web, .welcome: EmptyView()
@@ -58,12 +65,17 @@ private struct ContentHeightKey: PreferenceKey {
 }
 private struct FittingPanel<Content: View>: View {
     let content: Content
+    let dismissKeyboard: (() -> Void)?
     @State private var contentHeight: CGFloat?
-    init(@ViewBuilder content: () -> Content) { self.content = content() }
+    init(dismissKeyboard: (() -> Void)?, @ViewBuilder content: () -> Content) {
+        self.dismissKeyboard = dismissKeyboard
+        self.content = content()
+    }
     var body: some View {
         ScrollView {
-            content.padding(20).frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.surface, in: RoundedRectangle(cornerRadius: 18))
+            content.padding(24).frame(maxWidth: .infinity, alignment: .leading)
+                .background { if let dismissKeyboard { KeyboardBackdrop(dismiss: dismissKeyboard) } }
+                .background(Color.surface, in: RoundedRectangle(cornerRadius: 24))
                 .background {
                     GeometryReader { geometry in
                         Color.clear.preference(key: ContentHeightKey.self, value: geometry.size.height)
@@ -72,7 +84,7 @@ private struct FittingPanel<Content: View>: View {
                 }
         }.scrollBounceBehavior(.basedOnSize).scrollDismissesKeyboard(.interactively)
             .frame(maxHeight: contentHeight)
-            .clipShape(RoundedRectangle(cornerRadius: 18))
+            .clipShape(RoundedRectangle(cornerRadius: 24))
             .opacity(contentHeight == nil ? 0 : 1)
             .onPreferenceChange(ContentHeightKey.self) { height in
                 if height > 0, contentHeight != height.rounded(.up) { contentHeight = height.rounded(.up) }
@@ -85,7 +97,7 @@ private struct WelcomeScreen: View {
     var body: some View {
         Column(width: 440, spacing: 0) {
             Wordmark().padding(.top, 8)
-            Text(verbatim: L("Welcome to your drive")).font(.largeTitle.weight(.bold)).tracking(-1.15)
+            Text(verbatim: L("Welcome to your drive")).font(.system(.largeTitle, design: .serif, weight: .semibold)).tracking(-1.15)
                 .padding(.top, 44).padding(.bottom, 10).accessibilityAddTraits(.isHeader)
             Text(verbatim: L("Save shared files, organize them in folders, and resume your videos."))
                 .font(.body).foregroundStyle(Color.secondaryInk)
@@ -166,11 +178,13 @@ struct NamePanel: View {
     let action: (String) -> Void
     @EnvironmentObject var desk: Desk
     @State private var name: String
-    @FocusState private var focus: Bool
-    init(title: String, original: String, prompt: String, allowsEmpty: Bool, action: @escaping (String) -> Void) {
+    @FocusState.Binding var focus: Bool
+    init(title: String, original: String, prompt: String, allowsEmpty: Bool, focus: FocusState<Bool>.Binding,
+         action: @escaping (String) -> Void) {
         self.title = title
         self.prompt = prompt
         self.allowsEmpty = allowsEmpty
+        self._focus = focus
         self.action = action
         _name = State(initialValue: original)
     }
@@ -271,10 +285,6 @@ struct DestinationPanel: View {
 struct LanguagePanel: View {
     @AppStorage(AppLanguage.preferenceKey) private var language = AppLanguage.defaultCode
     @EnvironmentObject var desk: Desk
-    let choices = [
-        ("", "System language"), ("en", "English"), ("zh-Hans", "简体中文"), ("ja", "日本語"), ("ko", "한국어"),
-        ("id", "Bahasa Indonesia"), ("pt", "Português"), ("es", "Español"), ("ar", "العربية"),
-    ]
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .firstTextBaseline) {
@@ -282,13 +292,14 @@ struct LanguagePanel: View {
                 Spacer(minLength: 8)
                 TextAction(L("Close"), color: .secondaryInk) { desk.panel = nil }
             }.padding(.bottom, 10)
-            ForEach(choices, id: \.0) { code, name in
+            ForEach([""] + AppLanguage.supported, id: \.self) { code in
                 Button {
                     language = code
                     desk.panel = nil
                 } label: {
                     HStack(spacing: 8) {
-                        Text(verbatim: code.isEmpty ? L(name) : name).font(.body)
+                        Text(verbatim: code.isEmpty ? L("System language") : appLocale.localizedString(forIdentifier: code) ?? code)
+                            .font(.body)
                         Spacer()
                         if language == code { Glyph(name: "Selected", size: 16).foregroundStyle(Color.brand) }
                     }.frame(minHeight: 48).contentShape(Rectangle())

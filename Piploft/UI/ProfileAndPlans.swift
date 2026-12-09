@@ -64,16 +64,15 @@ struct ProfileScreen: View {
                         Glyph(name: "Back", size: 11, forward: true).foregroundStyle(Color.brand)
                     }.multilineTextAlignment(.leading).frame(minHeight: 44).contentShape(Rectangle())
                 }.buttonStyle(.plain)
-            }.padding(.horizontal, 18).padding(.vertical, 10)
-                .background(Color.surface, in: RoundedRectangle(cornerRadius: 14))
-                .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(Color.hairline) }
+            }.padding(20)
+                .background(Color.tintPaper.opacity(0.65), in: RoundedRectangle(cornerRadius: 22))
             VStack(alignment: .leading, spacing: 0) {
                 SectionLine(title: L("Preferences"))
                 RuleButton(
                     title: L("Language"),
                     value: language.isEmpty
                         ? L("System language")
-                        : (Locale(identifier: language).localizedString(forIdentifier: language) ?? language)
+                        : (appLocale.localizedString(forIdentifier: language) ?? language)
                 ) { desk.panel = .language }
                 RuleButton(title: L("Playback speed"), value: String(format: "%g×", rate)) {
                     desk.note(
@@ -159,7 +158,7 @@ struct PlansScreen: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(verbatim: L("Billow Plus")).font(.title.weight(.bold)).tracking(-0.8).accessibilityAddTraits(
+                Text(verbatim: L("Billow Plus")).font(.system(.title, design: .serif, weight: .semibold)).tracking(-0.8).accessibilityAddTraits(
                     .isHeader)
                 Spacer(minLength: 0)
                 TextAction(L("Close"), color: .secondaryInk) { desk.closePlans() }.disabled(shop.busy)

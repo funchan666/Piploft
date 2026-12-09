@@ -82,7 +82,7 @@ struct AddInboxLinkScreen: View {
     @FocusState private var focus: Field?
 
     var body: some View {
-        Column(width: 520, spacing: 20) {
+        Column(width: 520, spacing: 20, dismissKeyboard: { focus = nil }) {
             PageHead(title: L("Add a link"), back: true)
             VStack(alignment: .leading, spacing: 6) {
                 HStack {

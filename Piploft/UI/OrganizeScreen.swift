@@ -75,7 +75,8 @@ private struct StorageUsage: View {
                 VStack(alignment: .leading, spacing: 10) { amounts }
             }
             if let used, let capacity, capacity > 0 { Meter(fraction: Double(used) / Double(capacity)) }
-        }.frame(maxWidth: .infinity, alignment: .leading)
+        }.padding(20).frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.insetSurface, in: RoundedRectangle(cornerRadius: 21))
     }
     @ViewBuilder private var amounts: some View {
         amount(L("Used"), used, prominent: true)
@@ -85,7 +86,8 @@ private struct StorageUsage: View {
         VStack(alignment: .leading, spacing: 3) {
             Text(verbatim: label).font(.subheadline).foregroundStyle(Color.secondaryInk)
             Text(verbatim: bytes.map(formatBytes) ?? L("Size unavailable"))
-                .font(prominent ? .title.weight(.bold) : .title3.weight(.semibold)).monospacedDigit()
+                .font(prominent ? .title.weight(.semibold) : .title3.weight(.medium)).monospacedDigit()
+                .foregroundStyle(prominent ? Color.brand : .ink)
         }.accessibilityElement(children: .combine)
     }
 }

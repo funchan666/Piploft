@@ -80,8 +80,9 @@
 "Delete from your drive?" = "드라이브에서 삭제할까요?";
 "Locked" = "잠김";
 "Sign in with email" = "이메일로 로그인";
-"Continue with X" = "X로 계속";
-"Continue with email" = "이메일로 계속";
+"Sign in with X" = "X로 로그인";
+"X sign-in is unavailable in this build. Choose another method." = "현재 버전에서는 X로 로그인할 수 없어요. 다른 방법을 선택해 주세요.";
+"Sign in with Apple" = "Apple로 로그인";
 "Other sign-in methods" = "다른 로그인 방법";
 "Your shared files, saved and ready to revisit." = "공유 파일을 저장하고 언제든 다시 열어보세요.";
 "Create an account" = "계정 만들기";
@@ -92,7 +93,7 @@
 "Code sent to" = "코드 전송 대상";
 "Verify and register" = "인증 후 가입";
 "Verify and sign in" = "인증 후 로그인";
-"Verify your email to access your drive." = "이메일을 인증해 드라이브에 접속하세요.";
+"Enter your email to get a verification code." = "인증 코드를 받을 이메일 주소를 입력하세요.";
 "Signing in…" = "로그인 중…";
 "Account" = "계정";
 "Sign out" = "로그아웃";
@@ -228,7 +229,8 @@
 "Billow Plus" = "Billow Plus";
 "Save shared files, organize them in folders, and resume your videos." = "공유 파일을 저장하고 폴더별로 정리하며 보던 동영상을 이어 보세요.";
 "View paid plans" = "유료 요금제 보기";
-"Sign in to your drive" = "드라이브에 로그인";
+"A place for your files." = "내 파일을 위한 공간";
+"Save shared files and resume videos where you left off." = "공유 파일을 저장하고 보던 동영상을 이어 보세요.";
 "Access your saved files and watch history." = "저장한 파일과 시청 기록을 확인하세요.";
 "Import" = "가져오기";
 "Queue" = "대기열";
@@ -290,3 +292,6 @@
 "Add to inbox" = "보관함에 추가";
 "Enter a share link or short code." = "공유 링크 또는 단축 코드를 입력해 주세요.";
 "This link is already in your inbox." = "이미 보관함에 있는 링크예요.";
+"Sign in" = "로그인";
+"Sign in with Google" = "Google로 로그인";
+"Enter code" = "코드 입력";
