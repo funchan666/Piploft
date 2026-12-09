@@ -94,7 +94,15 @@ final class Desk: ObservableObject {
     @Published var panel: Panel?
     @Published var media: MediaRoute?
     @Published var busy = false
-    @Published var notice: String?
+    private var saveNoticeTimer: Task<Void, Never>?
+    private(set) var showingSaveSuccess = false
+    @Published var notice: String? {
+        willSet {
+            saveNoticeTimer?.cancel()
+            saveNoticeTimer = nil
+            showingSaveSuccess = false
+        }
+    }
     private var returnFromPlans: (() -> Void)?
     private var afterAd = false
     private var openID = UUID()
@@ -228,6 +236,7 @@ final class Desk: ObservableObject {
         if drive.api.active { _ = try? await drive.release() }
     }
     func stop() {
+        saveNoticeTimer?.cancel()
         started = false
         openingGuideRequested = false
         task?.cancel()
@@ -457,7 +466,7 @@ final class Desk: ObservableObject {
                     self.activity { try await self.write(plan, free: true, current: current, completion: completion) }
                 })
         }
-        if ads.mayReward {
+        if !plan.fits && ads.mayReward {
             choices.append(
                 Choice(L("Watch an ad for space") + " · " + formatBytes(drive.quota.reward)) {
                     self.panel = nil
@@ -474,7 +483,7 @@ final class Desk: ObservableObject {
                     }
                 })
         }
-        choices.append(cancel)
+        if !plan.fits { choices.append(cancel) }
         let title = L(plan.fits ? "Save to your drive" : "More storage needed")
         var detail =
             L("Selected") + " " + formatBytes(plan.total) + " · " + L("Available") + " " + formatBytes(plan.free)
@@ -494,6 +503,13 @@ final class Desk: ObservableObject {
                 separator: "\n")
         } else if !outcome.saved.isEmpty {
             notice = L("Saved to your drive.")
+            showingSaveSuccess = true
+            saveNoticeTimer = Task { [weak self] in
+                do { try await Task.sleep(for: .seconds(3)) } catch { return }
+                guard let self, self.drive.api.active, self.showingSaveSuccess else { return }
+                self.notice = nil
+                self.afterMilestone()
+            }
         }
     }
     func folderOptions(_ row: Entry, directory: String? = nil, requireCopy: Bool = false) {

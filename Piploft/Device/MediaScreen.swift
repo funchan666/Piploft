@@ -313,7 +313,9 @@ struct MovieScreen: View {
                         if let issue = desk.notice {
                             HStack(spacing: 12) {
                                 Text(verbatim: issue).font(.subheadline).frame(maxWidth: .infinity, alignment: .leading)
-                                TextAction(L("Done"), color: .white) { desk.notice = nil }
+                                if !desk.showingSaveSuccess {
+                                    TextAction(L("Done"), color: .white) { desk.notice = nil }
+                                }
                             }.padding(.horizontal, 16)
                         }
                         if queueVisible {

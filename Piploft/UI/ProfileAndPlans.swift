@@ -1,3 +1,4 @@
+import StoreKit
 import SwiftUI
 import WebKit
 
@@ -88,14 +89,12 @@ struct ProfileScreen: View {
     }
 
     private func confirmDeletion() {
-        desk.note(L("Delete this account?"), L("This permanently removes your account and its cloud files."), [
-            Choice(L("Delete account"), primary: true, destructive: true) {
+        desk.notice = nil
+        desk.note(L("Remove account from this device?"), L("You’ll need to sign in again to use Billow on this device."), [
+            Choice(L("Confirm"), primary: true, destructive: true) {
                 desk.panel = nil
                 desk.activity {
-                    let result = try await drive.api.call(Settings.route("deleteAccount"), "POST",
-                                                          body: ["userId": drive.api.owner])
-                    guard Wire.strictBool(result) == true else { throw Issue.invalid }
-                    identity.signOut()
+                    try await identity.previewAccountDeletion()
                 }
             }, desk.cancel,
         ])
@@ -178,8 +177,13 @@ struct PlansScreen: View {
     @State private var selected: Term = .year
     @ScaledMetric(relativeTo: .largeTitle) private var capacitySize: CGFloat = 58
 
-    private var allPricesAreReferences: Bool {
-        Term.allCases.allSatisfy { shop.quotes[$0] == nil && $0.reference != nil }
+    @State private var prices: [Term: String]?
+    @State private var priceRequest = 0
+    @State private var managingSubscriptions = false
+
+    private func refreshPrices() {
+        prices = nil
+        priceRequest += 1
     }
 
     var body: some View {
@@ -211,8 +215,8 @@ struct PlansScreen: View {
                     }
                     .clipShape(RoundedRectangle(cornerRadius: 18))
                     .overlay { RoundedRectangle(cornerRadius: 18).strokeBorder(Color.hairline).allowsHitTesting(false) }
-                    if allPricesAreReferences {
-                        Text(verbatim: L("Reference prices")).font(.footnote).foregroundStyle(Color.secondaryInk)
+                    if let prices, prices.count < Term.allCases.count {
+                        TextAction(L("Reload local prices")) { refreshPrices() }
                     }
                 }
 
@@ -221,9 +225,14 @@ struct PlansScreen: View {
                         Text(verbatim: status).font(.subheadline.weight(.medium))
                     }
                     if shop.busy { ProgressMessage(line: L("Checking your purchase…")) }
-                    Button(L(drive.member == true ? "Plus is active." : "Subscribe")) {
-                        Task { await shop.purchase(selected) }
-                    }.buttonStyle(LoftButton(primary: true)).disabled(shop.busy || drive.member == true)
+                    if drive.member == true {
+                        Button(L("Manage subscriptions")) { managingSubscriptions = true }
+                            .buttonStyle(LoftButton(primary: true)).disabled(shop.busy)
+                    } else {
+                        Button(L("Subscribe")) { Task { await shop.purchase(selected) } }
+                            .buttonStyle(LoftButton(primary: true)).disabled(shop.busy || prices?[selected] == nil)
+                        TextAction(L("Manage subscriptions")) { managingSubscriptions = true }.disabled(shop.busy)
+                    }
                     Text(verbatim: L("Subscriptions renew automatically unless cancelled in your Apple account before renewal."))
                         .font(.footnote).foregroundStyle(Color.secondaryInk)
                     ViewThatFits(in: .horizontal) {
@@ -234,6 +243,19 @@ struct PlansScreen: View {
             }
         }
         .background { Color.paper.ignoresSafeArea(.container) }
+        .task(id: priceRequest) {
+            prices = nil
+            let result = (try? await Term.localPrices()) ?? [:]
+            guard !Task.isCancelled else { return }
+            prices = result
+        }
+        .task {
+            for await _ in Storefront.updates {
+                guard !Task.isCancelled else { return }
+                refreshPrices()
+            }
+        }
+        .manageSubscriptionsSheet(isPresented: $managingSubscriptions)
         .accessibilityAction(.escape) { desk.closePlans() }
     }
 
@@ -247,7 +269,8 @@ struct PlansScreen: View {
     }
 
     private func planRow(_ term: Term) -> some View {
-        let amount = shop.quotes[term] ?? term.reference
+        let quote = prices?[term]
+        let amount = prices == nil ? L("Loading…") : (quote ?? term.reference ?? L("Price pending"))
         let layout = type.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
             : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 12))
@@ -260,8 +283,8 @@ struct PlansScreen: View {
                 layout {
                     Text(verbatim: term.title).font(.headline).frame(maxWidth: .infinity, alignment: .leading)
                     VStack(alignment: type.isAccessibilitySize ? .leading : .trailing, spacing: 2) {
-                        Text(verbatim: amount ?? L("Price pending")).font(.title3.weight(.semibold)).monospacedDigit()
-                        if !allPricesAreReferences, shop.quotes[term] == nil, amount != nil {
+                        Text(verbatim: amount).font(.title3.weight(.semibold)).monospacedDigit()
+                        if prices != nil, quote == nil, term.reference != nil {
                             Text(verbatim: L("Reference price")).font(.caption).foregroundStyle(Color.secondaryInk)
                         }
                     }

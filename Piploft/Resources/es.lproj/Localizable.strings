@@ -339,3 +339,13 @@
 "Videos" = "Vídeos";
 "Images" = "Imágenes";
 "Other files" = "Otros archivos";
+"Remove account from this device?" = "¿Quitar la cuenta de este dispositivo?";
+"You’ll need to sign in again to use Billow on this device." = "Tendrás que volver a iniciar sesión para usar Billow en este dispositivo.";
+"Confirm" = "Confirmar";
+"Signing out…" = "Cerrando sesión…";
+"Signed out successfully." = "Has cerrado sesión.";
+"Manage subscriptions" = "Gestionar suscripciones";
+"Reload local prices" = "Volver a cargar los precios locales";
+"Authorize again" = "Volver a autorizar";
+"Use saved session" = "Usar la sesión guardada";
+"We couldn’t reconnect to your account. Try again in a moment." = "No pudimos volver a conectar con tu cuenta. Inténtalo de nuevo en un momento.";

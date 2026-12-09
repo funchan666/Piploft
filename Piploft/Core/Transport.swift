@@ -35,7 +35,7 @@ enum Settings {
         }
         return path
     }
-    static func cloud(_ suffix: String) -> String { (value("prefix") ?? "/app-api/ecloud") + "/" + suffix }
+    static func cloud(_ suffix: String) -> String { (value("prefix") ?? "/app-api/billow") + "/" + suffix }
 }
 
 enum AppLanguage {
@@ -124,6 +124,10 @@ enum Wire {
 struct Rejection: LocalizedError {
     let code: Int
     let message: String
+    let httpStatus: Int
+    var deniedAccess: Bool {
+        [401, 403].contains(httpStatus) || ((200..<300).contains(httpStatus) && [401, 403].contains(code))
+    }
     var errorDescription: String? {
         if AppLanguage.resolvedCode(AppLanguage.selection) == "en",
             message.range(of: "\\p{Han}", options: .regularExpression) != nil {
@@ -201,7 +205,10 @@ final class API {
         if let code, code != 0 {
             throw Rejection(
                 code: code,
-                message: Wire.string(envelope?["msg"]) ?? L("The request failed. Try again."))
+                message: Wire.string(envelope?["msg"]) ?? L("The request failed. Try again."), httpStatus: http.statusCode)
+        }
+        if session == nil, [401, 403].contains(http.statusCode) {
+            throw Rejection(code: http.statusCode, message: L("Please sign in again."), httpStatus: http.statusCode)
         }
         guard (200..<300).contains(http.statusCode) else { throw Issue("The request failed. Try again.") }
         guard code == 0, let value = envelope?["data"] else { throw Issue.invalid }

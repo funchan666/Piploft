@@ -339,3 +339,13 @@
 "Videos" = "동영상";
 "Images" = "이미지";
 "Other files" = "기타 파일";
+"Remove account from this device?" = "이 기기에서 계정을 삭제할까요?";
+"You’ll need to sign in again to use Billow on this device." = "이 기기에서 Billow를 다시 사용하려면 로그인해야 합니다.";
+"Confirm" = "확인";
+"Signing out…" = "로그아웃 중…";
+"Signed out successfully." = "로그아웃했습니다.";
+"Manage subscriptions" = "구독 관리";
+"Reload local prices" = "스토어 가격 다시 불러오기";
+"Authorize again" = "다시 인증하기";
+"Use saved session" = "저장된 로그인 정보로 계속";
+"We couldn’t reconnect to your account. Try again in a moment." = "계정에 다시 연결할 수 없습니다. 잠시 후 다시 시도해 주세요.";

@@ -239,7 +239,7 @@ struct DriveReader {
         return matches.compactMapValues { $0.kind == .folder ? nil : $0.size }
     }
     func search(_ text: String, cursor: String? = nil, feed: String? = nil) async throws -> HitPage {
-        var args = ["userId": api.owner, "query": text, "pageSize": String(pageSize), "packageName": package]
+        var args = ["userId": api.owner, "query": text, "pageSize": "10", "packageName": package]
         args["cursor"] = cursor
         args["feedId"] = feed
         let raw = try await api.call(Settings.cloud("search-check"), query: args)

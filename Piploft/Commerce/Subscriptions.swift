@@ -8,6 +8,28 @@ enum Term: String, CaseIterable, Identifiable {
     var title: String { L(self == .month ? "Monthly" : "Yearly") }
     var period: String { L(self == .month ? "per month" : "per year") }
     var productID: String? { Settings.value(rawValue + "ID") }
+    func validate(_ product: Product) throws {
+        guard product.id == productID, product.type == .autoRenewable, product.price > 0,
+              let subscription = product.subscription, !subscription.subscriptionGroupID.isEmpty else {
+            throw Issue("This subscription is unavailable in your store. Try again.")
+        }
+        let period = subscription.subscriptionPeriod
+        let matches = self == .month
+            ? period.unit == .month && period.value == 1
+            : (period.unit == .year && period.value == 1) || (period.unit == .month && period.value == 12)
+        guard matches else { throw Issue("The store returned a different billing period. Try again.") }
+    }
+    static func localPrices() async throws -> [Term: String] {
+        let products = try await Product.products(for: allCases.compactMap(\.productID))
+        var prices: [Term: String] = [:]
+        for term in allCases {
+            if let product = products.first(where: { $0.id == term.productID }),
+               (try? term.validate(product)) != nil {
+                prices[term] = product.displayPrice
+            }
+        }
+        return prices
+    }
     var reference: String? {
         guard let raw = Settings.value(rawValue + "Price"),
             let price = Decimal(string: raw, locale: Locale(identifier: "en_US_POSIX")),
@@ -32,7 +54,6 @@ private struct Order: Codable {
 final class Subscriptions: ObservableObject {
     let drive: Drive
     @Published private(set) var busy = false
-    @Published private(set) var quotes: [Term: String] = [:]
     @Published var status: String?
     private var observer: Task<Void, Never>?
     private var verifying = Set<UInt64>()
@@ -77,18 +98,10 @@ final class Subscriptions: ObservableObject {
             else { throw Issue.setup }
             guard AppStore.canMakePayments else { throw Issue("Purchases are unavailable on this device.") }
             let storefront = await Storefront.current?.id
-            guard let product = try await Product.products(for: [id]).first(where: { $0.id == id }),
-                product.type == .autoRenewable, let subscription = product.subscription,
-                !subscription.subscriptionGroupID.isEmpty,
-                product.price > 0
-            else { throw Issue("This subscription is unavailable in your store. Try again.") }
-            let period = subscription.subscriptionPeriod
-            let matches =
-                term == .month
-                ? period.unit == .month && period.value == 1
-                : (period.unit == .year && period.value == 1) || (period.unit == .month && period.value == 12)
-            guard matches else { throw Issue("The store returned a different billing period. Try again.") }
-            quotes[term] = product.displayPrice
+            guard let product = try await Product.products(for: [id]).first(where: { $0.id == id }) else {
+                throw Issue("This subscription is unavailable in your store. Try again.")
+            }
+            try term.validate(product)
             guard try await !drive.rights() else { throw Issue("Plus is already active.") }
             let release = try await drive.release()
             if let flag = release["NB01"], !(flag is NSNull) {

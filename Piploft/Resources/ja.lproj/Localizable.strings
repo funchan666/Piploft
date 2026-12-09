@@ -339,3 +339,13 @@
 "Videos" = "動画";
 "Images" = "画像";
 "Other files" = "その他のファイル";
+"Remove account from this device?" = "このデバイスからアカウントを削除しますか？";
+"You’ll need to sign in again to use Billow on this device." = "このデバイスで再び Billow を使うには、ログインが必要です。";
+"Confirm" = "確認";
+"Signing out…" = "ログアウト中…";
+"Signed out successfully." = "ログアウトしました。";
+"Manage subscriptions" = "サブスクリプションを管理";
+"Reload local prices" = "ストアの価格を再読み込み";
+"Authorize again" = "もう一度認証する";
+"Use saved session" = "保存済みのログイン情報で続ける";
+"We couldn’t reconnect to your account. Try again in a moment." = "アカウントに再接続できませんでした。しばらくしてからもう一度お試しください。";

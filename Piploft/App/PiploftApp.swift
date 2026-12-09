@@ -47,35 +47,15 @@ struct LoginScreen: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .largeTitle) private var introductionTitleSize: CGFloat = 62
     @ScaledMetric(relativeTo: .body) private var providerFontSize: CGFloat = 20.5
-    @State private var emailForm = false
-    @State private var registering = false
-    @State private var email = ""
-    @State private var code = ""
-    private enum EmailStep { case address, code }
-    @State private var emailStep = EmailStep.address
-    @State private var fieldError: String?
-    @State private var resentCode = false
     @State private var agreed = false
     @State private var agreementRequest: UUID?
     @AccessibilityFocusState private var agreementFocused: Bool
     @State private var policy: AccountPolicy?
-    private enum Field { case email, code }
-    @FocusState private var focus: Field?
-    private var address: String { email.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var proof: String { code.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var valid: Bool { address.range(of: "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$", options: .regularExpression) != nil }
-    private var sendingCode: Bool { identity.activity == .sendCode }
-    private var verifyingEmail: Bool { identity.activity == .signIn(.email) }
-
     var body: some View {
         ScrollViewReader { scroll in
             ZStack {
                 backdrop
-                if emailForm {
-                    emailPage
-                } else {
-                    landingPage
-                }
+                landingPage
             }
             .onChange(of: agreementRequest) { _, request in
                 guard request != nil else { return }
@@ -91,17 +71,6 @@ struct LoginScreen: View {
         .onChange(of: identity.message) { _, message in
             if let message { UIAccessibility.post(notification: .announcement, argument: message) }
         }
-        .onChange(of: address) { _, _ in
-            code = ""
-            fieldError = nil
-            resentCode = false
-            identity.message = nil
-        }
-        .onChange(of: code) { _, _ in
-            fieldError = nil
-            if !code.isEmpty { resentCode = false }
-            identity.message = nil
-        }
     }
     private var backdrop: some View {
         GeometryReader { screen in
@@ -115,7 +84,6 @@ struct LoginScreen: View {
                         .init(color: .black.opacity(0.52), location: 1)
                     ], startPoint: .top, endPoint: .bottom)
                 }
-                .overlay { if emailForm { Color.black.opacity(0.28) } }
         }
         .ignoresSafeArea().allowsHitTesting(false).accessibilityHidden(true)
     }
@@ -162,58 +130,31 @@ struct LoginScreen: View {
         }
     }
 
-    private var emailPage: some View {
-        Column(width: 440, spacing: 20, canvas: .clear, dismissKeyboard: { focus = nil }) {
-            Button(action: goBackFromEmail) {
-                HStack(spacing: 7) {
-                    Glyph(name: "Back", size: 13)
-                    Text(verbatim: L("Back")).font(.subheadline.weight(.semibold))
-                }.padding(.horizontal, 14).frame(minHeight: 44).foregroundStyle(.white)
-                    .controlGlass(in: Capsule(), interactive: true)
-            }.buttonStyle(SignInPressStyle())
-
-            VStack(alignment: .leading, spacing: 10) {
-                Text(verbatim: emailHeading)
-                    .font(.system(.largeTitle, design: .serif, weight: .semibold))
-                    .foregroundStyle(.white).fixedSize(horizontal: false, vertical: true)
-                    .accessibilityAddTraits(.isHeader)
-                Text(verbatim: emailInstructions)
-                    .font(.body).foregroundStyle(.white).fixedSize(horizontal: false, vertical: true)
-            }.padding(.top, 6)
-            emailCard
-            if emailStep == .address {
-                Button {
-                    registering.toggle()
-                    resetCodeEntry()
-                } label: {
-                    Text(verbatim: L(registering ? "Already have an account? Sign in" : "New here? Create an account"))
-                        .font(.subheadline.weight(.semibold)).underline().foregroundStyle(.white)
-                        .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
-                }.buttonStyle(.plain).disabled(identity.working)
-            }
-        }
-        .accessibilityAction(.escape) { goBackFromEmail() }
-    }
-
-    private var emailHeading: String {
-        if emailStep == .code { return L("Enter your code") }
-        return L(registering ? "Create an account" : "Continue with email")
-    }
-
-    private var emailInstructions: String {
-        if emailStep == .code {
-            return String(format: L("Enter the one-time code for %@."), locale: appLocale, "\u{2068}\(address)\u{2069}")
-        }
-        return L(registering
-            ? "We’ll email you a code to verify your address."
-            : "We’ll email you a one-time code to sign in.")
-    }
-
     private var signInActions: some View {
         VStack(alignment: .leading, spacing: 12) {
             errorNotice
-            providers.disabled(identity.working)
-            agreementRow(onCover: true)
+            if identity.activity == .restoring {
+                HStack(spacing: 10) {
+                    ProgressView().tint(.white)
+                    Text(verbatim: L("Signing in…")).font(.headline)
+                }.frame(minHeight: 52)
+            } else if let recovery = identity.recovery {
+                if recovery == .retryable {
+                    Button(L("Retry")) { identity.retrySavedLogin() }.buttonStyle(LoftButton(primary: true))
+                    TextAction(L("Authorize again"), color: .white) { identity.beginReauthorization() }
+                    if identity.canUseSavedSession {
+                        TextAction(L("Use saved session"), color: .white) { identity.useSavedSession() }
+                    }
+                } else {
+                    Button(L("Authorize again")) { identity.beginReauthorization() }.buttonStyle(LoftButton(primary: true))
+                    if recovery == .accessDenied {
+                        TextAction(L("Retry"), color: .white) { identity.retrySavedLogin() }
+                    }
+                }
+            } else {
+                providers.disabled(identity.working)
+                agreementRow
+            }
         }
     }
     @ViewBuilder private var errorNotice: some View {
@@ -233,13 +174,6 @@ struct LoginScreen: View {
             providerButton(.google) {
                 performAfterAgreement(.signIn(.google)) { try await identity.google() }
             }
-            providerButton(.x) {
-                performAfterAgreement(.signIn(.x)) { try await identity.x() }
-            }
-            providerButton(.email) {
-                identity.message = nil
-                emailForm = true
-            }
         }
     }
 
@@ -247,10 +181,7 @@ struct LoginScreen: View {
         let rowHeight = max(48, (providerFontSize * 2.33).rounded())
         let columnWidth = min(rowHeight, 72)
         let markSize = min(providerFontSize, 29)
-        let light = method == .apple || method == .google
         let signingIn = identity.activity == .signIn(method)
-        let sending = method == .email && sendingCode
-        let ink: Color = light ? .black : .white
         return Button(action: action) {
             HStack(spacing: 2) {
                 Group {
@@ -260,10 +191,6 @@ struct LoginScreen: View {
                     case .google:
                         Image("GoogleProvider").renderingMode(.original).resizable().scaledToFit()
                             .frame(width: markSize, height: markSize)
-                    case .x:
-                        Image("XProvider").resizable().scaledToFit().frame(width: markSize, height: markSize)
-                    case .email:
-                        Glyph(name: "Back", size: markSize * 0.78, forward: true)
                     }
                 }
                 .frame(width: columnWidth, height: columnWidth).accessibilityHidden(true)
@@ -274,179 +201,23 @@ struct LoginScreen: View {
             }
             .padding(.leading, 12).padding(.trailing, 42)
             .frame(maxWidth: .infinity, minHeight: rowHeight, maxHeight: .infinity)
-            .foregroundStyle(ink)
-            .background {
-                if method == .email {
-                    Capsule().fill(.clear).controlGlass(in: Capsule(), interactive: true)
-                } else {
-                    Capsule().fill(light ? Color.white : .black)
-                        .overlay { if method == .x { Capsule().strokeBorder(.white.opacity(0.52)) } }
-                }
-            }
+            .foregroundStyle(Color.black)
+            .background(Color.white, in: Capsule())
             .clipShape(Capsule()).contentShape(Capsule())
             .overlay(alignment: .trailing) {
-                if signingIn || sending {
-                    ProgressView().controlSize(.small).tint(ink)
+                if signingIn {
+                    ProgressView().controlSize(.small).tint(.black)
                         .padding(.trailing, 16).allowsHitTesting(false).accessibilityHidden(true)
                 }
             }
         }
         .buttonStyle(SignInPressStyle())
         .accessibilityLabel(Text(verbatim: method.title))
-        .accessibilityValue(Text(verbatim: signingIn ? L("Signing in…") : (sending ? L("Sending code…") : "")))
+        .accessibilityValue(Text(verbatim: signingIn ? L("Signing in…") : ""))
     }
-    private var emailCard: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            VStack(alignment: .leading, spacing: 8) {
-                Text(verbatim: L(emailStep == .address ? "Email address" : "Verification code"))
-                    .font(.headline).foregroundStyle(Color.ink)
-                emailInput
-                if let message = fieldError ?? identity.message {
-                    Text(verbatim: message).font(.subheadline.weight(.medium)).foregroundStyle(Color.ember)
-                        .fixedSize(horizontal: false, vertical: true)
-                } else if resentCode {
-                    Text(verbatim: L("A new code was sent.")).font(.subheadline).foregroundStyle(Color.secondaryInk)
-                }
-            }
-            agreementRow(onCover: false)
-            Button(action: submitEmailStep) {
-                Text(verbatim: emailActionTitle)
-            }.buttonStyle(LoftButton(primary: true, isLoading: verifyingEmail || (emailStep == .address && sendingCode)))
-                .disabled(identity.working)
-            Button {
-                if emailStep == .address {
-                    guard validateAddress() else { return }
-                    enterCode()
-                } else {
-                    sendVerificationCode()
-                }
-            } label: {
-                Text(verbatim: emailAlternateActionTitle)
-                    .font(.subheadline.weight(.semibold)).underline().foregroundStyle(Color.actionFill)
-                    .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
-            }.buttonStyle(.plain).disabled(identity.working)
-        }
-        .padding(20).frame(maxWidth: .infinity, alignment: .leading)
-        .background { RoundedRectangle(cornerRadius: 22).fill(Color.surface).allowsHitTesting(false) }
-        .environment(\.colorScheme, .light)
-    }
-
-    private var emailInput: some View {
-        Group {
-            if emailStep == .address {
-                TextField("", text: $email, prompt: Text(verbatim: "you@example.com").foregroundColor(.secondaryInk))
-                    .keyboardType(.emailAddress).textContentType(.emailAddress)
-                    .focused($focus, equals: .email).submitLabel(.go)
-                    .accessibilityLabel(Text(verbatim: L("Email address")))
-            } else {
-                TextField("", text: $code, prompt: Text(verbatim: L("Enter code")).foregroundColor(.secondaryInk))
-                    .keyboardType(.asciiCapable).textContentType(.oneTimeCode)
-                    .focused($focus, equals: .code).submitLabel(.done)
-                    .accessibilityLabel(Text(verbatim: L("Verification code")))
-            }
-        }
-        .textFieldStyle(.plain).textInputAutocapitalization(.never).autocorrectionDisabled()
-        .font(.body.weight(.medium)).foregroundStyle(Color.ink).tint(.actionFill)
-        .onSubmit(submitEmailStep).disabled(identity.working)
-        .padding(.horizontal, 14).padding(.vertical, 12).frame(minHeight: 54)
-        .background(Color.insetSurface, in: RoundedRectangle(cornerRadius: 12))
-        .overlay {
-            RoundedRectangle(cornerRadius: 12).strokeBorder(
-                fieldError != nil ? Color.ember : (focus == nil ? Color.secondaryInk : .actionFill),
-                lineWidth: focus == nil ? 1 : 2
-            ).allowsHitTesting(false)
-        }
-    }
-
-    private var emailActionTitle: String {
-        if emailStep == .address { return L(sendingCode ? "Sending code…" : "Send code") }
-        if verifyingEmail { return L("Signing in…") }
-        return L(registering ? "Create an account" : "Sign in")
-    }
-
-    private var emailAlternateActionTitle: String {
-        if emailStep == .address { return L("I already have a code") }
-        return L(sendingCode ? "Sending code…" : "Send a new code")
-    }
-
-    private func submitEmailStep() {
-        guard !identity.working else { return }
-        if emailStep == .address { sendVerificationCode() } else { verify() }
-    }
-
-    private func validateAddress() -> Bool {
-        guard valid else {
-            fieldError = L("Enter a valid email address.")
-            focus = .email
-            UIAccessibility.post(notification: .announcement, argument: fieldError)
-            return false
-        }
-        fieldError = nil
-        return true
-    }
-
-    private func sendVerificationCode() {
-        guard validateAddress() else { return }
-        let requested = address
-        let mode = registering
-        let step = emailStep
-        performAfterAgreement(.sendCode) {
-            try await identity.sendCode(email: requested, register: mode)
-            guard emailForm, requested == address, mode == registering, step == emailStep else { return }
-            enterCode()
-            if step == .code {
-                resentCode = true
-                UIAccessibility.post(notification: .announcement, argument: L("A new code was sent."))
-            }
-        }
-    }
-
-    private func enterCode() {
-        identity.message = nil
-        fieldError = nil
-        code = ""
-        emailStep = .code
-        focus = .code
-    }
-
-    private func resetCodeEntry() {
-        emailStep = .address
-        code = ""
-        resentCode = false
-        fieldError = nil
-        identity.message = nil
-    }
-
-    private func goBackFromEmail() {
-        if emailStep == .code {
-            resetCodeEntry()
-            focus = .email
-        } else {
-            focus = nil
-            resetCodeEntry()
-            emailForm = false
-        }
-    }
-
-    private func verify() {
-        guard valid, !proof.isEmpty else {
-            fieldError = L("Enter the code from your email.")
-            focus = .code
-            UIAccessibility.post(notification: .announcement, argument: fieldError)
-            return
-        }
-        let requested = address
-        let entered = proof
-        let mode = registering
-        fieldError = nil
-        focus = nil
-        performAfterAgreement(.signIn(.email)) { try await identity.email(requested, code: entered, register: mode) }
-    }
-
     private func performAfterAgreement(_ activity: Identity.Activity, _ operation: @escaping () async throws -> Void) {
         guard !identity.working else { return }
         guard agreed else {
-            focus = nil
             identity.message = nil
             agreementRequest = UUID()
             UIAccessibility.post(notification: .announcement, argument: String(agreementCopy.characters))
@@ -466,7 +237,7 @@ struct LoginScreen: View {
         return copy
     }
 
-    private func agreementRow(onCover: Bool) -> some View {
+    private var agreementRow: some View {
         HStack(alignment: .center, spacing: 4) {
             Button {
                 agreed.toggle()
@@ -481,13 +252,12 @@ struct LoginScreen: View {
             .accessibilityFocused($agreementFocused)
 
             Text(agreementCopy).font(.subheadline.weight(.medium))
-                .foregroundStyle(onCover ? Color.white : (agreementRequest != nil ? .ember : .ink))
-                .tint(onCover ? .white : .actionFill)
+                .foregroundStyle(Color.white)
+                .tint(.white)
                 .fixedSize(horizontal: false, vertical: true)
                 .environment(\.openURL, OpenURLAction { url in
                     guard url.scheme == "billow-policy", let host = url.host,
                           let document = AccountPolicy(rawValue: host) else { return .discarded }
-                    focus = nil
                     policy = document
                     return .handled
                 })
@@ -503,8 +273,6 @@ private extension SignInMethod {
         switch self {
         case .apple: L("Sign in with Apple")
         case .google: L("Sign in with Google")
-        case .x: L("Sign in with X")
-        case .email: L("Sign in with email")
         }
     }
 }
@@ -518,7 +286,7 @@ private struct SignInPressStyle: ButtonStyle {
     }
 }
 
-// All four targets take the height required by the longest localized label.
+// All provider buttons take the height required by the longest localized label.
 private struct LoginButtonColumn: Layout {
     let spacing: CGFloat
 
@@ -565,7 +333,6 @@ struct DeskSurface: View {
     @EnvironmentObject var drive: Drive
     @EnvironmentObject var shop: Subscriptions
     @EnvironmentObject var ads: Advertising
-    @State private var didShowNotice = false
     @State private var dockHeight: CGFloat = 0
     var body: some View {
         ZStack {
@@ -586,7 +353,17 @@ struct DeskSurface: View {
                 }
             }.disabled(desk.panel != nil || desk.busy).accessibilityHidden(desk.panel != nil)
             if let panel = desk.panel { PanelHost(panel: panel).accessibilityAddTraits(.isModal) }
-            if desk.busy && desk.panel == nil {
+            if let phase = identity.deletionPreview {
+                Color.black.opacity(0.38).ignoresSafeArea().accessibilityHidden(true)
+                VStack(spacing: 12) {
+                    if phase == .signingOut { ProgressView().tint(.brand) }
+                    Text(verbatim: L(phase == .signingOut ? "Signing out…" : "Signed out successfully."))
+                        .font(.headline).multilineTextAlignment(.center)
+                }
+                .padding(24).frame(maxWidth: 340)
+                .background(Color.surface, in: RoundedRectangle(cornerRadius: 24))
+                .padding(.horizontal, 20).accessibilityElement(children: .combine).accessibilityAddTraits(.isModal)
+            } else if desk.busy && desk.panel == nil {
                 Color.black.opacity(0.12).ignoresSafeArea()
                 ProgressMessage(line: drive.saveProgress ?? L("Working…"))
                     .padding(.horizontal, 20).fixedSize(horizontal: false, vertical: true)
@@ -602,7 +379,6 @@ struct DeskSurface: View {
                     }.frame(maxWidth: 660).padding(.horizontal, 14).protectedBar(atTop: true)
                 }
             }
-            .onChange(of: desk.notice) { _, v in didShowNotice = v == L("Saved to your drive.") }
             .onChange(of: desk.currentPage) { _, page in if page == nil { desk.checkGuide() } }
             .onChange(of: desk.panel == nil) { _, closed in if closed { desk.checkGuide() } }
             .onChange(of: desk.busy) { _, busy in if !busy { desk.checkGuide() } }
@@ -622,14 +398,10 @@ struct DeskSurface: View {
     private func noticeBar(_ text: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
             Text(verbatim: text).font(.subheadline).frame(maxWidth: .infinity, alignment: .leading)
-            TextAction(L("Done")) {
-                desk.notice = nil
-                if didShowNotice {
-                    didShowNotice = false
-                    desk.afterMilestone()
-                }
+            if !desk.showingSaveSuccess {
+                TextAction(L("Done")) { desk.notice = nil }
             }
-        }.padding(.horizontal, 14).padding(.vertical, 4).foregroundStyle(Color.ink)
+        }.padding(.horizontal, 14).padding(.vertical, desk.showingSaveSuccess ? 12 : 4).foregroundStyle(Color.ink)
             .background(Color.surface, in: RoundedRectangle(cornerRadius: 12))
             .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Color.hairline) }
     }

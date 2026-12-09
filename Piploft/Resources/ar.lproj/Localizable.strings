@@ -339,3 +339,13 @@
 "Videos" = "الفيديوهات";
 "Images" = "الصور";
 "Other files" = "ملفات أخرى";
+"Remove account from this device?" = "هل تريد إزالة الحساب من هذا الجهاز؟";
+"You’ll need to sign in again to use Billow on this device." = "ستحتاج إلى تسجيل الدخول مجددًا لاستخدام Billow على هذا الجهاز.";
+"Confirm" = "تأكيد";
+"Signing out…" = "جارٍ تسجيل الخروج…";
+"Signed out successfully." = "تم تسجيل الخروج بنجاح.";
+"Manage subscriptions" = "إدارة الاشتراكات";
+"Reload local prices" = "إعادة تحميل الأسعار المحلية";
+"Authorize again" = "إعادة التفويض";
+"Use saved session" = "استخدام الجلسة المحفوظة";
+"We couldn’t reconnect to your account. Try again in a moment." = "تعذّر الاتصال بحسابك مجددًا. حاول مرة أخرى بعد قليل.";

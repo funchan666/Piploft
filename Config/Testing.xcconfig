@@ -1,20 +1,3 @@
 #include "Common.xcconfig"
-// Billow uses the shared iOS App ID registered with the Ecloud test server.
-PIP_HOST = devapi.io-jp.com
-PIP_CLOUD_PREFIX = /app-api/ecloud
-PIP_NAME = $(PRODUCT_NAME)
-PRODUCT_BUNDLE_IDENTIFIER = im.seex.lobo
 DEVELOPMENT_TEAM = JPTS6M4T5B
-PIP_GOOGLE_IOS = 660966125696-tb9dsase81nfptg0hd9s2g0dro4e5r78.apps.googleusercontent.com
-PIP_GOOGLE_CALLBACK = com.googleusercontent.apps.660966125696-tb9dsase81nfptg0hd9s2g0dro4e5r78
-PIP_FORCE_SANDBOX_RECEIPTS = YES
-PIP_AD_APP = ca-app-pub-3940256099942544~1458002511
-PIP_MONTH_ID = coins_1.99
-PIP_YEAR_ID = conis_4.99
-PIP_MONTH_PRICE = 9.99
-PIP_YEAR_PRICE = 99.99
-PIP_PRICE_CURRENCY = USD
-// Flow's order values are independent of the displayed StoreKit prices.
-PIP_MONTH_ORDER_USD = 999
-PIP_YEAR_ORDER_USD = 9999
 #include? "Testing.local.xcconfig"

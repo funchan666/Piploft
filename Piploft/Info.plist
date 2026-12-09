@@ -70,12 +70,6 @@
 		<string>$(PIP_PRICE_CURRENCY)</string>
 		<key>deleteAccount</key>
 		<string>$(PIP_DELETE_ACCOUNT)</string>
-		<key>emailLogin</key>
-		<string>$(PIP_EMAIL_LOGIN)</string>
-		<key>emailRegister</key>
-		<string>$(PIP_EMAIL_REGISTER)</string>
-		<key>emailSend</key>
-		<string>$(PIP_EMAIL_SEND)</string>
 		<key>forceSandboxReceipts</key>
 		<string>$(PIP_FORCE_SANDBOX_RECEIPTS)</string>
 		<key>host</key>
@@ -102,10 +96,6 @@
 		<string>$(PIP_TERMS)</string>
 		<key>website</key>
 		<string>$(PIP_WEBSITE)</string>
-		<key>xClient</key>
-		<string>$(PIP_X_CLIENT)</string>
-		<key>xExchange</key>
-		<string>$(PIP_X_EXCHANGE)</string>
 		<key>yearID</key>
 		<string>$(PIP_YEAR_ID)</string>
 		<key>yearPrice</key>

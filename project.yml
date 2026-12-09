@@ -6,6 +6,10 @@ options:
     iOS: "17.0"
   developmentLanguage: en
   knownRegions: [en, zh-Hans, ja, ko, id, pt, ar, es, Base]
+configs:
+  Debug: debug
+  Release: release
+  Production: release
 packages:
   GoogleSignIn:
     url: https://github.com/google/GoogleSignIn-iOS.git
@@ -35,6 +39,7 @@ targets:
     configFiles:
       Debug: Config/Debug.xcconfig
       Release: Config/Release.xcconfig
+      Production: Config/Production.xcconfig
     settings:
       base:
         PRODUCT_NAME: Billow

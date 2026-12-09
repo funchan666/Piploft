@@ -339,3 +339,13 @@
 "Videos" = "视频";
 "Images" = "图片";
 "Other files" = "其他文件";
+"Remove account from this device?" = "从这台设备移除账号？";
+"You’ll need to sign in again to use Billow on this device." = "下次在这台设备上使用 Billow 时，需要重新登录。";
+"Confirm" = "确认";
+"Signing out…" = "正在退出登录…";
+"Signed out successfully." = "已成功退出登录。";
+"Manage subscriptions" = "管理订阅";
+"Reload local prices" = "重新加载当地价格";
+"Authorize again" = "重新授权";
+"Use saved session" = "使用已保存的登录状态";
+"We couldn’t reconnect to your account. Try again in a moment." = "暂时无法连接到你的账号，请稍后重试。";

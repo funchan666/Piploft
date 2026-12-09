@@ -339,3 +339,13 @@
 "Videos" = "Video";
 "Images" = "Gambar";
 "Other files" = "File lainnya";
+"Remove account from this device?" = "Hapus akun dari perangkat ini?";
+"You’ll need to sign in again to use Billow on this device." = "Anda perlu masuk lagi untuk menggunakan Billow di perangkat ini.";
+"Confirm" = "Konfirmasi";
+"Signing out…" = "Sedang keluar…";
+"Signed out successfully." = "Anda berhasil keluar.";
+"Manage subscriptions" = "Kelola langganan";
+"Reload local prices" = "Muat ulang harga lokal";
+"Authorize again" = "Otorisasi ulang";
+"Use saved session" = "Gunakan sesi tersimpan";
+"We couldn’t reconnect to your account. Try again in a moment." = "Kami belum dapat terhubung kembali ke akun Anda. Coba lagi sebentar.";
