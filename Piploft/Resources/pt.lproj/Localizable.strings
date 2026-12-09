@@ -93,6 +93,7 @@
 "Verify and sign in" = "Verificar e entrar";
 "Enter your email to get a verification code." = "Digite seu e-mail para receber um código de verificação.";
 "Signing in…" = "Entrando…";
+"Signed in with %@" = "Sessão iniciada com %@";
 "Account" = "Conta";
 "Sign out" = "Sair";
 "Sign out of Billow?" = "Sair do Billow?";

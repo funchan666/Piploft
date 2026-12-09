@@ -354,7 +354,7 @@ final class Identity: NSObject, ObservableObject {
         let nonce = Settings.digest(try randomString())
         let request = ASAuthorizationAppleIDProvider().createRequest()
         request.nonce = nonce
-        request.requestedScopes = [.email, .fullName]
+        request.requestedScopes = [.email]
         let result = try await controller.performRequest(request)
         guard case .appleID(let credential) = result, let data = credential.identityToken,
             let token = String(data: data, encoding: .utf8), !token.isEmpty else { throw Issue.invalid }

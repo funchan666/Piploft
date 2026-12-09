@@ -93,6 +93,7 @@
 "Verify and sign in" = "認証してサインイン";
 "Enter your email to get a verification code." = "メールアドレスを入力して確認コードを受け取ってください。";
 "Signing in…" = "サインイン中…";
+"Signed in with %@" = "%@ でサインイン中";
 "Account" = "アカウント";
 "Sign out" = "サインアウト";
 "Sign out of Billow?" = "Billowからサインアウトしますか？";

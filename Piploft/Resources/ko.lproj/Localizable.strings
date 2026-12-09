@@ -93,6 +93,7 @@
 "Verify and sign in" = "인증 후 로그인";
 "Enter your email to get a verification code." = "인증 코드를 받을 이메일 주소를 입력하세요.";
 "Signing in…" = "로그인 중…";
+"Signed in with %@" = "%@(으)로 로그인됨";
 "Account" = "계정";
 "Sign out" = "로그아웃";
 "Sign out of Billow?" = "Billow에서 로그아웃할까요?";

@@ -93,6 +93,7 @@
 "Verify and sign in" = "تحقق وسجّل الدخول";
 "Enter your email to get a verification code." = "أدخل بريدك الإلكتروني لتلقّي رمز التحقق.";
 "Signing in…" = "جارٍ تسجيل الدخول…";
+"Signed in with %@" = "تم تسجيل الدخول باستخدام %@";
 "Account" = "الحساب";
 "Sign out" = "تسجيل الخروج";
 "Sign out of Billow?" = "هل تريد تسجيل الخروج من Billow؟";

@@ -11,10 +11,17 @@ struct ProfileScreen: View {
     var body: some View {
         Column(spacing: 24, header: ShelfHeader {
             if !drive.api.owner.isEmpty {
-                HStack(alignment: .firstTextBaseline, spacing: 9) {
-                    Text(verbatim: L("Account")).font(.subheadline.weight(.semibold))
-                    Text(verbatim: drive.api.owner).font(.subheadline).foregroundStyle(Color.secondaryInk)
-                        .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(alignment: .firstTextBaseline, spacing: 9) {
+                        Text(verbatim: L("Account")).font(.subheadline.weight(.semibold))
+                        Text(verbatim: drive.api.owner).font(.subheadline).foregroundStyle(Color.secondaryInk)
+                            .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    }
+                    if let providerName {
+                        Text(verbatim: String(format: L("Signed in with %@"), locale: appLocale, providerName))
+                            .font(.footnote).foregroundStyle(Color.secondaryInk)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             }
         }) {
@@ -57,6 +64,14 @@ struct ProfileScreen: View {
                 RuleButton(title: ProfileGroup.playback.title) { desk.push(.profileSettings(.playback)) }
                 RuleButton(title: ProfileGroup.settings.title, showsDivider: false) { desk.push(.profileSettings(.settings)) }
             }
+        }
+    }
+
+    private var providerName: String? {
+        switch drive.api.session?.provider {
+        case "apple": "Apple"
+        case "google": "Google"
+        default: nil
         }
     }
 
@@ -302,10 +317,13 @@ struct PlansScreen: View {
 struct PolicyReader: UIViewRepresentable {
     let url: URL
     @Binding var problem: String?
+    @Binding var loading: Bool
+    @Binding var displayedURL: URL?
     let attempt: Int
     class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
         var parent: PolicyReader
         var attempt = -1
+        var documentURL: URL?
         init(_ parent: PolicyReader) { self.parent = parent }
         func webView(
             _ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
@@ -322,25 +340,117 @@ struct PolicyReader: UIViewRepresentable {
             }
             decisionHandler(.allow)
         }
-        func webView(
-            _ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error
-        ) { if (error as NSError).code != NSURLErrorCancelled { parent.problem = error.localizedDescription } }
-        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+            parent.problem = nil
+            parent.loading = true
+        }
+        func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+            parent.displayedURL = webView.url
+        }
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            parent.loading = false
+        }
+        private func failed(_ error: Error) {
+            if (error as? URLError)?.code == .cancelled { return }
+            parent.loading = false
             parent.problem = error.localizedDescription
+        }
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            failed(error)
+        }
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            failed(error)
         }
     }
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     func makeUIView(context: Context) -> WKWebView {
-        let view = WKWebView()
+        let configuration = WKWebViewConfiguration()
+        if let script = Self.readingStyle {
+            configuration.userContentController.addUserScript(script)
+        }
+        let view = WKWebView(frame: .zero, configuration: configuration)
+        view.isOpaque = false
+        view.backgroundColor = .clear
+        view.scrollView.backgroundColor = .clear
         view.navigationDelegate = context.coordinator
         view.uiDelegate = context.coordinator
         return view
     }
     func updateUIView(_ view: WKWebView, context: Context) {
         context.coordinator.parent = self
-        if context.coordinator.attempt != attempt {
+        if context.coordinator.documentURL != url || context.coordinator.attempt != attempt {
+            context.coordinator.documentURL = url
             context.coordinator.attempt = attempt
             view.load(URLRequest(url: url))
         }
+    }
+}
+
+private extension PolicyReader {
+    // Apply the reader only to configured policy URLs and the recognized Billow document layout.
+    static var readingStyle: WKUserScript? {
+        let urls = AccountPolicy.allCases.compactMap { $0.url?.absoluteString }
+        guard !urls.isEmpty, let data = try? JSONEncoder().encode(urls),
+              let allowed = String(data: data, encoding: .utf8) else { return nil }
+        let source = #"""
+        (() => {
+            const page = new URL(location.href);
+            const path = url => url.pathname.replace(/\/+$/, '');
+            if (!\#(allowed).some(value => {
+                const url = new URL(value);
+                return page.origin === url.origin && path(page) === path(url);
+            })) return;
+            const article = document.querySelector('main > .layout > article.content');
+            if (!article || !document.querySelector('main > .hero h1')) return;
+
+            const sheet = document.createElement('style');
+            sheet.textContent = `
+                :root { color-scheme: light dark; font: -apple-system-body;
+                    --paper: #fff; --ink: #161922; --muted: #515969; --rule: #dce1ea;
+                    --wash: #f3f5fb; --link: #314dc7; }
+                @media (prefers-color-scheme: dark) {
+                    :root { --paper: #1b1e27; --ink: #f3f4f7; --muted: #c2c7d2;
+                        --rule: #414653; --wash: #252a36; --link: #a7b7ff; }
+                }
+                body { background: var(--paper); color: var(--ink); font-family: -apple-system, sans-serif; }
+                body > header.top, .hero a.back { display: none; }
+                .hero .wrap, .wrap.layout, .footer .wrap { width: min(calc(100% - 40px), 42rem); margin-inline: auto; }
+                .hero { padding: 1.4rem 0 1rem; border-radius: 0; background: transparent; color: var(--ink); }
+                .hero h1 { margin: 0 0 .55rem; font: 650 1.85rem/1.14 -apple-system, sans-serif;
+                    letter-spacing: -.035em; overflow-wrap: break-word; }
+                .hero p, .content .intro { max-width: none; font-size: 1rem; line-height: 1.55; color: var(--muted); }
+                .hero .badge { display: block; margin: .65rem 0 0; padding: 0; border: 0;
+                    color: var(--muted); font-size: .76rem; line-height: 1.5; letter-spacing: .04em; }
+                .wrap.layout { display: block; padding: 0 0 2rem; }
+                .layout > details { border-block: 1px solid var(--rule); margin-bottom: 1.35rem; }
+                summary { padding: .85rem 0; color: var(--link); font-weight: 600; cursor: pointer; }
+                .toc { display: block; position: static; padding-bottom: .5rem; }
+                .toc a { display: block; padding: .65rem 0; background: transparent; border: 0;
+                    border-radius: 0; font-size: .94rem; color: var(--link); }
+                .content h2 { margin: 1.7rem 0 .55rem; font-size: 1.23rem; line-height: 1.35; }
+                .content p, .content li { font-size: 1rem; line-height: 1.65; color: var(--ink); overflow-wrap: anywhere; }
+                .content p { margin-bottom: .85rem; }
+                .content a, .footer a { color: var(--link); text-decoration: underline; }
+                .content .note { padding: 1rem; border: 1px solid var(--rule); background: var(--wash);
+                    color: var(--ink); font-size: .9rem; line-height: 1.55; }
+                .content .note strong { color: inherit; }
+                .footer { color: var(--muted); border-color: var(--rule); }
+            `;
+            document.head.append(sheet);
+            const nav = article.parentElement.querySelector('nav.toc');
+            const label = nav?.querySelector('strong');
+            if (!label || !nav.querySelector('a[href^="#"]')) return;
+            const contents = document.createElement('details');
+            const summary = document.createElement('summary');
+            summary.textContent = label.textContent;
+            nav.before(contents);
+            contents.append(summary, nav);
+            label.hidden = true;
+            nav.addEventListener('click', event => {
+                if (event.target.closest('a[href^="#"]')) contents.open = false;
+            });
+        })();
+        """#
+        return WKUserScript(source: source, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient)
     }
 }

@@ -191,7 +191,7 @@ private struct DialogPlacement: Layout {
             proposal: ProposedViewSize(target.size))
     }
 }
-enum AccountPolicy: String, Identifiable {
+enum AccountPolicy: String, Identifiable, CaseIterable {
     case terms, privacy
     var id: Self { self }
     var title: String { self == .terms ? L("Terms of use") : L("Privacy policy") }
@@ -203,12 +203,17 @@ struct WebPage: View {
     let url: URL?
     let back: () -> Void
     @State private var problem: String?
+    @State private var loading = true
+    @State private var displayedURL: URL?
     @State private var attempt = 0
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 12) {
-                Text(verbatim: title).font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                Text(verbatim: (displayedURL ?? url)?.host ?? title)
+                    .font(.subheadline.weight(.medium)).foregroundStyle(Color.secondaryInk)
+                    .lineLimit(1).truncationMode(.middle)
                 Spacer()
+                if url != nil && loading { ProgressView().controlSize(.small).accessibilityLabel(Text(verbatim: L("Loading…"))) }
                 TextAction(L("Close"), back)
             }.padding(.horizontal, 20).protectedBar(atTop: true)
             Hairline()
@@ -216,10 +221,10 @@ struct WebPage: View {
                 Problem(message: problem) {
                     self.problem = nil
                     attempt += 1
-                }
+                }.padding(.horizontal, 20)
             }
             if let url {
-                PolicyReader(url: url, problem: $problem, attempt: attempt).ignoresSafeArea(.container, edges: .bottom)
+                PolicyReader(url: url, problem: $problem, loading: $loading, displayedURL: $displayedURL, attempt: attempt)
             } else {
                 Column(width: 580, canvas: .surface) {
                     Text(verbatim: L("This document is a placeholder in the test build."))

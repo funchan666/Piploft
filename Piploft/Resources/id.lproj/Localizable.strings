@@ -93,6 +93,7 @@
 "Verify and sign in" = "Verifikasi dan masuk";
 "Enter your email to get a verification code." = "Masukkan alamat email untuk mendapatkan kode verifikasi.";
 "Signing in…" = "Sedang masuk…";
+"Signed in with %@" = "Masuk dengan %@";
 "Account" = "Akun";
 "Sign out" = "Keluar";
 "Sign out of Billow?" = "Keluar dari Billow?";

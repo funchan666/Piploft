@@ -93,6 +93,7 @@
 "Verify and sign in" = "Verify and sign in";
 "Enter your email to get a verification code." = "Enter your email to get a verification code.";
 "Signing in…" = "Signing in…";
+"Signed in with %@" = "Signed in with %@";
 "Account" = "Account";
 "Sign out" = "Sign out";
 "Sign out of Billow?" = "Sign out of Billow?";
