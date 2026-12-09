@@ -331,3 +331,13 @@
 "Removing account…" = "Removendo a conta…";
 "Account removed from this device." = "A conta foi removida deste dispositivo.";
 "Couldn’t remove the saved sign-in. Please try again." = "Não foi possível remover o login salvo. Tente novamente.";
+"Current plan" = "Plano atual";
+"At next renewal" = "Na próxima renovação";
+"Switch to this plan" = "Mudar para este plano";
+"This plan is already selected." = "Este plano já está selecionado.";
+"Your current Apple subscription could not be confirmed." = "Não foi possível confirmar sua assinatura atual da Apple.";
+"Purchase successful. Billow Plus is active." = "Compra realizada. O Billow Plus está ativo.";
+"Purchase confirmed. Your membership is updating." = "Compra confirmada. Sua assinatura está sendo atualizada.";
+"Apple confirmed your plan change." = "A Apple confirmou a mudança de plano.";
+"Plan change confirmed. Your new plan starts on %@." = "Mudança confirmada. Seu novo plano começa em %@.";
+"Plan change confirmed. Your new plan starts at the next renewal." = "Mudança confirmada. Seu novo plano começa na próxima renovação.";

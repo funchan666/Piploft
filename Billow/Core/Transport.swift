@@ -178,7 +178,8 @@ final class API {
         }
         try Task.checkCancellation()
     }
-    func call(_ path: String, _ method: String = "GET", query: [String: String] = [:], body: Any? = nil) async throws
+    func call(_ path: String, _ method: String = "GET", query: [String: String] = [:], body: Any? = nil,
+              requiresData: Bool = true) async throws
         -> Any
     {
         try check()
@@ -221,7 +222,9 @@ final class API {
             throw Rejection(code: http.statusCode, message: L("Please sign in again."), httpStatus: http.statusCode)
         }
         guard (200..<300).contains(http.statusCode) else { throw Issue("The request failed. Try again.") }
-        guard code == 0, let value = envelope?["data"] else { throw Issue.invalid }
+        guard code == 0 else { throw Issue.invalid }
+        if !requiresData { return NSNull() }
+        guard let value = envelope?["data"] else { throw Issue.invalid }
         return value
     }
 }

@@ -331,3 +331,13 @@
 "Removing account…" = "Removing account…";
 "Account removed from this device." = "Account removed from this device.";
 "Couldn’t remove the saved sign-in. Please try again." = "Couldn’t remove the saved sign-in. Please try again.";
+"Current plan" = "Current plan";
+"At next renewal" = "At next renewal";
+"Switch to this plan" = "Switch to this plan";
+"This plan is already selected." = "This plan is already selected.";
+"Your current Apple subscription could not be confirmed." = "Your current Apple subscription could not be confirmed.";
+"Purchase successful. Billow Plus is active." = "Purchase successful. Billow Plus is active.";
+"Purchase confirmed. Your membership is updating." = "Purchase confirmed. Your membership is updating.";
+"Apple confirmed your plan change." = "Apple confirmed your plan change.";
+"Plan change confirmed. Your new plan starts on %@." = "Plan change confirmed. Your new plan starts on %@.";
+"Plan change confirmed. Your new plan starts at the next renewal." = "Plan change confirmed. Your new plan starts at the next renewal.";

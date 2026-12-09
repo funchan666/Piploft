@@ -195,7 +195,6 @@ struct PlansScreen: View {
     @State private var selected: Term = .year
     @ScaledMetric(relativeTo: .largeTitle) private var capacitySize: CGFloat = 58
 
-    @Environment(\.purchase) private var purchaseAction
     @State private var products: [Term: Product] = [:]
     @State private var catalogStore: String?
     @State private var catalogRequest = 0
@@ -249,18 +248,16 @@ struct PlansScreen: View {
                         Text(verbatim: status).font(.subheadline.weight(.medium))
                     }
                     if shop.busy { ProgressMessage(line: L("Checking your purchase…")) }
-                    if drive.member == true {
-                        Button(L("Manage subscriptions")) { managingSubscriptions = true }
-                            .buttonStyle(BillowButton(primary: true)).disabled(shop.busy)
-                    } else {
+                    if shop.plan == nil && drive.member != true {
                         Button(L("Subscribe")) {
-                            let term = selected
-                            guard let product = products[term] else { return }
-                            let store = catalogStore
-                            Task { await shop.purchase(term, product: product, storefront: store, using: purchaseAction) }
-                        }.buttonStyle(BillowButton(primary: true)).disabled(shop.busy || products[selected] == nil)
-                        TextAction(L("Manage subscriptions")) { managingSubscriptions = true }.disabled(shop.busy)
+                            guard let product = products[selected] else { return }
+                            submit(selected, product)
+                        }.buttonStyle(BillowButton(primary: true)).disabled(shop.busy || loadingProducts || products[selected] == nil)
+                    } else if shop.plan == nil {
+                        Text(verbatim: L("Your current Apple subscription could not be confirmed."))
+                            .font(.footnote).foregroundStyle(Color.secondaryInk)
                     }
+                    TextAction(L("Manage subscriptions")) { managingSubscriptions = true }.disabled(shop.busy)
                     Text(verbatim: L("Subscriptions renew automatically unless cancelled in your Apple account before renewal."))
                         .font(.footnote).foregroundStyle(Color.secondaryInk)
                     ViewThatFits(in: .horizontal) {
@@ -281,6 +278,7 @@ struct PlansScreen: View {
                 try Task.checkCancellation()
                 catalogStore = store
                 products = loaded
+                if let product = loaded[.month] ?? loaded[.year] { try await shop.refreshPlan(for: product) }
                 if loaded[selected] == nil, let first = Term.allCases.first(where: { loaded[$0] != nil }) { selected = first }
                 if loaded.count < Term.allCases.count { catalogError = L("This subscription is unavailable in your store. Try again.") }
             } catch {
@@ -295,6 +293,26 @@ struct PlansScreen: View {
                 catalogRequest += 1
             }
         }
+        .task {
+            for await change in Product.SubscriptionInfo.Status.updates {
+                guard !Task.isCancelled else { return }
+                guard case .verified(let tx) = change.transaction,
+                      let product = products.values.first(where: { $0.id == tx.productID }) else { continue }
+                try? await shop.refreshPlan(for: product)
+            }
+        }
+        .disabled(shop.completion != nil)
+        .task(id: shop.completion?.id) {
+            guard let result = shop.completion, desk.currentPage == .plans else { return }
+            desk.showPurchaseNotice(result.message)
+            do {
+                try await Task.sleep(for: .seconds(1.2))
+                while shop.busy { try await Task.sleep(for: .milliseconds(100)) }
+                try Task.checkCancellation()
+            } catch { return }
+            guard shop.completion?.id == result.id, desk.currentPage == .plans else { return }
+            desk.closePlans()
+        }
         .manageSubscriptionsSheet(isPresented: $managingSubscriptions)
         .accessibilityAction(.escape) { desk.closePlans() }
     }
@@ -308,18 +326,35 @@ struct PlansScreen: View {
         }
     }
 
+    private func submit(_ term: Term, _ product: Product) {
+        let store = catalogStore
+        let original = shop.plan?.original
+        Task { await shop.purchase(term, product: product, storefront: store, switchingFrom: original) }
+    }
+
     private func planRow(_ term: Term, product: Product) -> some View {
         let layout = type.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
             : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 12))
+        let plan = shop.plan
+        let current = plan?.product == product.id
+        let scheduled = !current && plan?.next == product.id
+        let canSwitch = plan?.owned == true && plan?.group == product.subscription?.subscriptionGroupID && !current && !scheduled
         return Button {
             selected = term
             shop.status = nil
+            if canSwitch { submit(term, product) }
         } label: {
             HStack(spacing: 12) {
-                CheckField(selected: selected == term)
+                CheckField(selected: plan == nil ? selected == term : current)
                 layout {
-                    Text(verbatim: product.displayName).font(.headline).frame(maxWidth: .infinity, alignment: .leading)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(verbatim: product.displayName).font(.headline)
+                        if current || scheduled || canSwitch {
+                            Text(verbatim: L(current ? "Current plan" : scheduled ? "At next renewal" : "Switch to this plan"))
+                                .font(.footnote).foregroundStyle(Color.secondaryInk)
+                        }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
                     VStack(alignment: type.isAccessibilitySize ? .leading : .trailing, spacing: 2) {
                         Text(verbatim: product.displayPrice).font(.title3.weight(.semibold)).monospacedDigit()
                         if let period = product.subscription?.subscriptionPeriod {
@@ -330,8 +365,9 @@ struct PlansScreen: View {
             }
             .fixedSize(horizontal: false, vertical: true).multilineTextAlignment(.leading)
             .padding(.horizontal, 16).padding(.vertical, 12).frame(maxWidth: .infinity, minHeight: 62)
-            .background(selected == term ? Color.tintPaper : .surface).contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityAddTraits(selected == term ? .isSelected : []).disabled(shop.busy)
+            .background((plan == nil ? selected == term : current) ? Color.tintPaper : .surface).contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityAddTraits((plan == nil ? selected == term : current) ? .isSelected : [])
+            .disabled(shop.busy || loadingProducts || (plan != nil && !canSwitch) || (plan == nil && drive.member == true))
     }
 }
 struct PolicyReader: UIViewRepresentable {

@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 enum ShelfTab: String, CaseIterable {
     case home, files, organize, transfers, profile
@@ -94,12 +95,12 @@ final class Desk: ObservableObject {
     @Published var panel: Panel?
     @Published var media: MediaRoute?
     @Published var busy = false
-    private var saveNoticeTimer: Task<Void, Never>?
+    private var noticeTimer: Task<Void, Never>?
     private(set) var showingSaveSuccess = false
     @Published var notice: String? {
         willSet {
-            saveNoticeTimer?.cancel()
-            saveNoticeTimer = nil
+            noticeTimer?.cancel()
+            noticeTimer = nil
             showingSaveSuccess = false
         }
     }
@@ -176,8 +177,17 @@ final class Desk: ObservableObject {
         guard currentPage != .plans else { return }
         returnFromPlans = back
         shop.status = nil
+        shop.completion = nil
         panel = nil
         push(.plans)
+    }
+    func showPurchaseNotice(_ message: String) {
+        notice = message
+        noticeTimer = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            if self?.notice == message { self?.notice = nil }
+        }
+        UIAccessibility.post(notification: .announcement, argument: message)
     }
     func closePlans() {
         guard currentPage == .plans, !shop.busy else { return }
@@ -185,6 +195,7 @@ final class Desk: ObservableObject {
         didLeavePlans()
     }
     func didLeavePlans() {
+        shop.completion = nil
         let go = returnFromPlans
         returnFromPlans = nil
         go?()
@@ -236,7 +247,7 @@ final class Desk: ObservableObject {
         if drive.api.active { _ = try? await drive.release() }
     }
     func stop() {
-        saveNoticeTimer?.cancel()
+        noticeTimer?.cancel()
         started = false
         openingGuideRequested = false
         task?.cancel()
@@ -504,7 +515,7 @@ final class Desk: ObservableObject {
         } else if !outcome.saved.isEmpty {
             notice = L("Saved to your drive.")
             showingSaveSuccess = true
-            saveNoticeTimer = Task { [weak self] in
+            noticeTimer = Task { [weak self] in
                 do { try await Task.sleep(for: .seconds(3)) } catch { return }
                 guard let self, self.drive.api.active, self.showingSaveSuccess else { return }
                 self.notice = nil

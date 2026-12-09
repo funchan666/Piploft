@@ -1,2 +1,5 @@
 #include "Testing.xcconfig"
+PRODUCT_BUNDLE_IDENTIFIER = im.seex.lobo
+BILLOW_MONTH_ID = coins_1.99
+BILLOW_YEAR_ID = conis_4.99
 #include? "Debug.local.xcconfig"

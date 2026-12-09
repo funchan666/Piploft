@@ -38,10 +38,22 @@ private struct Order: Codable {
     let product: String
     let number: String
     let sandbox: Bool
+    var purchaseTransaction: UInt64?
     var original: UInt64?
     var failure: String?
     var settled: Set<UInt64>?
     var verificationKey: String?
+    var queueTransaction: String?
+    var queueOriginal: String?
+    var confirmed: Set<String>?
+    var switchOriginal: String?
+    var switchRequestedAt: Date?
+
+    var transactionID: String? { queueTransaction ?? purchaseTransaction.map { String($0) } }
+    var originalID: String? { queueOriginal ?? original.map { String($0) } }
+    func acknowledged(_ id: String) -> Bool {
+        confirmed?.contains(id) == true || UInt64(id).map { settled?.contains($0) == true } == true
+    }
 }
 
 // Only the order binding travels via iCloud Keychain. Receipts, verification keys and entitlement state stay out.
@@ -60,34 +72,128 @@ private struct OrderBinding: Codable {
 }
 
 @MainActor
-final class Subscriptions: ObservableObject {
-    let drive: Drive
-    @Published private(set) var busy = false
-    @Published var status: String?
-    private var observer: Task<Void, Never>?
-    private var verifying: [UInt64: Task<Bool, Error>] = [:]
-    private var journalKey: String { drive.disk.scope + ".orders" }
-    init(drive: Drive) { self.drive = drive }
-    func start() {
-        guard observer == nil else { return }
-        observer = Task { [weak self] in
-            if let self, let existing = try? self.orders() {
-                for order in existing where order.failure == nil { self.backUpBinding(order) }
+private final class StoreProductRequest: NSObject, SKProductsRequestDelegate {
+    private let request: SKProductsRequest
+    private let productID: String
+    private var continuation: CheckedContinuation<SKProduct, Error>?
+    private var timeout: Task<Void, Never>?
+
+    init(_ productID: String) {
+        self.productID = productID
+        request = SKProductsRequest(productIdentifiers: [productID])
+    }
+
+    func load() async throws -> SKProduct {
+        try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            return try await withCheckedThrowingContinuation { result in
+                continuation = result
+                request.delegate = self
+                timeout = Task {
+                    do { try await Task.sleep(for: .seconds(45)) } catch { return }
+                    finish(.failure(Issue("This subscription is unavailable in your store. Try again.")))
+                }
+                request.start()
             }
-            for await result in StoreKit.Transaction.unfinished {
-                if Task.isCancelled { return }
-                await self?.receive(result)
-            }
-            for await result in StoreKit.Transaction.updates {
-                if Task.isCancelled { return }
-                await self?.receive(result)
+        } onCancel: {
+            Task { @MainActor [weak self] in self?.finish(.failure(CancellationError())) }
+        }
+    }
+
+    private func finish(_ result: Result<SKProduct, Error>) {
+        guard let continuation else { return }
+        self.continuation = nil
+        timeout?.cancel()
+        timeout = nil
+        request.delegate = nil
+        request.cancel()
+        continuation.resume(with: result)
+    }
+
+    nonisolated func productsRequest(_ request: SKProductsRequest, didReceive response: SKProductsResponse) {
+        Task { @MainActor in
+            if let product = response.products.first(where: { $0.productIdentifier == self.productID }) {
+                finish(.success(product))
+            } else {
+                finish(.failure(Issue("This subscription is unavailable in your store. Try again.")))
             }
         }
     }
-    func stop() {
-        observer?.cancel()
-        observer = nil
+
+    nonisolated func request(_ request: SKRequest, didFailWithError error: Error) {
+        Task { @MainActor in finish(.failure(error)) }
     }
+}
+
+@MainActor
+final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObserver {
+    struct Plan {
+        let group: String
+        let product: String
+        let next: String?
+        let original: String
+        let renewal: Date?
+        let owned: Bool
+    }
+
+    struct Completion: Identifiable {
+        let id = UUID()
+        let message: String
+    }
+
+    @Published private(set) var plan: Plan?
+    @Published var completion: Completion?
+    private var switchTarget: Product?
+    private var switchMonitor: Task<Void, Never>?
+    let drive: Drive
+    @Published var status: String?
+    @Published private var working = false
+    @Published private var checkout: UUID?
+    @Published private var restoring = false
+    @Published private var processing = false
+    var busy: Bool { working || checkout != nil || restoring || processing }
+
+    private let queue = SKPaymentQueue.default()
+    private let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "Billow", category: "Purchases")
+    private var journalKey: String { drive.disk.scope + ".orders" }
+    private var observing = false
+    private var deliveries: Task<Void, Never>?
+    private var timeout: Task<Void, Never>?
+    private var restoreProblem: String?
+    private let unlinked = "Sign in to the Billow account used for this purchase. If you switched devices, open Billow on your old device and allow iCloud Keychain to sync, then try again."
+
+    init(drive: Drive) {
+        self.drive = drive
+        super.init()
+    }
+
+    func start() {
+        guard !observing else { return }
+        observing = true
+        queue.add(self)
+        enqueue { await self.retryUnsubmitted() }
+    }
+
+    func stop() {
+        observing = false
+        queue.remove(self)
+        switchMonitor?.cancel()
+        timeout?.cancel()
+        deliveries?.cancel()
+        checkout = nil
+        restoring = false
+    }
+
+    // Serialize queue deliveries, retries and the restore-completed marker.
+    private func enqueue(_ operation: @escaping @MainActor () async -> Void) {
+        let previous = deliveries
+        deliveries = Task {
+            await previous?.value
+            guard observing, drive.api.active, !Task.isCancelled else { return }
+            await operation()
+        }
+    }
+
     private func orders() throws -> [Order] { try Vault.read([Order].self, name: journalKey) ?? [] }
     private func sandboxReceipt(_ orderSetting: Bool?) -> Bool {
         Settings.value("forceSandboxReceipts") == "YES" || orderSetting == true
@@ -102,7 +208,10 @@ final class Subscriptions: ObservableObject {
         let binding = OrderBinding(order)
         do {
             try Vault.addRecoveryRecord(binding, name: journalKey + ".token." + order.id.uuidString)
-            if let original = order.original {
+            if let transaction = order.transactionID {
+                try Vault.addRecoveryRecord(binding, name: journalKey + ".transaction." + String(transaction))
+            }
+            if let original = order.originalID {
                 try Vault.addRecoveryRecord(binding, name: journalKey + ".original." + String(original) + "." + order.product)
             }
         } catch {
@@ -112,42 +221,97 @@ final class Subscriptions: ObservableObject {
         }
     }
 
-    private func order(for tx: StoreKit.Transaction) async throws -> Order? {
-        guard Term.allCases.contains(where: { $0.productID == tx.productID }) else { return nil }
-        if let local = try orders().first(where: {
-            $0.user == drive.api.owner && $0.product == tx.productID
-                && (tx.appAccountToken != nil ? $0.id == tx.appAccountToken : $0.original == tx.originalID)
-        }) { return local }
-
-        // The key is scoped to the signed-in Billow account and environment, even on a shared Apple Account.
-        let key = tx.appAccountToken.map { journalKey + ".token." + $0.uuidString }
-            ?? (journalKey + ".original." + String(tx.originalID) + "." + tx.productID)
-        guard let binding = try Vault.read(OrderBinding.self, name: key, synchronizable: true),
-              binding.product == tx.productID, tx.appAccountToken == nil || binding.id == tx.appAccountToken
-        else { return nil }
-        let release = try await drive.release()
-        try drive.api.check()
-        let billing = release["ios"] as? Object
-        return Order(id: binding.id, user: drive.api.owner, product: binding.product, number: binding.number,
-                     sandbox: binding.sandbox, original: tx.originalID,
-                     verificationKey: Wire.string(billing?["iosVerifyShareKey"]))
+    private func verifiedPlan(for product: Product) async throws -> Plan? {
+        guard let info = product.subscription else { throw Issue.invalid }
+        for item in try await info.status where item.state == .subscribed || item.state == .inGracePeriod {
+            guard case .verified(let tx) = item.transaction, case .verified(let renewal) = item.renewalInfo,
+                  tx.revocationDate == nil, !tx.isUpgraded, tx.ownershipType == .purchased else { continue }
+            let original = String(tx.originalID)
+            let records = try orders()
+            let local = records.contains {
+                $0.user == drive.api.owner && ($0.originalID == original || $0.transactionID == original ||
+                    $0.acknowledged(String(tx.id)) || $0.id == tx.appAccountToken)
+            }
+            var owned = local
+            if !owned, let token = tx.appAccountToken {
+                owned = try Vault.read(OrderBinding.self, name: journalKey + ".token." + token.uuidString,
+                                       synchronizable: true)?.id == token
+            }
+            if !owned {
+                owned = try Vault.read(OrderBinding.self, name: journalKey + ".original." + original + "." + tx.productID,
+                                       synchronizable: true)?.product == tx.productID
+            }
+            return Plan(group: info.subscriptionGroupID, product: tx.productID,
+                        next: renewal.willAutoRenew ? renewal.autoRenewPreference : nil, original: original,
+                        renewal: renewal.renewalDate ?? tx.expirationDate, owned: owned)
+        }
+        return nil
     }
-    func purchase(_ term: Term, product: Product, storefront: String?, using purchaseAction: PurchaseAction) async {
+
+    func refreshPlan(for product: Product) async throws {
+        let current = try await verifiedPlan(for: product)
+        try drive.api.check()
+        plan = current
+    }
+
+    private func scheduledMessage(_ state: Plan) -> String {
+        guard let date = state.renewal else { return L("Plan change confirmed. Your new plan starts at the next renewal.") }
+        let formatted = date.formatted(Date.FormatStyle(date: .long, time: .omitted).locale(appLocale))
+        return String(format: L("Plan change confirmed. Your new plan starts on %@."), formatted)
+    }
+
+    private func watchSwitch(to product: Product, order: Order) {
+        switchMonitor?.cancel()
+        switchTarget = product
+        switchMonitor = Task {
+            var interval = 2
+            while !Task.isCancelled, checkout == order.id {
+                if let state = try? await verifiedPlan(for: product), checkout == order.id, !Task.isCancelled,
+                   state.original == order.switchOriginal, state.product != product.id, state.next == product.id {
+                    plan = state
+                    completion = Completion(message: scheduledMessage(state))
+                    endCheckout()
+                    return
+                }
+                do { try await Task.sleep(for: .seconds(interval)) } catch { return }
+                interval = min(interval * 2, 15)
+            }
+        }
+    }
+
+    func purchase(_ term: Term, product: Product, storefront: String?, switchingFrom original: String?) async {
         guard !busy else { return }
-        busy = true
+        working = true
         status = nil
-        defer { busy = false }
-        let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "Billow", category: "Purchases")
+        defer { working = false }
         var stage = "configuration"
         do {
             guard let id = term.productID, let usd = Settings.value(term.rawValue + "USD"),
                 let package = Settings.value("package"),
                 Decimal(string: usd, locale: Locale(identifier: "en_US_POSIX")) != nil
             else { throw Issue.setup }
-            guard AppStore.canMakePayments else { throw Issue("Purchases are unavailable on this device.") }
+            guard SKPaymentQueue.canMakePayments() else { throw Issue("Purchases are unavailable on this device.") }
             guard term.accepts(product) else { throw Issue("This subscription is unavailable in your store. Try again.") }
+            if await processExistingPayment(for: id) { return }
+            stage = "Apple product"
+            let paymentProduct = try await StoreProductRequest(id).load()
+            guard paymentProduct.price.decimalValue == product.price,
+                  paymentProduct.priceLocale.currency?.identifier == product.priceFormatStyle.currencyCode else {
+                throw Issue("Your store changed. Try again.")
+            }
             stage = "membership"
-            guard try await !drive.rights() else { throw Issue("Plus is already active.") }
+            let member = try await drive.rights()
+            let currentPlan = try await verifiedPlan(for: product)
+            try drive.api.check()
+            plan = currentPlan
+            if let original, currentPlan?.original != original { throw Issue("Your current Apple subscription could not be confirmed.") }
+            if let currentPlan {
+                guard original != nil else { throw Issue("This plan is already selected.") }
+                guard currentPlan.owned else { throw Issue(unlinked) }
+                guard currentPlan.product != id && currentPlan.next != id else { throw Issue("This plan is already selected.") }
+            } else if member {
+                throw Issue("Your current Apple subscription could not be confirmed.")
+            }
             stage = "release configuration"
             let release = try await drive.release()
             if let flag = release["NB01"], !(flag is NSNull) {
@@ -158,11 +322,13 @@ final class Subscriptions: ObservableObject {
             if let store = storefront, let current = await Storefront.current?.id, current != store {
                 throw Issue("Your store changed. Try again.")
             }
+            try drive.api.check()
+            if await processExistingPayment(for: id) { return }
             stage = "create order"
             let raw = try await drive.api.call(
                 "/app-api/flow/rights-order/buy", "POST",
                 body: [
-                    "rightsName": id, "price": NSDecimalNumber(decimal: product.price).stringValue, "usdPrice": usd,
+                    "rightsName": id, "price": paymentProduct.price.stringValue, "usdPrice": usd,
                     "packageName": package,
                     "versionCode": Settings.appVersion, "payType": "1", "source": "ios",
                 ])
@@ -171,136 +337,294 @@ final class Subscriptions: ObservableObject {
             let order = Order(
                 id: UUID(), user: drive.api.owner, product: id, number: number,
                 sandbox: sandboxReceipt(Wire.bool(billing?["sandBoxTest"])),
-                verificationKey: Wire.string(billing?["iosVerifyShareKey"]))
+                verificationKey: Wire.string(billing?["iosVerifyShareKey"]), switchOriginal: currentPlan?.original,
+                switchRequestedAt: currentPlan == nil ? nil : Date())
             stage = "save order"
             try update(order)
             backUpBinding(order)
             try drive.api.check()
             if let store = storefront, let current = await Storefront.current?.id, current != store {
-                await reportFailure(order, "error")
+                try await reportUnsubmitted(order)
                 throw Issue("Your store changed. Try again.")
             }
-            stage = "Apple purchase confirmation"
-            log.info("Presenting StoreKit for \(id, privacy: .public)")
-            let result: Product.PurchaseResult
-            do { result = try await purchaseAction(product, options: [.appAccountToken(order.id)]) } catch {
-                await reportFailure(order, "error")
-                throw error
+            if queue.transactions.contains(where: { $0.payment.productIdentifier == id }) {
+                try await reportUnsubmitted(order)
+                _ = await processExistingPayment(for: id)
+                return
             }
-            switch result {
-            case .success(let verification):
-                stage = "verify purchase"
-                try await settle(verification)
-            case .userCancelled:
-                await reportFailure(order, "canceled")
-                status = L("Purchase cancelled.")
-            case .pending: status = L("Waiting for Apple approval.")
-            @unknown default: throw Issue("The purchase is awaiting confirmation.")
-            }
+            try drive.api.check()
+            let payment = SKMutablePayment(product: paymentProduct)
+            payment.applicationUsername = order.id.uuidString
+            checkout = order.id
+            startTimeout()
+            log.notice("Order saved. Submitting StoreKit queue payment for \(id, privacy: .public)")
+            queue.add(payment)
+            if currentPlan != nil { watchSwitch(to: product, order: order) }
         } catch {
             let cause = error as NSError
-            log.error("Purchase failed at \(stage, privacy: .public) for \(term.productID ?? "-", privacy: .public): \(cause.domain, privacy: .public) (\(cause.code))")
+            log.error("Purchase failed at \(stage, privacy: .public): \(cause.domain, privacy: .public) (\(cause.code))")
             status = error.localizedDescription
         }
     }
-    private func reportFailure(_ order: Order, _ state: String) async {
-        var copy = order
-        copy.failure = state
-        do {
-            try update(copy)
-            try await send(copy, transaction: "", receipt: "", status: state)
-            try Vault.put(orders().filter { $0.id != order.id }, name: journalKey)
-        } catch { /* Keep the original failure for the next authenticated restore. */  }
-    }
+
     private func send(_ order: Order, transaction: String, receipt: String, status: String) async throws {
         guard order.user == drive.api.owner else { throw Issue.changed }
         var body: Object = [
             "purchaseID": order.number, "transactionId": transaction, "verificationData": receipt, "status": status,
-            "sandBoxTest": sandboxReceipt(order.sandbox),
+            "sandBoxTest": order.sandbox,
         ]
         if let key = order.verificationKey { body["iosVerifyShareKey"] = key }
-        let result = try await drive.api.call("/app-api/flow/rights-order/buySuccess", "POST", body: body)
-        guard Wire.strictBool(result) == true else {
-            throw Issue("Your purchase is awaiting verification. Restore purchases to retry.")
-        }
-    }
-    private func receive(_ result: VerificationResult<StoreKit.Transaction>) async {
-        do { try await settle(result, ignoreUnrelated: true) } catch { status = error.localizedDescription }
-    }
-    private func settle(_ result: VerificationResult<StoreKit.Transaction>, ignoreUnrelated: Bool = false) async throws {
-        guard case .verified(let tx) = result else { throw Issue("Apple could not verify this purchase.") }
-        let matched: Bool
-        if let pending = verifying[tx.id] {
-            matched = try await pending.value
-        } else {
-            let task = Task { try await self.confirm(tx) }
-            verifying[tx.id] = task
-            defer { verifying[tx.id] = nil }
-            matched = try await task.value
-        }
-        if !matched && !ignoreUnrelated {
-            throw Issue("Sign in to the Billow account used for this purchase. If you switched devices, open Billow on your old device and allow iCloud Keychain to sync, then try again.")
-        }
-    }
-    private func confirm(_ tx: StoreKit.Transaction) async throws -> Bool {
         try drive.api.check()
-        guard let order = try await order(for: tx) else { return false }
-        try drive.api.check()
-        if tx.revocationDate != nil || tx.isUpgraded || order.settled?.contains(tx.id) == true {
-            _ = try await drive.rights()
-            await tx.finish()
-            return true
+        log.notice("Submitting buySuccess status=\(status, privacy: .public)")
+        do {
+            _ = try await drive.api.call("/app-api/flow/rights-order/buySuccess", "POST", body: body, requiresData: false)
+        } catch {
+            if let rejection = error as? Rejection {
+                log.error("buySuccess rejected: HTTP \(rejection.httpStatus), service code \(rejection.code)")
+            } else {
+                let cause = error as NSError
+                log.error("buySuccess failed: \(cause.domain, privacy: .public) (\(cause.code))")
+            }
+            throw error
         }
-        guard let url = Bundle.main.appStoreReceiptURL, let receipt = try? Data(contentsOf: url), !receipt.isEmpty
-        else {
-            throw Issue("Your Apple receipt is unavailable. Restore purchases to retry.")
+        log.notice("buySuccess acknowledged status=\(status, privacy: .public)")
+    }
+
+    private func token(for tx: SKPaymentTransaction) -> UUID? {
+        let username = tx.payment.applicationUsername ?? tx.original?.payment.applicationUsername
+        return username.flatMap(UUID.init(uuidString:))
+    }
+
+    private func order(for tx: SKPaymentTransaction) async throws -> Order? {
+        let product = tx.payment.productIdentifier
+        let id = tx.transactionIdentifier
+        let original = tx.transactionState == .restored ? tx.original?.transactionIdentifier : nil
+        let token = token(for: tx)
+        let local = try orders().filter { $0.product == product && $0.user == drive.api.owner }
+
+        func matches(_ order: Order) -> Bool {
+            if let token, order.id != token { return false }
+            if let id, order.acknowledged(id) || order.transactionID == id { return true }
+            if let original, order.originalID == original || order.transactionID == original { return true }
+            return order.transactionID == nil && token == order.id
         }
-        try await send(order, transaction: String(tx.id), receipt: receipt.base64EncodedString(), status: "purchased")
-        var copy = try orders().first(where: { $0.id == order.id }) ?? order
-        copy.original = tx.originalID
-        copy.failure = nil
-        copy.settled = (copy.settled ?? []).union([tx.id])
+        let matchesHere = local.filter(matches)
+        if matchesHere.count == 1 { return matchesHere[0] }
+        guard matchesHere.isEmpty else { return nil }
+
+        // A scheduled change may retain the old token at renewal. Require Apple's signed transaction
+        // to identify this exact queue item and the subscription chain owned when the switch began.
+        let switches = local.filter { $0.switchOriginal != nil && $0.transactionID == nil && $0.failure == nil }
+        if !switches.isEmpty, let id, let result = await StoreKit.Transaction.latest(for: product),
+           case .verified(let signed) = result, String(signed.id) == id, signed.productID == product,
+           signed.revocationDate == nil, signed.ownershipType == .purchased {
+            let eligible = switches.filter {
+                $0.switchOriginal == String(signed.originalID) && ($0.switchRequestedAt ?? .distantFuture) <= signed.purchaseDate
+            }
+            if eligible.count == 1 { return eligible[0] }
+        }
+
+
+        var keys: [String] = []
+        if let id { keys.append(".transaction." + id) }
+        if let original {
+            keys.append(".transaction." + original)
+            keys.append(".original." + original + "." + product)
+        }
+        if let token { keys.append(".token." + token.uuidString) }
+        for key in keys {
+            guard let binding = try Vault.read(OrderBinding.self, name: journalKey + key, synchronizable: true),
+                  binding.product == product, token == nil || token == binding.id,
+                  !local.contains(where: { $0.id == binding.id }) else { continue }
+            let release = try await drive.release()
+            try drive.api.check()
+            let billing = release["ios"] as? Object
+            return Order(id: binding.id, user: drive.api.owner, product: product, number: binding.number,
+                         sandbox: binding.sandbox, verificationKey: Wire.string(billing?["iosVerifyShareKey"]))
+        }
+        return nil
+    }
+
+    // Same serverVerificationData as Veyra's StoreKit adapter (including its empty-receipt fallback).
+    private func verificationData() -> String {
+        guard let url = Bundle.main.appStoreReceiptURL, let data = try? Data(contentsOf: url), !data.isEmpty else {
+            log.notice("App receipt unavailable; submitting the StoreKit callback with its transaction ID.")
+            return ""
+        }
+        return data.base64EncodedString()
+    }
+
+    private func reportUnsubmitted(_ order: Order) async throws {
+        var copy = order
+        copy.failure = "error"
         try update(copy)
-        backUpBinding(copy)
-        await tx.finish()
-        let entitled = try await drive.rights()
-        status = L(entitled ? "Plus is active." : "Your purchase is awaiting verification. Restore purchases to retry.")
+        try await send(copy, transaction: "", receipt: "", status: "error")
+        try Vault.put(orders().filter { $0.id != order.id }, name: journalKey)
+    }
+
+    private func retryUnsubmitted() async {
+        do {
+            for order in try orders() where order.user == drive.api.owner {
+                guard let failure = order.failure else { continue }
+                if queue.transactions.contains(where: { token(for: $0) == order.id }) { continue }
+                try await send(order, transaction: "", receipt: "", status: failure)
+                try Vault.put(orders().filter { $0.id != order.id }, name: journalKey)
+            }
+        } catch { log.error("Previous order status is waiting for retry.") }
+    }
+
+    private func processExistingPayment(for product: String) async -> Bool {
+        let existing = queue.transactions.filter { $0.payment.productIdentifier == product }
+        guard !existing.isEmpty else { return false }
+        status = L("The purchase is awaiting confirmation.")
+        enqueue {
+            for tx in existing { await self.handle(tx, userInitiated: true) }
+        }
+        await deliveries?.value
         return true
     }
-    func restore() async {
-        guard !busy else { return }
-        busy = true
-        status = nil
-        defer { busy = false }
+
+    private func handle(_ tx: SKPaymentTransaction, userInitiated: Bool) async {
+        guard observing, drive.api.active, queue.transactions.contains(tx) else { return }
+        let state = tx.transactionState
+        var current = checkout != nil && token(for: tx) == checkout
+            && (switchTarget == nil || switchTarget?.id == tx.payment.productIdentifier)
+        switch state {
+        case .purchasing: return
+        case .deferred:
+            if current { endCheckout() }
+            if current || userInitiated { status = L("Waiting for Apple approval.") }
+            return
+        case .failed, .purchased, .restored: break
+        @unknown default: return
+        }
+
+        processing = true
+        defer {
+            processing = false
+            if current { endCheckout() }
+        }
         do {
-            try drive.api.check()
-            // The Billow entitlement is portable even when iCloud Keychain is off or Apple is unavailable.
-            if (try? await drive.rights()) == true {
-                status = L("Plus is active.")
+            guard var order = try await order(for: tx) else {
+                log.notice("StoreKit queue transaction has no matching order in this account.")
+                if current || userInitiated || restoring { throw Issue(unlinked) }
                 return
             }
             try drive.api.check()
-            try await AppStore.sync()
-            for order in try orders() { if let failure = order.failure { await reportFailure(order, failure) } }
-            var restoreError: Error?
-            var foundSubscription = false
-            for await result in StoreKit.Transaction.currentEntitlements {
-                guard Term.allCases.contains(where: { $0.productID == result.unsafePayloadValue.productID }) else { continue }
-                foundSubscription = true
-                do { try await settle(result) } catch { restoreError = error }
+            current = current || checkout == order.id
+            if state == .failed {
+                let canceled = (tx.error as? SKError)?.code == .paymentCancelled
+                try await send(order, transaction: tx.transactionIdentifier ?? "", receipt: verificationData(),
+                               status: canceled ? "canceled" : "error")
+                queue.finishTransaction(tx)
+                try Vault.put(orders().filter { $0.id != order.id }, name: journalKey)
+                status = canceled ? L("Purchase cancelled.") : (tx.error?.localizedDescription ?? Issue.invalid.localizedDescription)
+                return
             }
-            for await result in StoreKit.Transaction.unfinished {
-                do { try await settle(result, ignoreUnrelated: true) } catch { restoreError = error }
+            guard let id = tx.transactionIdentifier, !id.isEmpty else { throw Issue.invalid }
+            let original = tx.original?.transactionIdentifier
+            let alreadyConfirmed = order.acknowledged(id) || (state == .restored && original.map(order.acknowledged) == true)
+            if !alreadyConfirmed {
+                order.queueTransaction = order.transactionID ?? original ?? id
+                order.queueOriginal = order.originalID ?? original ?? id
+                try update(order)
+                backUpBinding(order)
+                try await send(order, transaction: id, receipt: verificationData(), status: "purchased")
+                order.confirmed = (order.confirmed ?? []).union([id])
+                if state == .restored, let original { order.confirmed?.insert(original) }
+                order.failure = nil
+                try update(order)
             }
-            let active = try await drive.rights()
-            if active {
-                status = L("Plus is active.")
-            } else if let restoreError {
-                status = restoreError.localizedDescription
-            } else {
-                status = L(foundSubscription ? "Your purchase is awaiting verification. Restore purchases to retry."
-                                            : "No active subscription was found.")
+            queue.finishTransaction(tx)
+            let active = (try? await drive.rights()) == true
+            try drive.api.check()
+            status = L(active ? "Plus is active." : "Purchase confirmed. Your membership is updating.")
+            if state == .purchased && !alreadyConfirmed && (checkout == order.id || (userInitiated && !restoring)) {
+                var message = L(active ? "Purchase successful. Billow Plus is active." : "Purchase confirmed. Your membership is updating.")
+                if let target = switchTarget, let original = order.switchOriginal {
+                    message = L("Apple confirmed your plan change.")
+                    if let state = try? await verifiedPlan(for: target), state.original == original {
+                        plan = state
+                        if state.product != target.id && state.next == target.id { message = scheduledMessage(state) }
+                    }
+                }
+                if completion == nil && drive.api.active { completion = Completion(message: message) }
             }
-        } catch { status = error.localizedDescription }
+        } catch {
+            status = error.localizedDescription
+            if restoring { restoreProblem = status }
+            log.error("StoreKit queue transaction still needs confirmation.")
+        }
+    }
+
+    private func endCheckout() {
+        switchMonitor?.cancel()
+        switchMonitor = nil
+        switchTarget = nil
+        timeout?.cancel()
+        checkout = nil
+    }
+
+    private func startTimeout() {
+        timeout?.cancel()
+        timeout = Task {
+            do { try await Task.sleep(for: .seconds(300)) } catch { return }
+            endCheckout()
+            restoring = false
+            status = L("Your purchase is awaiting verification. Restore purchases to retry.")
+        }
+    }
+
+    func restore() async {
+        guard !busy else { return }
+        restoring = true
+        restoreProblem = nil
+        status = nil
+        enqueue {
+            await self.retryUnsubmitted()
+            for tx in self.queue.transactions { await self.handle(tx, userInitiated: true) }
+        }
+        await deliveries?.value
+        guard observing, drive.api.active, restoring else { return }
+        if (try? await drive.rights()) == true {
+            status = L("Plus is active.")
+            restoring = false
+            return
+        }
+        guard observing, drive.api.active, restoring else { return }
+        startTimeout()
+        queue.restoreCompletedTransactions()
+    }
+
+    nonisolated func paymentQueue(_ queue: SKPaymentQueue, updatedTransactions transactions: [SKPaymentTransaction]) {
+        Task { @MainActor in
+            enqueue {
+                for tx in transactions { await self.handle(tx, userInitiated: false) }
+            }
+        }
+    }
+
+    nonisolated func paymentQueueRestoreCompletedTransactionsFinished(_ queue: SKPaymentQueue) {
+        Task { @MainActor in
+            enqueue {
+                guard self.restoring else { return }
+                defer { self.restoring = false; self.timeout?.cancel() }
+                do {
+                    let active = try await self.drive.rights()
+                    self.status = active ? L("Plus is active.") : self.restoreProblem ?? L("No active subscription was found.")
+                } catch { self.status = error.localizedDescription }
+            }
+        }
+    }
+
+    nonisolated func paymentQueue(_ queue: SKPaymentQueue, restoreCompletedTransactionsFailedWithError error: Error) {
+        Task { @MainActor in
+            enqueue {
+                guard self.restoring else { return }
+                self.timeout?.cancel()
+                self.restoring = false
+                self.status = error.localizedDescription
+            }
+        }
     }
 }

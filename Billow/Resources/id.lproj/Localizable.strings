@@ -331,3 +331,13 @@
 "Removing account…" = "Menghapus akun…";
 "Account removed from this device." = "Akun telah dihapus dari perangkat ini.";
 "Couldn’t remove the saved sign-in. Please try again." = "Info masuk tersimpan gagal dihapus. Coba lagi.";
+"Current plan" = "Paket saat ini";
+"At next renewal" = "Saat perpanjangan berikutnya";
+"Switch to this plan" = "Ganti ke paket ini";
+"This plan is already selected." = "Paket ini sudah dipilih.";
+"Your current Apple subscription could not be confirmed." = "Langganan Apple Anda saat ini tidak dapat dikonfirmasi.";
+"Purchase successful. Billow Plus is active." = "Pembelian berhasil. Billow Plus sudah aktif.";
+"Purchase confirmed. Your membership is updating." = "Pembelian dikonfirmasi. Keanggotaan Anda sedang diperbarui.";
+"Apple confirmed your plan change." = "Apple telah mengonfirmasi perubahan paket Anda.";
+"Plan change confirmed. Your new plan starts on %@." = "Perubahan dikonfirmasi. Paket baru Anda dimulai pada %@.";
+"Plan change confirmed. Your new plan starts at the next renewal." = "Perubahan dikonfirmasi. Paket baru Anda dimulai saat perpanjangan berikutnya.";

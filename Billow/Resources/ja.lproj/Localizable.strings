@@ -331,3 +331,13 @@
 "Removing account…" = "アカウントを削除中…";
 "Account removed from this device." = "このデバイスからアカウントを削除しました。";
 "Couldn’t remove the saved sign-in. Please try again." = "保存したログイン情報を削除できませんでした。もう一度お試しください。";
+"Current plan" = "現在のプラン";
+"At next renewal" = "次回更新時から";
+"Switch to this plan" = "このプランに変更";
+"This plan is already selected." = "このプランはすでに選択されています。";
+"Your current Apple subscription could not be confirmed." = "Apple の現在のサブスクリプションを確認できませんでした。";
+"Purchase successful. Billow Plus is active." = "購入が完了しました。Billow Plus をご利用いただけます。";
+"Purchase confirmed. Your membership is updating." = "購入を確認しました。会員情報を更新しています。";
+"Apple confirmed your plan change." = "Apple がプランの変更を確認しました。";
+"Plan change confirmed. Your new plan starts on %@." = "プランの変更を受け付けました。新しいプランは %@ から始まります。";
+"Plan change confirmed. Your new plan starts at the next renewal." = "プランの変更を受け付けました。新しいプランは次回の更新時から始まります。";
