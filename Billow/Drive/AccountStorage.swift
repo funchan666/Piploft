@@ -1,0 +1,193 @@
+import Foundation
+
+struct SaveStamp: Codable, Identifiable {
+    let node: Int64
+    let name: String
+    let date: Date
+    let bytes: Int64?
+    var id: Int64 { node }
+}
+
+struct WatchStamp: Codable, Identifiable {
+    let id: String
+    let name: String
+    var seconds: Double
+    var duration: Double
+    var date: Date
+    var directURL: URL?
+    var completed: Bool? = nil
+    var isFinished: Bool {
+        completed == true || (duration > 0 && seconds > 0 && seconds >= duration - min(2, duration * 0.05))
+    }
+}
+
+struct PendingBind: Codable {
+    let source: String
+    let parent: Int64
+    let folder: Bool
+    let prior: Set<Int64>
+    let bytes: Int64?
+}
+
+struct Reward: Codable {
+    let id: UUID
+    let day: Int
+    let bytes: Int64
+}
+
+struct InboxLink: Codable, Identifiable {
+    let code: String
+    var title: String?
+    let added: Date
+    var sourceTitle: String? = nil
+    var pinnedAt: Date? = nil
+    var id: String { code }
+    var displayName: String { title ?? sourceTitle ?? code }
+}
+
+struct ShelfIndex: Codable {
+    var saved: [SaveStamp] = []
+    var watched: [WatchStamp] = []
+    var searches: [String] = []
+    var pending: [PendingBind] = []
+    var rewards: [Reward] = []
+    // Shelves written before the link inbox have no storedLinks key.
+    private var storedLinks: [InboxLink]?
+    var inbox: [InboxLink] {
+        get { storedLinks ?? [] }
+        set { storedLinks = newValue }
+    }
+    var pinnedLinks: [InboxLink] {
+        inbox.filter { $0.pinnedAt != nil }
+            .sorted { ($0.pinnedAt ?? .distantPast) > ($1.pinnedAt ?? .distantPast) }
+    }
+    init() {}
+}
+
+struct AccountDisk {
+    let scope: String
+    var root: URL {
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        // Existing accounts may have active downloads writing into their original directory.
+        let previous = support.appendingPathComponent("Piploft", isDirectory: true).appendingPathComponent(scope, isDirectory: true)
+        if FileManager.default.fileExists(atPath: previous.path) { return previous }
+        return support.appendingPathComponent("Billow", isDirectory: true).appendingPathComponent(scope, isDirectory: true)
+    }
+    func load<T: Decodable>(_ type: T.Type, _ name: String) throws -> T? {
+        let file = root.appendingPathComponent(name)
+        guard FileManager.default.fileExists(atPath: file.path) else { return nil }
+        return try JSONDecoder().decode(type, from: Data(contentsOf: file))
+    }
+    func write<T: Encodable>(_ data: T, _ name: String) throws {
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try JSONEncoder().encode(data).write(
+            to: root.appendingPathComponent(name),
+            options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    }
+}
+
+struct Inventory {
+    let nodes: [Int64: Entry]
+    let units: [Entry]
+    let group: [Int64: Int64]
+    var sizes: [Int64: Int64]
+    var used: Int64?
+    init(rows: [Entry], saved: [SaveStamp]) throws {
+        var byID: [Int64: Entry] = [:]
+        for row in rows {
+            guard let id = row.node, byID.updateValue(row, forKey: id) == nil else { throw Issue.invalid }
+        }
+        var groups: [Int64: Int64] = [:]
+        var unitsByID: [Int64: Entry] = [:]
+        let savedIDs = Set(saved.map(\.node))
+        for row in rows {
+            guard let id = row.node else { throw Issue.invalid }
+            var cur = row
+            var owner: Entry? = row.personal ? nil : row
+            var seen: Set<Int64> = [id]
+            while let p = cur.parent, p != 0 {
+                guard let parent = byID[p], parent.kind == .folder, seen.insert(p).inserted else { throw Issue.invalid }
+                if !parent.personal { owner = parent }
+                cur = parent
+            }
+            if let owner, let top = owner.node {
+                groups[id] = top
+                unitsByID[top] = owner
+            }
+        }
+        let known = Dictionary(grouping: saved, by: \.node)
+        let peers = Dictionary(
+            grouping: rows.filter { $0.source != nil && $0.size != nil && $0.kind != .folder }, by: { $0.source! })
+        var measured: [Int64: Int64] = [:]
+        var sum: Int64? = 0
+        for (id, node) in unitsByID {
+            var size = node.size
+            if size == nil, savedIDs.contains(id) { size = known[id]?.first?.bytes }
+            if size == nil, node.kind != .folder, let source = node.source {
+                let candidates = Set((peers[source] ?? []).filter { $0.kind == node.kind }.compactMap(\.size))
+                if candidates.count == 1 { size = candidates.first }
+            }
+            if let size {
+                measured[id] = size
+                sum = try sum.map { try Wire.add($0, size) }
+            } else {
+                sum = nil
+            }
+        }
+        nodes = byID
+        group = groups
+        sizes = measured
+        used = sum
+        units = unitsByID.values.sorted {
+            let a = $0.created ?? known[$0.node ?? -1]?.first?.date ?? .distantPast
+            let b = $1.created ?? known[$1.node ?? -1]?.first?.date ?? .distantPast
+            return a != b ? a < b : ($0.node ?? 0) < ($1.node ?? 0)
+        }
+    }
+    func bindings(in parent: Int64) -> [String: [Entry]] {
+        var result: [String: [Entry]] = [:]
+        for item in nodes.values where item.parent == parent {
+            if let link = item.source { result[link, default: []].append(item) }
+        }
+        return result
+    }
+    func locked(_ node: Int64, limit: Int64) throws -> Bool {
+        guard let unit = group[node] else { return false }
+        var left = limit
+        var exceeded = false
+        for row in units {
+            guard let id = row.node, let size = sizes[id] else {
+                throw Issue("Your storage usage could not be confirmed.")
+            }
+            exceeded = exceeded || size > left
+            if !exceeded { left -= size }
+            if id == unit { return exceeded }
+        }
+        throw Issue.invalid
+    }
+    func destination(_ parent: Int64, limit: Int64) throws {
+        if parent == 0 { return }
+        guard let item = nodes[parent], item.kind == .folder, try !locked(parent, limit: limit) else {
+            throw Issue("Choose an available destination folder.")
+        }
+    }
+}
+
+struct Quota {
+    static let gb: Int64 = 1_000_000_000
+    let base: Int64?
+    let reward: Int64
+    let times: Int64
+    init(_ config: Object = [:]) {
+        func count(_ value: Any?, fallback: Int64, bytes: Bool) -> Int64? {
+            if value == nil || value is NSNull { return bytes ? fallback * Self.gb : fallback }
+            guard let n = Wire.count(value), !bytes || n <= Int64.max / Self.gb else { return nil }
+            return bytes ? n * Self.gb : n
+        }
+        let main = config["favoriteBaseLimit"]
+        base = count(main == nil || main is NSNull ? config["unlimitedAfterAdCount"] : main, fallback: 5, bytes: true)
+        reward = count(config["firstAdRewardWatchCount"], fallback: 2, bytes: true) ?? 0
+        times = count(config["dailyWatchLimit"], fallback: 3, bytes: false) ?? 0
+    }
+    static var day: Int { Int(floor((Date().timeIntervalSince1970 - 4 * 3600) / 86400)) }
+}

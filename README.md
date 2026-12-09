@@ -1,6 +1,6 @@
 # Billow 1.0.0
 
-打开 [Piploft.xcodeproj](Piploft.xcodeproj) 进入原生 iOS 工程。最低系统为 iOS 17，开发工具链使用 Xcode 27.2。工程描述位于 [project.yml](project.yml)，修改目标、依赖或 Scheme 后可用 `xcodegen generate` 重新生成。
+打开 [Billow.xcodeproj](Billow.xcodeproj) 进入原生 iOS 工程。最低系统为 iOS 17，开发工具链使用 Xcode 27.2。工程描述位于 [project.yml](project.yml)，修改目标、依赖或 Scheme 后可用 `xcodegen generate` 重新生成。
 
 ## 运行环境
 
@@ -29,11 +29,11 @@ Flow 收据环境依据后台订单配置。单独的 `billow Local StoreKit` Sc
 
 登录页提供 Apple 和 Google 两种授权方式。阅读并勾选使用条款和隐私政策后即可继续。
 
-Billow 的桌面图标采用 E 款 Nimbus 双云设计。玻璃文件袋里前后叠放着两朵云，袋面带有小写 b。新用户引导沿用登录页的钴蓝玻璃背景。[双云原稿](Design/Billow-Frost-Clouds/E-Nimbus-Twin.png) · [桌面图标](Piploft/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png)
+Billow 的桌面图标采用 E 款 Nimbus 双云设计。玻璃文件袋里前后叠放着两朵云，袋面带有小写 b。新用户引导沿用登录页的钴蓝玻璃背景。[双云原稿](Design/Billow-Frost-Clouds/E-Nimbus-Twin.png) · [桌面图标](Billow/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png)
 
-此前的设计稿保留在 Design 目录，记录改名前的布局与视觉。[历史英文界面稿](Design/Piploft-UI-Preview.png) · [历史底栏与空状态稿](Design/Piploft-Icon-and-Empty-States.png)
+此前的设计稿保留在 Design 目录，记录改名前的布局与视觉。[历史英文界面稿](Design/Billow-UI-Preview.png) · [历史底栏与空状态稿](Design/Billow-Icon-and-Empty-States.png)
 
-Apple 每次授权都生成随机值，计算 SHA-256 后把同一个 `nonce` 交给 Apple 并随 `identityToken` 发往 `POST /app-api/billow/auth/apple-login`。Google Sign-In SDK 取得 `idToken` 后调用 `POST /app-api/billow/auth/google-login`。两种请求均带 `source=ios` 和 `packageName=io.silverquay.billowdrive`。登录成功后把 Ecloud 返回的会话存入钥匙串，后续网盘请求通过 `Authorization: Bearer` 使用该会话的 `accessToken`。[登录实现](Piploft/Accounts/Identity.swift)
+Apple 每次授权都生成随机值，计算 SHA-256 后把同一个 `nonce` 交给 Apple 并随 `identityToken` 发往 `POST /app-api/billow/auth/apple-login`。Google Sign-In SDK 取得 `idToken` 后调用 `POST /app-api/billow/auth/google-login`。两种请求均带 `source=ios` 和 `packageName=io.silverquay.billowdrive`。登录成功后把 Ecloud 返回的会话存入钥匙串，后续网盘请求通过 `Authorization: Bearer` 使用该会话的 `accessToken`。[登录实现](Billow/Accounts/Identity.swift)
 
 每次冷启动，客户端独立调用 `POST /app-api/billow/auth/app_tourist_login`，使用持久安装标识和 `source=io.silverquay.billowdrive`，并接收可选的启动短链。网盘使用 Apple 或 Google 登录取得的业务会话。
 
@@ -49,7 +49,7 @@ Apple 每次授权都生成随机值，计算 SHA-256 后把同一个 `nonce` �
 
 分享目录每层首开默认全选，翻页和切换布局会保留手动选择。空间足够时，免费账户可查看订阅或继续保存。全部保存成功后顶部提示约 3 秒自动收起。批量操作分别显示预检和保存进度。全选已加载完的目录且所有子项都是首次转存的文件时，客户端用一次目录预检核对数量和总字节数。选了部分文件、含子文件夹或数量与容量对不上时，改按各自的虚拟短链核对，最多四项并行。核实过的预检结果在本次目录状态未变时最多复用 60 秒，写入前仍刷新权益、用量及目标目录。写入始终使用各个选中节点自己的短链。
 
-写入使用 `POST /app-api/billow/resource/bind/batch`，请求包含短链数组 `externalLinks` 和数字 `parentId`，根目录为 `0`。每批最多 100 项，超过时顺序分批。客户端逐批核对节点数、返回顺序、短链、父目录、文件类型及服务端报告的大小。某批被拒绝时服务端整批回滚，分享页保留失败及尚未发送的勾选，已确认的项目计入保存历史。超时后再次保存会先核对目标目录，已确认的项目从本次待保存列表移除。实现见 [Drive.swift](Piploft/Drive/Drive.swift)。
+写入使用 `POST /app-api/billow/resource/bind/batch`，请求包含短链数组 `externalLinks` 和数字 `parentId`，根目录为 `0`。每批最多 100 项，超过时顺序分批。客户端逐批核对节点数、返回顺序、短链、父目录、文件类型及服务端报告的大小。某批被拒绝时服务端整批回滚，分享页保留失败及尚未发送的勾选，已确认的项目计入保存历史。超时后再次保存会先核对目标目录，已确认的项目从本次待保存列表移除。实现见 [Drive.swift](Billow/Drive/Drive.swift)。
 
 页面背景延伸到屏幕边缘，滚动内容会为玻璃底栏留出其实际高度。导航、保存目录、播放进度和账户状态独立于容器尺寸。iOS 27.1 及以上读取容器边距、折叠与遮挡区域，较早系统使用常规安全区定位按钮。视频默认按比例铺满屏幕，点 **Fit video** 可以显示完整画面，点 **Fill screen** 可以恢复铺满。
 

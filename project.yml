@@ -1,4 +1,4 @@
-name: Piploft
+name: Billow
 fileGroups:
   - Config
 options:
@@ -21,7 +21,7 @@ packages:
     url: https://github.com/googleads/swift-package-manager-google-user-messaging-platform.git
     exactVersion: 3.1.0
 targets:
-  Piploft:
+  Billow:
     type: application
     productName: Billow
     platform: iOS
@@ -30,11 +30,11 @@ targets:
         com.apple.SignInWithApple:
           enabled: 1
     sources:
-      - path: Piploft
-        excludes: [Info.plist, Piploft.entitlements]
-      - path: Piploft/Info.plist
+      - path: Billow
+        excludes: [Info.plist, Billow.entitlements]
+      - path: Billow/Info.plist
         buildPhase: none
-      - path: Piploft/Piploft.entitlements
+      - path: Billow/Billow.entitlements
         buildPhase: none
     configFiles:
       Debug: Config/Debug.xcconfig
@@ -43,8 +43,9 @@ targets:
     settings:
       base:
         PRODUCT_NAME: Billow
-        INFOPLIST_FILE: Piploft/Info.plist
-        CODE_SIGN_ENTITLEMENTS: Piploft/Piploft.entitlements
+        INFOPLIST_FILE: Billow/Info.plist
+        INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: Save a video you choose from Billow to your photo library.
+        CODE_SIGN_ENTITLEMENTS: Billow/Billow.entitlements
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS: NO
         IPHONEOS_DEPLOYMENT_TARGET: 17.0
@@ -69,7 +70,7 @@ schemes:
   billow:
     build:
       targets:
-        Piploft: all
+        Billow: all
     run:
       config: Debug
     archive:
@@ -77,7 +78,7 @@ schemes:
   billow Local StoreKit:
     build:
       targets:
-        Piploft: all
+        Billow: all
     run:
       config: Debug
-      storeKitConfiguration: Config/Piploft.storekit
+      storeKitConfiguration: Config/Billow.storekit
