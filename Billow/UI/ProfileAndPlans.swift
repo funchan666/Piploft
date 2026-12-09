@@ -249,6 +249,17 @@ struct PlansScreen: View {
                     }
                     if shop.busy { ProgressMessage(line: L("Checking your purchase…")) }
                     purchaseButton
+                    if let product = shop.blockedSandboxProduct {
+                        TextAction(L("Clear old sandbox transactions")) {
+                            desk.note(L("Clear old sandbox transactions"),
+                                      L("This ends unmatched test transactions for this plan on this device. They may no longer be delivered to the original Billow account."), [
+                                Choice(L("Clear old sandbox transactions"), destructive: true) {
+                                    desk.panel = nil
+                                    Task { await shop.clearSandboxQueue(for: product) }
+                                }, desk.cancel,
+                            ])
+                        }.disabled(shop.busy)
+                    }
                     TextAction(L("Manage subscriptions")) { managingSubscriptions = true }.disabled(shop.busy)
                     Text(verbatim: L("Subscriptions renew automatically unless cancelled in your Apple account before renewal."))
                         .font(.footnote).foregroundStyle(Color.secondaryInk)

@@ -342,3 +342,8 @@
 "Plan change confirmed. Your new plan starts on %@." = "プランの変更を受け付けました。新しいプランは %@ から始まります。";
 "Plan change confirmed. Your new plan starts at the next renewal." = "プランの変更を受け付けました。新しいプランは次回の更新時から始まります。";
 "Switch to %@" = "%@ に変更";
+"An earlier Apple transaction is blocking this plan. Try Restore purchases with the original account." = "以前の Apple 取引により、このプランを購入できません。元のアカウントで購入を復元してください。";
+"Clear old sandbox transactions" = "古いサンドボックス取引を消去";
+"This ends unmatched test transactions for this plan on this device. They may no longer be delivered to the original Billow account." = "このデバイスで注文と一致しないこのプランのテスト取引を終了します。元の Billow アカウントに再通知されなくなる場合があります。";
+"No matching sandbox transaction could be cleared. Check your Sandbox Apple Account in Settings." = "消去できるサンドボックス取引がありません。設定でテストアカウントを確認してください。";
+"Queue checked. Tap the plan again to continue." = "キューを確認しました。プランをもう一度タップしてください。";
