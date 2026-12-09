@@ -316,6 +316,7 @@
 "Save and organize files." = "Save and organize files.";
 "%@ of %@ used" = "%@ of %@ used";
 "Playback" = "Playback";
+"Settings" = "Settings";
 "Help and privacy" = "Help and privacy";
 "Choose a plan" = "Choose a plan";
 "Browse without ads and save eligible videos to Photos." = "Browse without ads and save eligible videos to Photos.";
@@ -349,3 +350,4 @@
 "Authorize again" = "Authorize again";
 "Use saved session" = "Use saved session";
 "We couldn’t reconnect to your account. Try again in a moment." = "We couldn’t reconnect to your account. Try again in a moment.";
+"Sign in to the Billow account used for this purchase. If you switched devices, open Billow on your old device and allow iCloud Keychain to sync, then try again." = "Sign in to the Billow account used for this purchase. If you switched devices, open Billow on your old device and allow iCloud Keychain to sync, then try again.";

@@ -316,6 +316,7 @@
 "Save and organize files." = "احفظ الملفات ونظّمها.";
 "%@ of %@ used" = "تم استخدام %1$@ من أصل %2$@";
 "Playback" = "إعدادات التشغيل";
+"Settings" = "الإعدادات";
 "Help and privacy" = "المساعدة والخصوصية";
 "Choose a plan" = "اختر خطة";
 "Browse without ads and save eligible videos to Photos." = "تصفّح بلا إعلانات واحفظ مقاطع الفيديو المدعومة في تطبيق الصور.";
@@ -349,3 +350,4 @@
 "Authorize again" = "إعادة التفويض";
 "Use saved session" = "استخدام الجلسة المحفوظة";
 "We couldn’t reconnect to your account. Try again in a moment." = "تعذّر الاتصال بحسابك مجددًا. حاول مرة أخرى بعد قليل.";
+"Sign in to the Billow account used for this purchase. If you switched devices, open Billow on your old device and allow iCloud Keychain to sync, then try again." = "سجّل الدخول إلى حساب Billow الذي استخدمته للشراء. إذا غيّرت جهازك، فافتح أحدث إصدار من Billow على جهازك القديم وانتظر مزامنة سلسلة مفاتيح iCloud، ثم حاول مجددًا.";

@@ -2,6 +2,8 @@ import SwiftUI
 
 struct PanelHost: View {
     let panel: Panel
+    @EnvironmentObject private var ads: Advertising
+    @EnvironmentObject private var desk: Desk
     @FocusState private var editingName: Bool
     private var dismissKeyboard: (() -> Void)? {
         guard case .name = panel else { return nil }
@@ -11,8 +13,14 @@ struct PanelHost: View {
         ZStack {
             switch panel {
             case .welcome: WelcomeScreen()
-            case .web(let title, let url, let back):
+            case .web(let title, let url, let privacyPolicy, let back):
                 WebPage(title: title, url: url, back: back)
+                    .safeAreaInset(edge: .bottom, spacing: 0) {
+                        if privacyPolicy && ads.optionsRequired {
+                            TextAction(L("Ad privacy choices")) { desk.activity { try await ads.privacy() } }
+                                .frame(maxWidth: .infinity).background(Color.surface)
+                        }
+                    }
             default:
                 Color.black.opacity(0.38).ignoresSafeArea().accessibilityHidden(true)
                 if let dismissKeyboard { KeyboardBackdrop(dismiss: dismissKeyboard).ignoresSafeArea() }

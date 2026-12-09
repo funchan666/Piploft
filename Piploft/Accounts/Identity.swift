@@ -46,8 +46,9 @@ enum Vault {
             kSecAttrAccount as String: name,
         ]
     }
-    static func read<T: Decodable>(_ type: T.Type, name: String) throws -> T? {
+    static func read<T: Decodable>(_ type: T.Type, name: String, synchronizable: Bool = false) throws -> T? {
         var query = selector(name)
+        query[kSecAttrSynchronizable as String] = synchronizable
         query[kSecReturnData as String] = true
         var result: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
@@ -70,6 +71,17 @@ enum Vault {
             SecItemAdd(key.merging(attrs) { _, new in new } as CFDictionary, nil) == errSecSuccess
         else {
             throw Issue("Your account could not be stored on this device.")
+        }
+    }
+    // Each recovery record is immutable and has its own key, so devices never overwrite a shared order list.
+    static func addRecoveryRecord<T: Encodable>(_ value: T, name: String) throws {
+        var attrs = selector(name)
+        attrs[kSecAttrSynchronizable as String] = true
+        attrs[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlocked
+        attrs[kSecValueData as String] = try JSONEncoder().encode(value)
+        let result = SecItemAdd(attrs as CFDictionary, nil)
+        guard result == errSecSuccess || result == errSecDuplicateItem else {
+            throw Issue("Unlock your device and try again.")
         }
     }
     static func remove(_ name: String) throws {

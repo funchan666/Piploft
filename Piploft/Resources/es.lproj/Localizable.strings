@@ -316,6 +316,7 @@
 "Save and organize files." = "Guarda y organiza tus archivos.";
 "%@ of %@ used" = "%1$@ de %2$@ en uso";
 "Playback" = "Reproducción";
+"Settings" = "Ajustes";
 "Help and privacy" = "Ayuda y privacidad";
 "Choose a plan" = "Elige un plan";
 "Browse without ads and save eligible videos to Photos." = "Navega sin anuncios y guarda los vídeos compatibles en Fotos.";
@@ -349,3 +350,4 @@
 "Authorize again" = "Volver a autorizar";
 "Use saved session" = "Usar la sesión guardada";
 "We couldn’t reconnect to your account. Try again in a moment." = "No pudimos volver a conectar con tu cuenta. Inténtalo de nuevo en un momento.";
+"Sign in to the Billow account used for this purchase. If you switched devices, open Billow on your old device and allow iCloud Keychain to sync, then try again." = "Inicia sesión en la cuenta de Billow que usaste para comprar. Si cambiaste de dispositivo, abre la versión más reciente de Billow en el dispositivo anterior y espera a que se sincronice el llavero de iCloud antes de volver a intentarlo.";

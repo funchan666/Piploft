@@ -1,4 +1,4 @@
-# Billow 1.2.0
+# Billow 1.0.0
 
 打开 [Piploft.xcodeproj](Piploft.xcodeproj) 进入原生 iOS 工程。最低系统为 iOS 17，开发工具链使用 Xcode 27.2。工程描述位于 [project.yml](project.yml)，修改目标、依赖或 Scheme 后可用 `xcodegen generate` 重新生成。
 
@@ -20,6 +20,8 @@
 | 签名与分享 | 自动签名，团队 `JPTS6M4T5B`。分享入口为 `billow://open?link=<短码>`，也支持旧的 `piploft://` 入口 |
 
 Flow 收据环境依据后台订单配置。单独的 `billow Local StoreKit` Scheme 用于 Xcode 本地商品测试。当前「删除账户」为本机演示。确认后清除本机登录凭据，显示退出成功，再返回登录页。云端账号和文件会保留。
+
+换机时，「恢复购买」先查询当前 Billow 账号的云端权益。如果需要补验付款，新设备用 Apple 已验证交易匹配 iCloud 钥匙串中的原业务订单，再向 Flow 提交收据。新购会保存订单关联；已有订单需在旧设备上用原 Billow 账号打开新版，且两台设备启用同一 iCloud 账号的钥匙串同步。仅凭 Apple 交易号无法从现有接口找回遗失的业务订单号。
 
 ## 登录与首次使用
 

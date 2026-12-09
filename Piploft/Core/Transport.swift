@@ -22,6 +22,9 @@ enum Settings {
         }
         return s
     }
+    static var appVersion: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.0"
+    }
     static var namespace: String {
         digest(
             [Bundle.main.bundleIdentifier, value("host"), value("package")].compactMap { $0 }.joined(separator: "|"))

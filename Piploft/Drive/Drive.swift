@@ -271,7 +271,7 @@ final class Drive: ObservableObject {
         let job = Task { @MainActor () throws -> Object in
             let q = [
                 "name": name, "platform": "IOS", "userId": api.owner,
-                "version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.2.0",
+                "version": Settings.appVersion,
                 "time": TimeZone.current.identifier, "lang": lang,
             ]
             let raw = try await api.call(Settings.cloud("release-package/getV2"), query: q)

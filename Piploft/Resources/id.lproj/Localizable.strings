@@ -316,6 +316,7 @@
 "Save and organize files." = "Simpan dan tata file.";
 "%@ of %@ used" = "%1$@ dari %2$@ terpakai";
 "Playback" = "Pemutaran";
+"Settings" = "Pengaturan";
 "Help and privacy" = "Bantuan dan privasi";
 "Choose a plan" = "Pilih paket";
 "Browse without ads and save eligible videos to Photos." = "Jelajahi tanpa iklan dan simpan video yang didukung ke Foto.";
@@ -349,3 +350,4 @@
 "Authorize again" = "Otorisasi ulang";
 "Use saved session" = "Gunakan sesi tersimpan";
 "We couldn’t reconnect to your account. Try again in a moment." = "Kami belum dapat terhubung kembali ke akun Anda. Coba lagi sebentar.";
+"Sign in to the Billow account used for this purchase. If you switched devices, open Billow on your old device and allow iCloud Keychain to sync, then try again." = "Masuk ke akun Billow yang digunakan untuk pembelian ini. Jika Anda berganti perangkat, buka Billow versi terbaru di perangkat lama dan tunggu Rantai Kunci iCloud selesai menyelaraskan, lalu coba lagi.";

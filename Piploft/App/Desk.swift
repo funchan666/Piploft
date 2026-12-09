@@ -24,8 +24,8 @@ enum ShelfTab: String, CaseIterable {
 enum OrganizeSection: CaseIterable, Hashable { case storage, inbox }
 enum StorageList: Hashable { case largest, groups, copies(CopySource), fileType(FileKind) }
 enum ProfileGroup: Hashable {
-    case playback, support
-    var title: String { self == .playback ? L("Playback") : L("Help and privacy") }
+    case playback, settings
+    var title: String { self == .playback ? L("Playback") : L("Settings") }
 }
 enum Page: Hashable {
     case search
@@ -68,7 +68,7 @@ enum Panel {
     case destination(FolderPickerRequest)
     case name(String, String, prompt: String? = nil, allowsEmpty: Bool = false, (String) -> Void)
     case language
-    case web(String, URL?, () -> Void)
+    case web(String, URL?, privacyPolicy: Bool, () -> Void)
 }
 struct MediaRoute: Identifiable {
     let id = UUID()
@@ -193,14 +193,14 @@ final class Desk: ObservableObject {
     }
     func policy(_ key: String, title: String, back: @escaping () -> Void) {
         if let document = AccountPolicy(rawValue: key) {
-            panel = .web(document.title, document.url, back)
+            panel = .web(document.title, document.url, privacyPolicy: document == .privacy, back)
             return
         }
         guard let url = Wire.url(Settings.value(key)) else {
             notice = Issue.setup.localizedDescription
             return
         }
-        panel = .web(title, url, back)
+        panel = .web(title, url, privacyPolicy: false, back)
     }
     func start(_ identity: Identity) async {
         guard !starting && !started else { return }

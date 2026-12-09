@@ -316,6 +316,7 @@
 "Save and organize files." = "保存和整理文件。";
 "%@ of %@ used" = "已用 %1$@，共 %2$@";
 "Playback" = "播放设置";
+"Settings" = "设置";
 "Help and privacy" = "帮助与隐私";
 "Choose a plan" = "选择套餐";
 "Browse without ads and save eligible videos to Photos." = "免广告浏览，可将符合条件的视频存到系统相册。";
@@ -349,3 +350,4 @@
 "Authorize again" = "重新授权";
 "Use saved session" = "使用已保存的登录状态";
 "We couldn’t reconnect to your account. Try again in a moment." = "暂时无法连接到你的账号，请稍后重试。";
+"Sign in to the Billow account used for this purchase. If you switched devices, open Billow on your old device and allow iCloud Keychain to sync, then try again." = "请登录购买时使用的 Billow 账号。如果换了设备，请在旧设备上打开新版 Billow，等待 iCloud 钥匙串同步后再试。";

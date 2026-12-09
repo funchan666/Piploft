@@ -6,7 +6,6 @@ struct ProfileScreen: View {
     @EnvironmentObject var desk: Desk
     @EnvironmentObject var drive: Drive
     @EnvironmentObject var ads: Advertising
-    @EnvironmentObject var identity: Identity
     @AppStorage(AppLanguage.preferenceKey) private var language = AppLanguage.defaultCode
 
     var body: some View {
@@ -56,16 +55,7 @@ struct ProfileScreen: View {
                 RuleButton(title: L("Language"), value: language.isEmpty ? L("System language") :
                             (appLocale.localizedString(forIdentifier: language) ?? language)) { desk.panel = .language }
                 RuleButton(title: ProfileGroup.playback.title) { desk.push(.profileSettings(.playback)) }
-                RuleButton(title: ProfileGroup.support.title, showsDivider: false) { desk.push(.profileSettings(.support)) }
-            }
-            ProfileSection(title: L("Account")) {
-                RuleButton(title: L("Sign out"), showsDisclosure: false) {
-                    desk.note(L("Sign out of Billow?"), "",
-                              [Choice(L("Sign out"), primary: true) { identity.signOut() }, desk.cancel])
-                }
-                RuleButton(title: L("Delete account"), destructive: true, showsDisclosure: false, showsDivider: false) {
-                    confirmDeletion()
-                }
+                RuleButton(title: ProfileGroup.settings.title, showsDivider: false) { desk.push(.profileSettings(.settings)) }
             }
         }
     }
@@ -83,18 +73,6 @@ struct ProfileScreen: View {
                 desk.activity {
                     _ = try await ads.reward()
                     await drive.refresh()
-                }
-            }, desk.cancel,
-        ])
-    }
-
-    private func confirmDeletion() {
-        desk.notice = nil
-        desk.note(L("Remove account from this device?"), L("You’ll need to sign in again to use Billow on this device."), [
-            Choice(L("Confirm"), primary: true, destructive: true) {
-                desk.panel = nil
-                desk.activity {
-                    try await identity.previewAccountDeletion()
                 }
             }, desk.cancel,
         ])
@@ -122,50 +100,75 @@ struct ProfileSettingsScreen: View {
     let group: ProfileGroup
     @EnvironmentObject var desk: Desk
     @EnvironmentObject var drive: Drive
-    @EnvironmentObject var ads: Advertising
     @AppStorage("piploft.rate") private var rate = 1.0
     @AppStorage("piploft.loop") private var loop = false
 
+    @EnvironmentObject var identity: Identity
+
     var body: some View {
         Column(spacing: 16, header: PageHead(title: group.title)) {
-            VStack(spacing: 0) {
-                switch group {
-                case .playback:
-                    RuleButton(title: L("Playback speed"), value: String(format: "%g×", rate)) {
-                        desk.note(L("Playback speed"), "", [0.5, 1.0, 1.25, 1.5, 2].map { n in
-                            Choice(String(format: "%g×", n), primary: n == rate) {
-                                rate = n
-                                desk.panel = nil
-                            }
-                        } + [desk.cancel])
+            switch group {
+            case .playback:
+                VStack(spacing: 0) { playbackRows }
+                    .padding(.horizontal, 16).background(Color.surface, in: RoundedRectangle(cornerRadius: 18))
+            case .settings:
+                ProfileSection(title: L("Help and privacy")) { supportRows }
+                ProfileSection(title: L("Account")) {
+                    RuleButton(title: L("Sign out"), showsDisclosure: false) {
+                        desk.note(L("Sign out of Billow?"), "",
+                                  [Choice(L("Sign out"), primary: true) { identity.signOut() }, desk.cancel])
                     }
-                    RuleButton(title: L("Loop video"), value: L(loop ? "On" : "Off"),
-                               showsDisclosure: false) { loop.toggle() }
-                    RuleButton(title: L("Clear preview cache"), showsDisclosure: false, showsDivider: false) {
-                        desk.note(L("Clear preview cache?"), formatBytes(PreviewCache.size(scope: drive.disk.scope)), [
-                            Choice(L("Clear"), primary: true) {
-                                desk.panel = nil
-                                desk.activity { try PreviewCache.clear(scope: drive.disk.scope) }
-                            }, desk.cancel,
-                        ])
-                    }
-                case .support:
-                    RuleButton(title: L("Terms of use")) {
-                        desk.policy("terms", title: L("Terms of use")) { desk.panel = nil }
-                    }
-                    RuleButton(title: L("Privacy policy")) {
-                        desk.policy("privacy", title: L("Privacy policy")) { desk.panel = nil }
-                    }
-                    RuleButton(title: L("Website"), showsDivider: ads.optionsRequired) {
-                        desk.policy("website", title: L("Website")) { desk.panel = nil }
-                    }
-                    if ads.optionsRequired {
-                        RuleButton(title: L("Ad privacy choices"), showsDivider: false) { desk.activity { try await ads.privacy() } }
+                    RuleButton(title: L("Delete account"), destructive: true, showsDisclosure: false, showsDivider: false) {
+                        confirmDeletion()
                     }
                 }
             }
-            .padding(.horizontal, 16).background(Color.surface, in: RoundedRectangle(cornerRadius: 18))
         }
+    }
+
+    @ViewBuilder private var playbackRows: some View {
+        RuleButton(title: L("Playback speed"), value: String(format: "%g×", rate)) {
+            desk.note(L("Playback speed"), "", [0.5, 1.0, 1.25, 1.5, 2].map { n in
+                Choice(String(format: "%g×", n), primary: n == rate) {
+                    rate = n
+                    desk.panel = nil
+                }
+            } + [desk.cancel])
+        }
+        RuleButton(title: L("Loop video"), value: L(loop ? "On" : "Off"),
+                   showsDisclosure: false) { loop.toggle() }
+        RuleButton(title: L("Clear preview cache"), showsDisclosure: false, showsDivider: false) {
+            desk.note(L("Clear preview cache?"), formatBytes(PreviewCache.size(scope: drive.disk.scope)), [
+                Choice(L("Clear"), primary: true) {
+                    desk.panel = nil
+                    desk.activity { try PreviewCache.clear(scope: drive.disk.scope) }
+                }, desk.cancel,
+            ])
+        }
+    }
+
+    @ViewBuilder private var supportRows: some View {
+        RuleButton(title: L("Terms of use")) {
+            desk.policy("terms", title: L("Terms of use")) { desk.panel = nil }
+        }
+        RuleButton(title: L("Privacy policy")) {
+            desk.policy("privacy", title: L("Privacy policy")) { desk.panel = nil }
+        }
+        RuleButton(title: L("Website"), showsDivider: false) {
+            desk.policy("website", title: L("Website")) { desk.panel = nil }
+        }
+    }
+
+    private func confirmDeletion() {
+        desk.notice = nil
+        desk.note(L("Remove account from this device?"), L("You’ll need to sign in again to use Billow on this device."), [
+            Choice(L("Confirm"), primary: true, destructive: true) {
+                desk.panel = nil
+                desk.activity {
+                    try await identity.previewAccountDeletion()
+                }
+            }, desk.cancel,
+        ])
     }
 }
 

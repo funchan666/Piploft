@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import OSLog
 import StoreKit
 
 enum Term: String, CaseIterable, Identifiable {
@@ -50,18 +51,36 @@ private struct Order: Codable {
     var verificationKey: String?
 }
 
+// Only the order binding travels via iCloud Keychain. Receipts, verification keys and entitlement state stay out.
+private struct OrderBinding: Codable {
+    let id: UUID
+    let product: String
+    let number: String
+    let sandbox: Bool
+
+    init(_ order: Order) {
+        id = order.id
+        product = order.product
+        number = order.number
+        sandbox = order.sandbox
+    }
+}
+
 @MainActor
 final class Subscriptions: ObservableObject {
     let drive: Drive
     @Published private(set) var busy = false
     @Published var status: String?
     private var observer: Task<Void, Never>?
-    private var verifying = Set<UInt64>()
+    private var verifying: [UInt64: Task<Bool, Error>] = [:]
     private var journalKey: String { drive.disk.scope + ".orders" }
     init(drive: Drive) { self.drive = drive }
     func start() {
         guard observer == nil else { return }
         observer = Task { [weak self] in
+            if let self, let existing = try? self.orders() {
+                for order in existing where order.failure == nil { self.backUpBinding(order) }
+            }
             for await result in Transaction.unfinished {
                 if Task.isCancelled { return }
                 await self?.receive(result)
@@ -85,6 +104,40 @@ final class Subscriptions: ObservableObject {
         values.removeAll { $0.id == order.id }
         values.append(order)
         try Vault.put(values, name: journalKey)
+    }
+    private func backUpBinding(_ order: Order) {
+        let binding = OrderBinding(order)
+        do {
+            try Vault.addRecoveryRecord(binding, name: journalKey + ".token." + order.id.uuidString)
+            if let original = order.original {
+                try Vault.addRecoveryRecord(binding, name: journalKey + ".original." + String(original) + "." + order.product)
+            }
+        } catch {
+            // The local journal remains authoritative on this device. Retry the backup at the next start.
+            Logger(subsystem: Bundle.main.bundleIdentifier ?? "Billow", category: "Purchases")
+                .notice("Order recovery record could not be saved for sync.")
+        }
+    }
+
+    private func order(for tx: Transaction) async throws -> Order? {
+        guard Term.allCases.contains(where: { $0.productID == tx.productID }) else { return nil }
+        if let local = try orders().first(where: {
+            $0.user == drive.api.owner && $0.product == tx.productID
+                && (tx.appAccountToken != nil ? $0.id == tx.appAccountToken : $0.original == tx.originalID)
+        }) { return local }
+
+        // The key is scoped to the signed-in Billow account and environment, even on a shared Apple Account.
+        let key = tx.appAccountToken.map { journalKey + ".token." + $0.uuidString }
+            ?? (journalKey + ".original." + String(tx.originalID) + "." + tx.productID)
+        guard let binding = try Vault.read(OrderBinding.self, name: key, synchronizable: true),
+              binding.product == tx.productID, tx.appAccountToken == nil || binding.id == tx.appAccountToken
+        else { return nil }
+        let release = try await drive.release()
+        try drive.api.check()
+        let billing = release["ios"] as? Object
+        return Order(id: binding.id, user: drive.api.owner, product: binding.product, number: binding.number,
+                     sandbox: binding.sandbox, original: tx.originalID,
+                     verificationKey: Wire.string(billing?["iosVerifyShareKey"]))
     }
     func purchase(_ term: Term) async {
         guard !busy else { return }
@@ -117,8 +170,7 @@ final class Subscriptions: ObservableObject {
                 body: [
                     "rightsName": id, "price": NSDecimalNumber(decimal: product.price).stringValue, "usdPrice": usd,
                     "packageName": package,
-                    "versionCode": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
-                        ?? "1.2.0", "payType": "1", "source": "ios",
+                    "versionCode": Settings.appVersion, "payType": "1", "source": "ios",
                 ])
             guard let number = Wire.string(raw) else { throw Issue.invalid }
             let billing = release["ios"] as? Object
@@ -127,6 +179,7 @@ final class Subscriptions: ObservableObject {
                 sandbox: sandboxReceipt(Wire.bool(billing?["sandBoxTest"])),
                 verificationKey: Wire.string(billing?["iosVerifyShareKey"]))
             try update(order)
+            backUpBinding(order)
             try drive.api.check()
             guard await Storefront.current?.id == store else { throw Issue("Your store changed. Try again.") }
             let result: Product.PurchaseResult
@@ -170,22 +223,27 @@ final class Subscriptions: ObservableObject {
     }
     private func settle(_ result: VerificationResult<Transaction>, ignoreUnrelated: Bool = false) async throws {
         guard case .verified(let tx) = result else { throw Issue("Apple could not verify this purchase.") }
-        guard
-            let order = try orders().first(where: {
-                $0.user == drive.api.owner && $0.product == tx.productID
-                    && ($0.id == tx.appAccountToken || $0.original == tx.originalID)
-            })
-        else {
-            if ignoreUnrelated { return }
-            throw Issue("The original order is needed to restore this purchase.")
+        let matched: Bool
+        if let pending = verifying[tx.id] {
+            matched = try await pending.value
+        } else {
+            let task = Task { try await self.confirm(tx) }
+            verifying[tx.id] = task
+            defer { verifying[tx.id] = nil }
+            matched = try await task.value
         }
-        guard verifying.insert(tx.id).inserted else { return }
-        defer { verifying.remove(tx.id) }
+        if !matched && !ignoreUnrelated {
+            throw Issue("Sign in to the Billow account used for this purchase. If you switched devices, open Billow on your old device and allow iCloud Keychain to sync, then try again.")
+        }
+    }
+    private func confirm(_ tx: Transaction) async throws -> Bool {
         try drive.api.check()
-        if order.settled?.contains(tx.id) == true {
-            await tx.finish()
+        guard let order = try await order(for: tx) else { return false }
+        try drive.api.check()
+        if tx.revocationDate != nil || tx.isUpgraded || order.settled?.contains(tx.id) == true {
             _ = try await drive.rights()
-            return
+            await tx.finish()
+            return true
         }
         guard let url = Bundle.main.appStoreReceiptURL, let receipt = try? Data(contentsOf: url), !receipt.isEmpty
         else {
@@ -197,9 +255,11 @@ final class Subscriptions: ObservableObject {
         copy.failure = nil
         copy.settled = (copy.settled ?? []).union([tx.id])
         try update(copy)
+        backUpBinding(copy)
         await tx.finish()
         let entitled = try await drive.rights()
         status = L(entitled ? "Plus is active." : "Your purchase is awaiting verification. Restore purchases to retry.")
+        return true
     }
     func restore() async {
         guard !busy else { return }
@@ -208,20 +268,33 @@ final class Subscriptions: ObservableObject {
         defer { busy = false }
         do {
             try drive.api.check()
+            // The Billow entitlement is portable even when iCloud Keychain is off or Apple is unavailable.
+            if (try? await drive.rights()) == true {
+                status = L("Plus is active.")
+                return
+            }
+            try drive.api.check()
             try await AppStore.sync()
             for order in try orders() { if let failure = order.failure { await reportFailure(order, failure) } }
-            var unmatched = false
+            var restoreError: Error?
+            var foundSubscription = false
             for await result in Transaction.currentEntitlements {
-                guard case .verified(let tx) = result, Term.allCases.contains(where: { $0.productID == tx.productID })
-                else { continue }
-                do { try await settle(result) } catch {
-                    unmatched = true
-                    status = error.localizedDescription
-                }
+                guard Term.allCases.contains(where: { $0.productID == result.unsafePayloadValue.productID }) else { continue }
+                foundSubscription = true
+                do { try await settle(result) } catch { restoreError = error }
             }
-            for await result in Transaction.unfinished { try await settle(result, ignoreUnrelated: true) }
+            for await result in Transaction.unfinished {
+                do { try await settle(result, ignoreUnrelated: true) } catch { restoreError = error }
+            }
             let active = try await drive.rights()
-            if active || !unmatched { status = L(active ? "Plus is active." : "No active subscription was found.") }
+            if active {
+                status = L("Plus is active.")
+            } else if let restoreError {
+                status = restoreError.localizedDescription
+            } else {
+                status = L(foundSubscription ? "Your purchase is awaiting verification. Restore purchases to retry."
+                                            : "No active subscription was found.")
+            }
         } catch { status = error.localizedDescription }
     }
 }

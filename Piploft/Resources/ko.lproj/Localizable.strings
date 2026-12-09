@@ -316,6 +316,7 @@
 "Save and organize files." = "파일을 저장하고 정리하세요.";
 "%@ of %@ used" = "%2$@ 중 %1$@ 사용";
 "Playback" = "재생 설정";
+"Settings" = "설정";
 "Help and privacy" = "도움말 및 개인정보 보호";
 "Choose a plan" = "요금제 선택";
 "Browse without ads and save eligible videos to Photos." = "광고 없이 이용하고 지원되는 동영상을 사진 앱에 저장하세요.";
@@ -349,3 +350,4 @@
 "Authorize again" = "다시 인증하기";
 "Use saved session" = "저장된 로그인 정보로 계속";
 "We couldn’t reconnect to your account. Try again in a moment." = "계정에 다시 연결할 수 없습니다. 잠시 후 다시 시도해 주세요.";
+"Sign in to the Billow account used for this purchase. If you switched devices, open Billow on your old device and allow iCloud Keychain to sync, then try again." = "구매할 때 사용한 Billow 계정으로 로그인하세요. 기기를 바꿨다면 이전 기기에서 최신 Billow를 열고 iCloud 키체인이 동기화된 후 다시 시도하세요.";
