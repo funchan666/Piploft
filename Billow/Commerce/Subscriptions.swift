@@ -224,8 +224,10 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
     private func verifiedPlan(for product: Product) async throws -> Plan? {
         guard let info = product.subscription else { throw Issue.invalid }
         for item in try await info.status where item.state == .subscribed || item.state == .inGracePeriod {
-            guard case .verified(let tx) = item.transaction, case .verified(let renewal) = item.renewalInfo,
-                  tx.revocationDate == nil, !tx.isUpgraded, tx.ownershipType == .purchased else { continue }
+            guard case .verified(let tx) = item.transaction, case .verified(let renewal) = item.renewalInfo else {
+                throw Issue("Your current Apple subscription could not be confirmed.")
+            }
+            guard tx.revocationDate == nil, !tx.isUpgraded, tx.ownershipType == .purchased else { continue }
             let original = String(tx.originalID)
             let records = try orders()
             let local = records.contains {
@@ -248,8 +250,17 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
         return nil
     }
 
-    func refreshPlan(for product: Product) async throws {
-        let current = try await verifiedPlan(for: product)
+    func refreshPlan(in products: [Term: Product]) async throws {
+        var groups = Set<String>()
+        var current: Plan?
+        for term in Term.allCases {
+            guard let product = products[term], let group = product.subscription?.subscriptionGroupID,
+                  groups.insert(group).inserted else { continue }
+            if let active = try await verifiedPlan(for: product) {
+                current = active
+                break
+            }
+        }
         try Task.checkCancellation()
         try drive.api.check()
         plan = current
@@ -301,17 +312,14 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
                 throw Issue("Your store changed. Try again.")
             }
             stage = "membership"
-            let member = try await drive.rights()
+            _ = try await drive.rights()
             let currentPlan = try await verifiedPlan(for: product)
             try drive.api.check()
             plan = currentPlan
             if let original, currentPlan?.original != original { throw Issue("Your current Apple subscription could not be confirmed.") }
             if let currentPlan {
-                guard original != nil else { throw Issue("This plan is already selected.") }
                 guard currentPlan.owned else { throw Issue(unlinked) }
                 guard currentPlan.product != id && currentPlan.next != id else { throw Issue("This plan is already selected.") }
-            } else if member {
-                throw Issue("Your current Apple subscription could not be confirmed.")
             }
             stage = "release configuration"
             let release = try await drive.release()

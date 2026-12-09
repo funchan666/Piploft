@@ -249,10 +249,6 @@ struct PlansScreen: View {
                     }
                     if shop.busy { ProgressMessage(line: L("Checking your purchase…")) }
                     purchaseButton
-                    if drive.member == true && shop.plan == nil && !loadingProducts {
-                        Text(verbatim: L("Your current Apple subscription could not be confirmed."))
-                            .font(.footnote).foregroundStyle(Color.secondaryInk)
-                    }
                     TextAction(L("Manage subscriptions")) { managingSubscriptions = true }.disabled(shop.busy)
                     Text(verbatim: L("Subscriptions renew automatically unless cancelled in your Apple account before renewal."))
                         .font(.footnote).foregroundStyle(Color.secondaryInk)
@@ -274,8 +270,8 @@ struct PlansScreen: View {
                 try Task.checkCancellation()
                 catalogStore = store
                 products = loaded
-                if let product = loaded[.month] ?? loaded[.year] { try await shop.refreshPlan(for: product) }
                 if loaded[selected] == nil, let first = Term.allCases.first(where: { loaded[$0] != nil }) { selected = first }
+                try await shop.refreshPlan(in: loaded)
                 if loaded.count < Term.allCases.count { catalogError = L("This subscription is unavailable in your store. Try again.") }
             } catch {
                 guard !Task.isCancelled else { return }
@@ -293,8 +289,8 @@ struct PlansScreen: View {
             for await change in Product.SubscriptionInfo.Status.updates {
                 guard !Task.isCancelled else { return }
                 guard case .verified(let tx) = change.transaction,
-                      let product = products.values.first(where: { $0.id == tx.productID }) else { continue }
-                try? await shop.refreshPlan(for: product)
+                      products.values.contains(where: { $0.subscription?.subscriptionGroupID == tx.subscriptionGroupID }) else { continue }
+                try? await shop.refreshPlan(in: products)
             }
         }
         .disabled(shop.completion != nil)
@@ -344,7 +340,7 @@ struct PlansScreen: View {
                 title = L(plan.next != nil && plan.next != plan.product ? "At next renewal" : "Current plan")
             }
         } else {
-            target = drive.member == true ? nil : selected
+            target = selected
             title = L("Subscribe")
         }
         return Button(title) {
@@ -390,7 +386,7 @@ struct PlansScreen: View {
             .padding(.horizontal, 16).padding(.vertical, 12).frame(maxWidth: .infinity, minHeight: 62)
             .background((plan == nil ? selected == term : current) ? Color.tintPaper : .surface).contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityAddTraits((plan == nil ? selected == term : current) ? .isSelected : [])
-            .disabled(shop.busy || loadingProducts || (plan != nil && !canSwitch) || (plan == nil && drive.member == true))
+            .disabled(shop.busy || loadingProducts || (plan != nil && !canSwitch))
     }
 }
 struct PolicyReader: UIViewRepresentable {
