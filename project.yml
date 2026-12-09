@@ -61,6 +61,14 @@ targets:
       - package: Consent
         product: GoogleUserMessagingPlatform
 schemes:
+  Billow Testing:
+    build:
+      targets:
+        Piploft: all
+    run:
+      config: Debug
+    archive:
+      config: Release
   Piploft:
     build:
       targets:

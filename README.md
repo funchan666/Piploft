@@ -4,7 +4,7 @@
 
 ## 测试环境
 
-Debug 和 Release 都包含 [Testing.xcconfig](Config/Testing.xcconfig)。可以用本机的 `Config/Testing.local.xcconfig` 补充两个配置共用的测试值。
+在 Xcode 中选择共享 Scheme **Billow Testing** 即可使用 Ecloud 测试环境。运行使用 Debug，归档使用 Release，两者都读取 [Testing.xcconfig](Config/Testing.xcconfig)。Google、X 和邮箱的测试参数可在本机的 `Config/Testing.local.xcconfig` 补充。
 
 | 配置项 | 当前值 |
 | --- | --- |
@@ -12,13 +12,14 @@ Debug 和 Release 都包含 [Testing.xcconfig](Config/Testing.xcconfig)。可以
 | Ecloud 测试发行配置请求名 | `Piploft`，由 `PIP_NAME` 单独配置，后台登记名待核实 |
 | 服务主机及网盘前缀 | `devapi.io-jp.com`、`/app-api/ecloud` |
 | Bundle ID 及业务 packageName | `com.smartplay.iaptest.dev`，来自登录文档 |
+| Apple 测试签名 | 自动签名，团队 `JPTS6M4T5B`，客户端已启用 Sign in with Apple |
 | App 分享入口 | `billow://open?link=<短码>`。已发出的 `piploft://open?link=<短码>` 仍可打开，也可粘贴到搜索页或链接收件箱。Universal Links 需要本包关联域名 |
 | 本地测试月付商品 | `com.piploft.testing.plus.month`，USD 4.99／月 |
 | 本地测试年付商品 | `com.piploft.testing.plus.year`，USD 39.99／年 |
 | 广告 | Google iOS 示例 App ID `ca-app-pub-3940256099942544~1458002511` 及开屏、插页、激励测试广告位 |
 | 服务条款、隐私政策、官网、注销接口 | 本包地址待提供，配置项在 [Common.xcconfig](Config/Common.xcconfig) |
 
-常规 Scheme 为 `Piploft`，应用产物为 `Billow.app`。`Piploft Local StoreKit` 使用 [本地订阅目录](Config/Piploft.storekit)。本地参考价和 Flow 下单金额分别配置。Apple 沙盒购买联调还需要 App Store Connect 和 Flow 测试后台登记相同商品。客户端只在后台核实权益后开通会员。
+原有 `Piploft` Scheme 也连接同一测试服，应用产物为 `Billow.app`。测试配置向 Flow 上报新购和恢复购买时使用 `sandBoxTest: true`。Apple 沙盒购买联调需要 App Store Connect 和 Flow 测试后台登记相同商品。`Piploft Local StoreKit` 另配有 [Xcode 本地订阅目录](Config/Piploft.storekit)。本地参考价和 Flow 下单金额分别配置，客户端在后台核实权益后开通会员。
 
 ## 登录与首次使用
 

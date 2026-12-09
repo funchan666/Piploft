@@ -56,6 +56,9 @@ final class Subscriptions: ObservableObject {
         observer = nil
     }
     private func orders() throws -> [Order] { try Vault.read([Order].self, name: journalKey) ?? [] }
+    private func sandboxReceipt(_ orderSetting: Bool?) -> Bool {
+        Settings.value("forceSandboxReceipts") == "YES" || orderSetting == true
+    }
     private func update(_ order: Order) throws {
         var values = try orders()
         values.removeAll { $0.id == order.id }
@@ -108,7 +111,7 @@ final class Subscriptions: ObservableObject {
             let billing = release["ios"] as? Object
             let order = Order(
                 id: UUID(), user: drive.api.owner, product: id, number: number,
-                sandbox: Wire.bool(billing?["sandBoxTest"]) ?? (Settings.value("host") == "devapi.io-jp.com"),
+                sandbox: sandboxReceipt(Wire.bool(billing?["sandBoxTest"])),
                 verificationKey: Wire.string(billing?["iosVerifyShareKey"]))
             try update(order)
             try drive.api.check()
@@ -141,7 +144,7 @@ final class Subscriptions: ObservableObject {
         guard order.user == drive.api.owner else { throw Issue.changed }
         var body: Object = [
             "purchaseID": order.number, "transactionId": transaction, "verificationData": receipt, "status": status,
-            "sandBoxTest": order.sandbox,
+            "sandBoxTest": sandboxReceipt(order.sandbox),
         ]
         if let key = order.verificationKey { body["iosVerifyShareKey"] = key }
         let result = try await drive.api.call("/app-api/flow/rights-order/buySuccess", "POST", body: body)

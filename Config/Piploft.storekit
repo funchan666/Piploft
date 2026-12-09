@@ -15,7 +15,7 @@
         {
           "adHocOffers": [],
           "codeOffers": [],
-          "displayPrice": "4.99",
+          "displayPrice": "9.99",
           "familyShareable": false,
           "groupNumber": 1,
           "internalID": "E45B3C64",
@@ -26,7 +26,7 @@
               "locale": "en_US"
             }
           ],
-          "productID": "com.piploft.testing.plus.month",
+          "productID": "coins_1.99",
           "recurringSubscriptionPeriod": "P1M",
           "referenceName": "Billow Plus month",
           "subscriptionGroupID": "8AE3551A",
@@ -35,7 +35,7 @@
         {
           "adHocOffers": [],
           "codeOffers": [],
-          "displayPrice": "39.99",
+          "displayPrice": "99.99",
           "familyShareable": false,
           "groupNumber": 1,
           "internalID": "E8CC65E7",
@@ -46,7 +46,7 @@
               "locale": "en_US"
             }
           ],
-          "productID": "com.piploft.testing.plus.year",
+          "productID": "conis_4.99",
           "recurringSubscriptionPeriod": "P1Y",
           "referenceName": "Billow Plus year",
           "subscriptionGroupID": "8AE3551A",

@@ -1,51 +1,140 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-<key>CFBundleDevelopmentRegion</key><string>en</string>
-<key>CFBundleDisplayName</key><string>Billow</string>
-<key>CFBundleExecutable</key><string>$(EXECUTABLE_NAME)</string>
-<key>CFBundleIdentifier</key><string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
-<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
-<key>CFBundleName</key><string>$(PRODUCT_NAME)</string>
-<key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>$(MARKETING_VERSION)</string>
-<key>CFBundleVersion</key><string>$(CURRENT_PROJECT_VERSION)</string>
-<key>UILaunchScreen</key><dict><key>UIColorName</key><string>Paper</string><key>UIImageName</key><string>Mark</string></dict>
-<key>UIApplicationSceneManifest</key><dict><key>UIApplicationSupportsMultipleScenes</key><false/></dict>
-<key>UISupportedInterfaceOrientations</key><array><string>UIInterfaceOrientationPortrait</string><string>UIInterfaceOrientationLandscapeLeft</string><string>UIInterfaceOrientationLandscapeRight</string><string>UIInterfaceOrientationPortraitUpsideDown</string></array>
-<key>CFBundleURLTypes</key><array>
-<dict><key>CFBundleURLName</key><string>$(PRODUCT_BUNDLE_IDENTIFIER).share</string><key>CFBundleURLSchemes</key><array><string>$(PIP_SHARE_SCHEME)</string><string>$(PIP_SCHEME)</string></array></dict>
-<dict><key>CFBundleURLName</key><string>Google</string><key>CFBundleURLSchemes</key><array><string>$(PIP_GOOGLE_CALLBACK)</string></array></dict></array>
-<key>UIBackgroundModes</key><array><string>audio</string></array>
-<key>NSPhotoLibraryAddUsageDescription</key><string>Save a video you choose from Billow to your photo library.</string>
-<key>GIDClientID</key><string>$(PIP_GOOGLE_IOS)</string>
-<key>GADApplicationIdentifier</key><string>$(PIP_AD_APP)</string>
-<key>GADDelayAppMeasurementInit</key><true/>
-<key>Piploft</key><dict>
-<key>host</key><string>$(PIP_HOST)</string>
-<key>name</key><string>$(PIP_NAME)</string>
-<key>package</key><string>$(PIP_PACKAGE)</string>
-<key>scheme</key><string>$(PIP_SCHEME)</string>
-<key>shareScheme</key><string>$(PIP_SHARE_SCHEME)</string>
-<key>prefix</key><string>$(PIP_CLOUD_PREFIX)</string>
-<key>googleIOS</key><string>$(PIP_GOOGLE_IOS)</string>
-<key>googleWeb</key><string>$(PIP_GOOGLE_WEB)</string>
-<key>googleCallback</key><string>$(PIP_GOOGLE_CALLBACK)</string>
-<key>xClient</key><string>$(PIP_X_CLIENT)</string>
-<key>xExchange</key><string>$(PIP_X_EXCHANGE)</string>
-<key>emailSend</key><string>$(PIP_EMAIL_SEND)</string>
-<key>emailLogin</key><string>$(PIP_EMAIL_LOGIN)</string>
-<key>emailRegister</key><string>$(PIP_EMAIL_REGISTER)</string>
-<key>deleteAccount</key><string>$(PIP_DELETE_ACCOUNT)</string>
-<key>monthID</key><string>$(PIP_MONTH_ID)</string>
-<key>yearID</key><string>$(PIP_YEAR_ID)</string>
-<key>monthPrice</key><string>$(PIP_MONTH_PRICE)</string>
-<key>yearPrice</key><string>$(PIP_YEAR_PRICE)</string>
-<key>currency</key><string>$(PIP_PRICE_CURRENCY)</string>
-<key>monthUSD</key><string>$(PIP_MONTH_ORDER_USD)</string>
-<key>yearUSD</key><string>$(PIP_YEAR_ORDER_USD)</string>
-<key>terms</key><string>$(PIP_TERMS)</string>
-<key>privacy</key><string>$(PIP_PRIVACY)</string>
-<key>website</key><string>$(PIP_WEBSITE)</string>
-<key>adApp</key><string>$(PIP_AD_APP)</string>
-</dict></dict></plist>
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleDisplayName</key>
+	<string>Billow</string>
+	<key>CFBundleExecutable</key>
+	<string>$(EXECUTABLE_NAME)</string>
+	<key>CFBundleIdentifier</key>
+	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>$(PRODUCT_NAME)</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>$(MARKETING_VERSION)</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>$(PRODUCT_BUNDLE_IDENTIFIER).share</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>$(PIP_SHARE_SCHEME)</string>
+				<string>$(PIP_SCHEME)</string>
+			</array>
+		</dict>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>Google</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>$(PIP_GOOGLE_CALLBACK)</string>
+			</array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLName</key>
+			<string>billow</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>billow</string>
+			</array>
+		</dict>
+	</array>
+	<key>CFBundleVersion</key>
+	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>GADApplicationIdentifier</key>
+	<string>$(PIP_AD_APP)</string>
+	<key>GADDelayAppMeasurementInit</key>
+	<true/>
+	<key>GIDClientID</key>
+	<string>$(PIP_GOOGLE_IOS)</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Save a video you choose from Billow to your photo library.</string>
+	<key>Piploft</key>
+	<dict>
+		<key>adApp</key>
+		<string>$(PIP_AD_APP)</string>
+		<key>currency</key>
+		<string>$(PIP_PRICE_CURRENCY)</string>
+		<key>deleteAccount</key>
+		<string>$(PIP_DELETE_ACCOUNT)</string>
+		<key>emailLogin</key>
+		<string>$(PIP_EMAIL_LOGIN)</string>
+		<key>emailRegister</key>
+		<string>$(PIP_EMAIL_REGISTER)</string>
+		<key>emailSend</key>
+		<string>$(PIP_EMAIL_SEND)</string>
+		<key>googleCallback</key>
+		<string>$(PIP_GOOGLE_CALLBACK)</string>
+		<key>googleIOS</key>
+		<string>$(PIP_GOOGLE_IOS)</string>
+		<key>googleWeb</key>
+		<string>$(PIP_GOOGLE_WEB)</string>
+		<key>host</key>
+		<string>$(PIP_HOST)</string>
+		<key>monthID</key>
+		<string>$(PIP_MONTH_ID)</string>
+		<key>monthPrice</key>
+		<string>$(PIP_MONTH_PRICE)</string>
+		<key>monthUSD</key>
+		<string>$(PIP_MONTH_ORDER_USD)</string>
+		<key>name</key>
+		<string>$(PIP_NAME)</string>
+		<key>package</key>
+		<string>$(PIP_PACKAGE)</string>
+		<key>prefix</key>
+		<string>$(PIP_CLOUD_PREFIX)</string>
+		<key>privacy</key>
+		<string>$(PIP_PRIVACY)</string>
+		<key>scheme</key>
+		<string>$(PIP_SCHEME)</string>
+		<key>shareScheme</key>
+		<string>$(PIP_SHARE_SCHEME)</string>
+		<key>terms</key>
+		<string>$(PIP_TERMS)</string>
+		<key>website</key>
+		<string>$(PIP_WEBSITE)</string>
+		<key>xClient</key>
+		<string>$(PIP_X_CLIENT)</string>
+		<key>xExchange</key>
+		<string>$(PIP_X_EXCHANGE)</string>
+		<key>yearID</key>
+		<string>$(PIP_YEAR_ID)</string>
+		<key>yearPrice</key>
+		<string>$(PIP_YEAR_PRICE)</string>
+		<key>yearUSD</key>
+		<string>$(PIP_YEAR_ORDER_USD)</string>
+	</dict>
+	<key>UIApplicationSceneManifest</key>
+	<dict>
+		<key>UIApplicationSupportsMultipleScenes</key>
+		<false/>
+	</dict>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>audio</string>
+	</array>
+	<key>UILaunchScreen</key>
+	<dict>
+		<key>UIColorName</key>
+		<string>Paper</string>
+		<key>UIImageName</key>
+		<string>Mark</string>
+	</dict>
+	<key>UISupportedInterfaceOrientations</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+		<string>UIInterfaceOrientationLandscapeLeft</string>
+		<string>UIInterfaceOrientationLandscapeRight</string>
+		<string>UIInterfaceOrientationPortraitUpsideDown</string>
+	</array>
+</dict>
+</plist>
