@@ -427,12 +427,9 @@ final class Drive: ObservableObject {
             var detail: Entry?
             if let source = node.source {
                 if source == request.virtual, request.node == nil { detail = request }
-                let knownURL =
-                    download
-                    ? node.original ?? detail?.original
-                    : node.stream ?? detail?.stream ?? node.original ?? detail?.original ?? node.preview
-                        ?? detail?.preview
-                if knownURL == nil {
+                let playbackURL = node.stream ?? detail?.stream ?? node.original ?? detail?.original ?? node.preview
+                    ?? detail?.preview
+                if download || playbackURL == nil {
                     do {
                         if let found = try await reader.detail(source) {
                             detail = found
@@ -445,8 +442,8 @@ final class Drive: ObservableObject {
                     }
                 }
             }
-            node.stream = node.stream ?? detail?.stream
-            node.original = node.original ?? detail?.original
+            node.stream = download ? detail?.stream ?? node.stream : node.stream ?? detail?.stream
+            node.original = download ? detail?.original ?? node.original : node.original ?? detail?.original
             node.preview = node.preview ?? detail?.preview
             if let kind = detail?.kind, node.kind == .document { node.kind = kind }
             let media =

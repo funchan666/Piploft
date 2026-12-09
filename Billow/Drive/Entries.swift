@@ -47,7 +47,7 @@ struct Entry: Hashable, Codable, Identifiable {
             personal: folder && code == nil && Wire.string(row["flowNetDiskId"]) == nil
                 && Wire.count(row["childrenSyncStatus"]) != 1,
             childrenSyncStatus: Wire.count(row["childrenSyncStatus"]),
-            created: Wire.date(row["createTime"]), stream: stream, original: Wire.url(row["fileUrl"]),
+            created: Wire.date(row["createTime"]), stream: stream, original: Wire.url(row["fileUrl"]) ?? Wire.url(row["originUrl"]),
             preview: Wire.url(row["previewUrl"]), cover: Wire.url(row["coverImage"]))
     }
     static func sourceCodes(_ row: Object) -> [String] {

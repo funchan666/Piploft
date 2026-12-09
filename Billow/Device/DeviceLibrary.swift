@@ -33,6 +33,8 @@ struct DeviceIndex: Codable {
 private enum TransferEvent {
     case bytes(UUID, Int64, Int64)
     case fraction(UUID, Double)
+    case missingFile(UUID)
+    case playlist(UUID, URL)
     case ordinary(UUID, String)
     case package(UUID, String)
     case finish(UUID)
@@ -58,9 +60,14 @@ private final class TransferDelegate: NSObject, URLSessionDownloadDelegate, AVAs
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
         guard let id = attempt(downloadTask) else { return }
         do {
-            guard let http = downloadTask.response as? HTTPURLResponse, [200, 206].contains(http.statusCode),
-                http.url?.scheme == "https"
-            else {
+            guard let http = downloadTask.response as? HTTPURLResponse, http.url?.scheme?.lowercased() == "https" else {
+                throw Issue("The download did not return a complete file.")
+            }
+            if [404, 410].contains(http.statusCode) {
+                post(.missingFile(id))
+                return
+            }
+            guard [200, 206].contains(http.statusCode) else {
                 throw Issue("The download did not return a complete file.")
             }
             if http.statusCode == 206 {
@@ -70,8 +77,14 @@ private final class TransferDelegate: NSObject, URLSessionDownloadDelegate, AVAs
                     throw Issue("The download did not return a complete file.")
                 }
             }
-            guard http.mimeType?.lowercased().contains("mpegurl") != true else {
-                throw Issue("This download is a streaming playlist.")
+            // Signed CDN URLs may have neither a playlist extension nor an HLS content type.
+            let handle = try FileHandle(forReadingFrom: location)
+            defer { try? handle.close() }
+            let prefix = try handle.read(upToCount: 7)
+            if http.mimeType?.lowercased().contains("mpegurl") == true || prefix == Data("#EXTM3U".utf8) {
+                guard let url = http.url else { throw Issue.invalid }
+                post(.playlist(id, url))
+                return
             }
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             let file = directory.appendingPathComponent(id.uuidString)
@@ -88,13 +101,19 @@ private final class TransferDelegate: NSObject, URLSessionDownloadDelegate, AVAs
         let seconds = loadedTimeRanges.reduce(0) { $0 + $1.timeRangeValue.duration.seconds }
         if total.isFinite, total > 0, seconds.isFinite { post(.fraction(id, min(1, seconds / total))) }
     }
-    func urlSession(_ session: URLSession, assetDownloadTask: AVAssetDownloadTask, didFinishDownloadingTo location: URL)
-    {
-        if let id = attempt(assetDownloadTask) {
-            let home = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true).standardizedFileURL.path + "/"
-            let path = location.standardizedFileURL.path
-            if path.hasPrefix(home) { post(.package(id, String(path.dropFirst(home.count)))) }
-        }
+    private func recordPackage(_ task: AVAssetDownloadTask, at location: URL) {
+        guard let id = attempt(task) else { return }
+        let home = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+            .resolvingSymlinksInPath().standardizedFileURL.path + "/"
+        let path = location.resolvingSymlinksInPath().standardizedFileURL.path
+        if path.hasPrefix(home) { post(.package(id, String(path.dropFirst(home.count)))) }
+    }
+    @available(iOS 18.0, *)
+    func urlSession(_ session: URLSession, assetDownloadTask: AVAssetDownloadTask, willDownloadTo location: URL) {
+        recordPackage(assetDownloadTask, at: location)
+    }
+    func urlSession(_ session: URLSession, assetDownloadTask: AVAssetDownloadTask, didFinishDownloadingTo location: URL) {
+        recordPackage(assetDownloadTask, at: location)
     }
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         guard let id = attempt(task) else { return }
@@ -132,6 +151,7 @@ final class DeviceLibrary: ObservableObject {
     @Published var error: String?
     private var readable = true
     private var detached = false
+    private var preparingStreams: Set<UUID> = []
     private var directory: URL { drive.disk.root.appendingPathComponent("Files", isDirectory: true) }
     private lazy var sink = TransferDelegate(directory: directory) { [weak self] event in self?.handle(event) }
     private lazy var filesSession: URLSession = URLSession(
@@ -170,11 +190,14 @@ final class DeviceLibrary: ObservableObject {
         return configuration
     }
     func reconnect() async {
+        let previouslyActive = Set(book.transfers.filter { $0.state == .active }.map(\.attempt))
         let a = await filesSession.allTasks
         let b = await hlsSession.allTasks
         let ids = Set((a + b).compactMap(\.taskDescription))
+        guard !detached, drive.api.active else { return }
         for i in book.transfers.indices
-        where book.transfers[i].state == .active && !ids.contains(book.transfers[i].attempt.uuidString) {
+        where book.transfers[i].state == .active && previouslyActive.contains(book.transfers[i].attempt)
+            && !preparingStreams.contains(book.transfers[i].attempt) && !ids.contains(book.transfers[i].attempt.uuidString) {
             book.transfers[i].state = .failed
             book.transfers[i].problem = L("Download interrupted. Retry to continue.")
         }
@@ -249,21 +272,17 @@ final class DeviceLibrary: ObservableObject {
         if book.transfers.contains(where: { $0.source.id == item.id && $0.state == .active }) { return }
         let attempt = UUID()
         let task: URLSessionTask
-        if url.pathExtension.lowercased() == "m3u8"
-            || (url == item.stream && item.original != url && url.pathExtension.isEmpty)
-        {
-            let asset = AVURLAsset(url: url)
-            let duration = try await asset.load(.duration)
-            guard duration.seconds.isFinite, duration.seconds > 0, try await asset.load(.isPlayable) else {
-                throw Issue("This stream is unavailable for offline viewing.")
-            }
-            task = hlsSession.makeAssetDownloadTask(
-                downloadConfiguration: AVAssetDownloadConfiguration(asset: asset, title: item.name))
+        if url.pathExtension.lowercased() == "m3u8" {
+            task = try await streamTask(url: url, title: item.name)
         } else {
             task = filesSession.downloadTask(with: url)
         }
         do {
             try drive.api.check()
+            guard !detached, !book.transfers.contains(where: { $0.source.id == item.id && $0.state == .active }) else {
+                task.cancel()
+                return
+            }
             var next = book
             if let retry { next.transfers.removeAll { $0.id == retry } }
             next.transfers.insert(Transfer(id: retry ?? UUID(), source: item, attempt: attempt, state: .active), at: 0)
@@ -276,12 +295,49 @@ final class DeviceLibrary: ObservableObject {
             throw error
         }
     }
+    private func streamTask(url: URL, title: String) async throws -> AVAssetDownloadTask {
+        let asset = AVURLAsset(url: url)
+        let (playable, duration, protected) = try await asset.load(.isPlayable, .duration, .hasProtectedContent)
+        guard playable, !protected, duration.seconds.isFinite, duration.seconds > 0 else {
+            throw Issue("This stream is unavailable for offline viewing.")
+        }
+        try drive.api.check()
+        return hlsSession.makeAssetDownloadTask(
+            downloadConfiguration: AVAssetDownloadConfiguration(asset: asset, title: title))
+    }
+    private func continueAsStream(attempt: UUID, url: URL, title: String) {
+        guard preparingStreams.insert(attempt).inserted else { return }
+        Task {
+            defer { preparingStreams.remove(attempt) }
+            do {
+                let task = try await streamTask(url: url, title: title)
+                guard !detached, let i = book.transfers.firstIndex(where: { $0.attempt == attempt && $0.state == .active })
+                else {
+                    task.cancel()
+                    return
+                }
+                var next = book
+                let streamAttempt = UUID()
+                next.transfers[i].attempt = streamAttempt
+                next.transfers[i].received = 0
+                next.transfers[i].expected = nil
+                next.transfers[i].fraction = 0
+                do { try drive.disk.write(next, "device.json") } catch {
+                    task.cancel()
+                    throw error
+                }
+                book = next
+                task.taskDescription = streamAttempt.uuidString
+                task.resume()
+            } catch { handle(.failure(attempt, error.localizedDescription)) }
+        }
+    }
     private func handle(_ event: TransferEvent) {
         guard !detached else { return }
         let id: UUID
         switch event {
-        case .bytes(let value, _, _), .fraction(let value, _), .ordinary(let value, _), .package(let value, _),
-            .finish(let value), .failure(let value, _):
+        case .bytes(let value, _, _), .fraction(let value, _), .missingFile(let value), .playlist(let value, _),
+            .ordinary(let value, _), .package(let value, _), .finish(let value), .failure(let value, _):
             id = value
         }
         guard let i = book.transfers.firstIndex(where: { $0.attempt == id && $0.state != .complete }) else { return }
@@ -292,6 +348,17 @@ final class DeviceLibrary: ObservableObject {
             return
         case .fraction(_, let f):
             book.transfers[i].fraction = f
+            return
+        case .missingFile:
+            let source = book.transfers[i].source
+            if source.kind == .video, source.original != nil, let stream = source.stream, stream != source.original {
+                continueAsStream(attempt: id, url: stream, title: source.name)
+                return
+            }
+            book.transfers[i].state = .failed
+            book.transfers[i].problem = L("The download did not return a complete file.")
+        case .playlist(_, let url):
+            continueAsStream(attempt: id, url: url, title: book.transfers[i].source.name)
             return
         case .package(_, let path): book.transfers[i].packagePath = path
         case .failure(_, let text):
@@ -311,7 +378,8 @@ final class DeviceLibrary: ObservableObject {
                 book.transfers[i].problem = error.localizedDescription
             }
         case .finish:
-            if let path = book.transfers[i].packagePath {
+            if let path = book.transfers[i].packagePath,
+                FileManager.default.fileExists(atPath: URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(path).path) {
                 finish(i, path: path, package: true)
             } else {
                 book.transfers[i].state = .failed

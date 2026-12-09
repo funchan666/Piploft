@@ -230,7 +230,12 @@ final class Identity: NSObject, ObservableObject {
         }
     }
     func beginReauthorization() {
-        guard !working else { return }
+        guard !working, api == nil else { return }
+        // Once a new sign-in is requested, a relaunch must not replay the previous provider.
+        do { try Vault.remove("session") } catch {
+            message = error.localizedDescription
+            return
+        }
         recovery = nil
         offlineSession = nil
         message = nil

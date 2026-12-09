@@ -150,7 +150,14 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
 
 @MainActor
 final class API {
-    private static let transport = URLSession(configuration: .ephemeral, delegate: NoRedirect(), delegateQueue: nil)
+    private static let transport: URLSession = {
+        // Business requests authenticate with the current Bearer token, including after an account switch.
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpShouldSetCookies = false
+        configuration.httpCookieStorage = nil
+        configuration.urlCredentialStorage = nil
+        return URLSession(configuration: configuration, delegate: NoRedirect(), delegateQueue: nil)
+    }()
     let session: Credentials?
     var active = true
     var unauthorized: (() -> Void)?
