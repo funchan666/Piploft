@@ -177,10 +177,10 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
     func stop() {
         observing = false
         queue.remove(self)
-        switchMonitor?.cancel()
-        timeout?.cancel()
         deliveries?.cancel()
-        checkout = nil
+        endCheckout()
+        completion = nil
+        plan = nil
         restoring = false
     }
 
@@ -250,6 +250,7 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
 
     func refreshPlan(for product: Product) async throws {
         let current = try await verifiedPlan(for: product)
+        try Task.checkCancellation()
         try drive.api.check()
         plan = current
     }
@@ -415,7 +416,8 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
         // A scheduled change may retain the old token at renewal. Require Apple's signed transaction
         // to identify this exact queue item and the subscription chain owned when the switch began.
         let switches = local.filter { $0.switchOriginal != nil && $0.transactionID == nil && $0.failure == nil }
-        if !switches.isEmpty, let id, let result = await StoreKit.Transaction.latest(for: product),
+        if tx.transactionState == .purchased || tx.transactionState == .restored, !switches.isEmpty,
+           let id, let result = await StoreKit.Transaction.latest(for: product),
            case .verified(let signed) = result, String(signed.id) == id, signed.productID == product,
            signed.revocationDate == nil, signed.ownershipType == .purchased {
             let eligible = switches.filter {
@@ -526,7 +528,7 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
             let alreadyConfirmed = order.acknowledged(id) || (state == .restored && original.map(order.acknowledged) == true)
             if !alreadyConfirmed {
                 order.queueTransaction = order.transactionID ?? original ?? id
-                order.queueOriginal = order.originalID ?? original ?? id
+                order.queueOriginal = order.originalID ?? order.switchOriginal ?? original ?? id
                 try update(order)
                 backUpBinding(order)
                 try await send(order, transaction: id, receipt: verificationData(), status: "purchased")

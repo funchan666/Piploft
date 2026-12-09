@@ -248,12 +248,8 @@ struct PlansScreen: View {
                         Text(verbatim: status).font(.subheadline.weight(.medium))
                     }
                     if shop.busy { ProgressMessage(line: L("Checking your purchase…")) }
-                    if shop.plan == nil && drive.member != true {
-                        Button(L("Subscribe")) {
-                            guard let product = products[selected] else { return }
-                            submit(selected, product)
-                        }.buttonStyle(BillowButton(primary: true)).disabled(shop.busy || loadingProducts || products[selected] == nil)
-                    } else if shop.plan == nil {
+                    purchaseButton
+                    if drive.member == true && shop.plan == nil && !loadingProducts {
                         Text(verbatim: L("Your current Apple subscription could not be confirmed."))
                             .font(.footnote).foregroundStyle(Color.secondaryInk)
                     }
@@ -332,6 +328,33 @@ struct PlansScreen: View {
         Task { await shop.purchase(term, product: product, storefront: store, switchingFrom: original) }
     }
 
+    private func canSwitch(to product: Product) -> Bool {
+        guard let plan = shop.plan, plan.owned else { return false }
+        return plan.group == product.subscription?.subscriptionGroupID && plan.product != product.id && plan.next != product.id
+    }
+
+    private var purchaseButton: some View {
+        let target: Term?
+        let title: String
+        if let plan = shop.plan {
+            target = Term.allCases.first { term in products[term].map { canSwitch(to: $0) } == true }
+            if let target, let product = products[target] {
+                title = String(format: L("Switch to %@"), product.displayName)
+            } else {
+                title = L(plan.next != nil && plan.next != plan.product ? "At next renewal" : "Current plan")
+            }
+        } else {
+            target = drive.member == true ? nil : selected
+            title = L("Subscribe")
+        }
+        return Button(title) {
+            guard let target, let product = products[target] else { return }
+            submit(target, product)
+        }
+        .buttonStyle(BillowButton(primary: true))
+        .disabled(shop.busy || loadingProducts || target.flatMap { products[$0] } == nil)
+    }
+
     private func planRow(_ term: Term, product: Product) -> some View {
         let layout = type.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
@@ -339,7 +362,7 @@ struct PlansScreen: View {
         let plan = shop.plan
         let current = plan?.product == product.id
         let scheduled = !current && plan?.next == product.id
-        let canSwitch = plan?.owned == true && plan?.group == product.subscription?.subscriptionGroupID && !current && !scheduled
+        let canSwitch = self.canSwitch(to: product)
         return Button {
             selected = term
             shop.status = nil

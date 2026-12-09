@@ -341,3 +341,4 @@
 "Apple confirmed your plan change." = "Apple에서 요금제 변경을 확인했습니다.";
 "Plan change confirmed. Your new plan starts on %@." = "요금제 변경이 확인되었습니다. 새 요금제는 %@부터 시작됩니다.";
 "Plan change confirmed. Your new plan starts at the next renewal." = "요금제 변경이 확인되었습니다. 새 요금제는 다음 갱신일부터 시작됩니다.";
+"Switch to %@" = "%@로 변경";

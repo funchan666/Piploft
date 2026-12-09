@@ -341,3 +341,4 @@
 "Apple confirmed your plan change." = "Apple がプランの変更を確認しました。";
 "Plan change confirmed. Your new plan starts on %@." = "プランの変更を受け付けました。新しいプランは %@ から始まります。";
 "Plan change confirmed. Your new plan starts at the next renewal." = "プランの変更を受け付けました。新しいプランは次回の更新時から始まります。";
+"Switch to %@" = "%@ に変更";
