@@ -44,7 +44,7 @@ targets:
       base:
         PRODUCT_NAME: Billow
         INFOPLIST_FILE: Billow/Info.plist
-        INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: Save a video you choose from Billow to your photo library.
+        INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: When you tap Save video to Photos, Billow adds a copy of the video to your photo library.
         CODE_SIGN_ENTITLEMENTS: Billow/Billow.entitlements
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS: NO

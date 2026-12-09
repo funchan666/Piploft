@@ -51,7 +51,7 @@
 	<key>GIDServerClientID</key>
 	<string>$(BILLOW_GOOGLE_WEB)</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
-	<string>Save a video you choose from Billow to your photo library.</string>
+	<string>When you tap Save video to Photos, Billow adds a copy of the video to your photo library.</string>
 	<key>Billow</key>
 	<dict>
 		<key>adApp</key>
