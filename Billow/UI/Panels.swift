@@ -249,7 +249,10 @@ struct WebPage: View {
                     .font(.subheadline.weight(.medium)).foregroundStyle(Color.secondaryInk)
                     .lineLimit(1).truncationMode(.middle)
                 Spacer()
-                if url != nil && loading { ProgressView().controlSize(.small).accessibilityLabel(Text(verbatim: L("Loading…"))) }
+                if url != nil && loading {
+                    HStack { LoadingGlyph(size: 18) }.accessibilityElement(children: .ignore)
+                        .accessibilityLabel(Text(verbatim: L("Loading…")))
+                }
                 TextAction(L("Close"), back)
             }.padding(.horizontal, 20).protectedBar(atTop: true)
             Hairline()

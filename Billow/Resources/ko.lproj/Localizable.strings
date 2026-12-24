@@ -416,6 +416,10 @@
 "Adding to queue…" = "대기열에 추가하는 중…";
 "Uploads" = "업로드";
 "Downloads" = "다운로드";
+"Your queue is empty" = "대기열이 비어 있습니다";
+"Finished uploads and downloads will appear here." = "완료된 업로드와 다운로드가 여기에 표시됩니다.";
+"Importing files…" = "파일 가져오는 중…";
+"Preparing download…" = "다운로드 준비 중…";
 "All transfers complete" = "모든 전송 완료";
 "No transfers yet" = "아직 전송 내역이 없습니다";
 "No completed transfers" = "완료된 전송이 없습니다";

@@ -416,6 +416,10 @@
 "Adding to queue…" = "Menambahkan ke antrean…";
 "Uploads" = "Unggahan";
 "Downloads" = "Unduhan";
+"Your queue is empty" = "Antrean kosong";
+"Finished uploads and downloads will appear here." = "Unggahan dan unduhan yang selesai akan muncul di sini.";
+"Importing files…" = "Mengimpor file…";
+"Preparing download…" = "Menyiapkan unduhan…";
 "All transfers complete" = "Semua transfer selesai";
 "No transfers yet" = "Belum ada transfer";
 "No completed transfers" = "Belum ada transfer yang selesai";

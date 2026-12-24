@@ -416,6 +416,10 @@
 "Adding to queue…" = "Añadiendo a la cola…";
 "Uploads" = "Subidas";
 "Downloads" = "Descargas";
+"Your queue is empty" = "La cola está vacía";
+"Finished uploads and downloads will appear here." = "Aquí aparecerán las subidas y descargas finalizadas.";
+"Importing files…" = "Importando archivos…";
+"Preparing download…" = "Preparando la descarga…";
 "All transfers complete" = "Transferencias completadas";
 "No transfers yet" = "Aún no hay transferencias";
 "No completed transfers" = "No hay transferencias completadas";

@@ -9,11 +9,12 @@ struct HomeScreen: View {
         Column(spacing: 24, header: ShelfHeader(showsSearch: true)) {
             let unfinished = Array(drive.index.watched.lazy.filter { !$0.isFinished }.prefix(3))
             let shelf = unfinished.isEmpty ? Array(drive.index.watched.prefix(1)) : unfinished
+            let saved = drive.recentSaved
             if !shelf.isEmpty {
                 WatchShelf(stamps: shelf)
             } else {
                 Button {
-                    desk.tab = .files
+                    desk.push(.cloud(0, L("My drive")))
                 } label: {
                     VStack(alignment: .leading, spacing: 18) {
                         HStack(spacing: 8) {
@@ -31,12 +32,19 @@ struct HomeScreen: View {
                             if let used = drive.inventory?.used, let capacity = drive.capacity, capacity > 0 {
                                 Meter(fraction: Double(used) / Double(capacity), tint: .white, track: .white.opacity(0.35))
                             }
+                        } else if drive.inventory == nil && drive.error == nil {
+                            HStack(spacing: 10) {
+                                LoadingGlyph(color: .white)
+                                Text(verbatim: L("Checking space")).font(.title3.weight(.medium))
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
                         } else {
                             Text(verbatim: L("Browse files")).font(.title2.weight(.semibold))
                         }
                     }.padding(22).frame(maxWidth: .infinity, minHeight: 142, alignment: .leading)
+                        .multilineTextAlignment(.leading)
                         .foregroundStyle(.white).billowCover(cornerRadius: 22)
-                }.buttonStyle(.plain).accessibilityHint(Text(verbatim: L("Browse files")))
+                }.buttonStyle(BillowPress()).accessibilityHint(Text(verbatim: L("Browse files")))
             }
             let pins = drive.index.pinnedLinks.prefix(3)
             VStack(alignment: .leading, spacing: 4) {
@@ -45,16 +53,17 @@ struct HomeScreen: View {
                     Button { desk.showLinkInbox() } label: {
                         HStack(spacing: 10) {
                             Glyph(name: "ShareLink", size: 19)
-                            Text(verbatim: L("Open inbox")).font(.headline)
+                            Text(verbatim: L("Open inbox")).font(.headline).multilineTextAlignment(.leading)
+                                .fixedSize(horizontal: false, vertical: true)
                             Spacer(minLength: 4)
                             if drive.journalReadable {
                                 Text(verbatim: drive.index.inbox.count.formatted(.number.locale(appLocale)))
-                                    .font(.headline).monospacedDigit()
+                                    .font(.headline).monospacedDigit().fixedSize()
                             }
                             Glyph(name: "Back", size: 11, forward: true)
                         }.foregroundStyle(Color.brand).padding(.horizontal, 16)
                             .padding(.top, 9).frame(minHeight: 56).contentShape(Rectangle())
-                    }.buttonStyle(.plain)
+                    }.buttonStyle(BillowPress())
                     if !pins.isEmpty {
                         Text(verbatim: L("Pinned to Home")).font(.caption.weight(.semibold))
                             .foregroundStyle(Color.secondaryInk).padding(.top, 6).padding(.horizontal, 16)
@@ -66,7 +75,7 @@ struct HomeScreen: View {
                     }
                 }.padding(.bottom, 5).background { IndexTabFace(color: .tintPaper) }
             }
-            if drive.recentSaved.isEmpty, drive.index.watched.isEmpty, drive.inventory != nil, drive.error == nil {
+            if saved.isEmpty, drive.index.watched.isEmpty, drive.inventory != nil, drive.error == nil {
                 VStack(alignment: .leading, spacing: 8) {
                     SectionLine(title: L("Your activity"))
                     let layout = type.isAccessibilitySize
@@ -74,27 +83,17 @@ struct HomeScreen: View {
                     layout {
                         historyButton(watch: false)
                         historyButton(watch: true)
-                    }
+                    }.fixedSize(horizontal: false, vertical: true)
                 }
             } else {
                 VStack(alignment: .leading, spacing: 0) {
-                    SectionLine(title: L("Recently saved"), action: drive.recentSaved.isEmpty ? nil : L("View all")) {
+                    SectionLine(title: L("Recently saved"), action: saved.isEmpty ? nil : L("View all")) {
                         desk.push(.history(false))
                     }
-                    if drive.recentSaved.isEmpty {
-                        if drive.error == nil {
-                            if drive.inventory == nil {
-                                ProgressMessage(line: L("Loading files…"))
-                            } else {
-                                historyEmpty(watch: false, compact: true, desk: desk)
-                            }
-                        }
-                    } else {
-                        ForEach(drive.recentSaved.prefix(5)) { row in savedRow(row, drive: drive, desk: desk) }
-                    }
-                    if let error = drive.error { Problem(message: error) { Task { await drive.refresh() } } }
+                    ForEach(saved.prefix(5)) { row in savedRow(row, drive: drive, desk: desk) }
+                    SavedListStatus(empty: saved.isEmpty, compact: true)
                 }
-                if drive.index.watched.isEmpty && !drive.recentSaved.isEmpty {
+                if drive.index.watched.isEmpty && !saved.isEmpty && drive.journalReadable {
                     historyEmpty(watch: true, compact: true, desk: desk)
                 }
             }
@@ -115,10 +114,10 @@ struct HomeScreen: View {
                 Text(verbatim: L(watch ? "Watch history" : "Save history")).font(.headline)
                 Text(verbatim: L(watch ? "No watch history yet" : "No saves yet"))
                     .font(.footnote).foregroundStyle(Color.secondaryInk)
-            }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
+            }.padding(14).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .background(Color.surface, in: RoundedRectangle(cornerRadius: 16))
                 .multilineTextAlignment(.leading).contentShape(Rectangle())
-        }.buttonStyle(.plain)
+        }.buttonStyle(BillowPress())
     }
 }
 private struct WatchShelf: View {
@@ -145,7 +144,7 @@ private struct WatchShelf: View {
                         Button { selectedID = next?.id } label: {
                             Glyph(name: "Back", size: 16, forward: true)
                                 .frame(width: 44, height: 44).contentShape(Rectangle())
-                        }.buttonStyle(.plain).accessibilityLabel(Text(verbatim: L("Next video")))
+                        }.buttonStyle(BillowPress()).accessibilityLabel(Text(verbatim: L("Next video")))
                             .disabled(next == nil).opacity(next == nil ? 0.4 : 1)
                     }.foregroundStyle(Color.brand).controlGlass(in: Capsule())
                         .frame(maxWidth: .infinity, alignment: .trailing)
@@ -161,17 +160,21 @@ private struct ResumePanel: View {
     var body: some View {
         Button(action: open) {
             VStack(alignment: .leading, spacing: 20) {
-                HStack(spacing: 12) {
+                let layout = type.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+                    : AnyLayout(HStackLayout(spacing: 12))
+                layout {
                     FileBadge(item: stamp.thumbnail)
                     Text(verbatim: stamp.name).font(.title2.weight(.semibold)).tracking(-0.5)
-                    .lineLimit(type.isAccessibilitySize ? nil : 2).multilineTextAlignment(.leading)
+                        .lineLimit(type.isAccessibilitySize ? nil : 2).multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                HStack(alignment: .bottom, spacing: 12) {
+                layout {
                     ViewThatFits(in: .horizontal) {
-                        HStack(alignment: .lastTextBaseline, spacing: 6) { timing }
-                        VStack(alignment: .leading, spacing: 2) { timing }
+                        HStack(alignment: .lastTextBaseline, spacing: 6) { timing }.fixedSize()
+                        VStack(alignment: .leading, spacing: 2) { timing }.multilineTextAlignment(.leading)
                     }
-                    Spacer(minLength: 0)
+                    if !type.isAccessibilitySize { Spacer(minLength: 0) }
                     Glyph(name: "Play", size: 17).foregroundStyle(Color.feature)
                         .frame(width: 44, height: 44).background(Color.white, in: Circle())
                 }
@@ -180,7 +183,7 @@ private struct ResumePanel: View {
                 }
             }.padding(24).frame(maxWidth: .infinity, minHeight: 156, alignment: .leading).foregroundStyle(.white)
                 .billowCover(cornerRadius: 24)
-        }.buttonStyle(.plain).accessibilityLabel(Text(verbatim: stamp.name)).accessibilityValue(
+        }.buttonStyle(BillowPress()).accessibilityLabel(Text(verbatim: stamp.name)).accessibilityValue(
             Text(verbatim: progressLabel(stamp)))
     }
     @ViewBuilder private var timing: some View {
@@ -188,10 +191,10 @@ private struct ResumePanel: View {
             Text(verbatim: L("Watch again")).font(.title3.weight(.semibold))
         } else {
             Text(verbatim: clockLabel(stamp.seconds)).font(.largeTitle.weight(.semibold)).monospacedDigit().tracking(
-                -1.1)
+                -1.1).lineLimit(1).minimumScaleFactor(0.6)
             if stamp.duration > 0 {
                 Text(verbatim: "/ " + clockLabel(stamp.duration)).font(.subheadline.weight(.medium)).monospacedDigit()
-                    .foregroundStyle(.white.opacity(0.87))
+                    .lineLimit(1).minimumScaleFactor(0.75).foregroundStyle(.white.opacity(0.87))
             }
         }
     }
@@ -232,6 +235,51 @@ func clockLabel(_ value: Double) -> String {
     }
 }
 
+private struct FileRetry: View {
+    let message: String?
+    let retry: @MainActor () async -> Void
+    @Environment(\.dynamicTypeSize) private var type
+    @State private var retrying = false
+
+    var body: some View {
+        if let message, !retrying {
+            Problem(message: message, retry: refresh)
+        } else {
+            let layout = type.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+                : AnyLayout(HStackLayout(spacing: 8))
+            layout {
+                ProgressMessage(line: L("Loading files…"))
+                if !retrying { TextAction(L("Refresh"), refresh).layoutPriority(1) }
+            }
+        }
+    }
+
+    private func refresh() {
+        guard !retrying else { return }
+        retrying = true
+        Task {
+            await retry()
+            retrying = false
+        }
+    }
+}
+
+private struct SavedListStatus: View {
+    @EnvironmentObject private var desk: Desk
+    @EnvironmentObject private var drive: Drive
+    let empty: Bool
+    let compact: Bool
+
+    var body: some View {
+        if drive.error != nil || drive.inventory == nil {
+            FileRetry(message: drive.error) { await drive.refresh() }
+        } else if empty {
+            historyEmpty(watch: false, compact: compact, desk: desk)
+        }
+    }
+}
+
 struct HistoryScreen: View {
     let watch: Bool
     @EnvironmentObject var desk: Desk
@@ -265,7 +313,9 @@ struct HistoryScreen: View {
             LazyVStack(alignment: .leading, spacing: 0) {
                 if watch {
                     let rows = drive.index.watched.filter(filter.includes)
-                    if drive.index.watched.isEmpty {
+                    if !drive.journalReadable, let error = drive.error {
+                        FileRetry(message: error) { await drive.refresh() }
+                    } else if drive.index.watched.isEmpty {
                         historyEmpty(watch: true, desk: desk)
                     } else if rows.isEmpty {
                         EmptyShelf("WatchHistory", title: L("No matches"), compact: true,
@@ -283,20 +333,13 @@ struct HistoryScreen: View {
                                     }
                                 }.frame(maxWidth: .infinity, alignment: .leading)
                             }.padding(.vertical, 12).multilineTextAlignment(.leading).contentShape(Rectangle())
-                        }.buttonStyle(.plain)
+                        }.buttonStyle(BillowPress())
                         Hairline().padding(.leading, 54)
                     }
                 } else {
-                    if drive.recentSaved.isEmpty {
-                        if let error = drive.error {
-                            Problem(message: error) { Task { await drive.refresh() } }
-                        } else if drive.inventory == nil {
-                            ProgressMessage(line: L("Loading files…"))
-                        } else {
-                            historyEmpty(watch: false, desk: desk)
-                        }
-                    }
-                    ForEach(drive.recentSaved) { stamp in savedRow(stamp, drive: drive, desk: desk) }
+                    let saved = drive.recentSaved
+                    SavedListStatus(empty: saved.isEmpty, compact: false)
+                    ForEach(saved) { stamp in savedRow(stamp, drive: drive, desk: desk) }
                 }
             }
         }
@@ -307,6 +350,7 @@ struct SearchScreen: View {
     @EnvironmentObject var desk: Desk
     @EnvironmentObject var drive: Drive
     @EnvironmentObject var device: DeviceLibrary
+    @Environment(\.dynamicTypeSize) private var type
     @FocusState private var focus: Bool
     @State private var query = ""
     @State private var submitted = ""
@@ -322,90 +366,120 @@ struct SearchScreen: View {
     private var trim: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
     var body: some View {
         Column(dismissKeyboard: { focus = false }) {
-            PageHead()
-            HStack {
-                Glyph(name: "Search", size: 18).foregroundStyle(Color.secondaryInk)
-                TextField(L("Search files"), text: $query).focused($focus).textInputAutocapitalization(
-                    .never
-                )
-                .autocorrectionDisabled().submitLabel(.search).onSubmit { submit() }
-                TextAction(L("Paste")) {
-                    if let text = UIPasteboard.general.string {
-                        query = text
-                        submit(text)
-                    }
-                }
-            }.fieldSurface(focused: focus)
+            PageHead(title: L("Search"), backRowAction: L("Paste")) {
+                guard let text = UIPasteboard.general.string else { return }
+                query = text
+                submit(text)
+            }
+            searchField
             if trim.isEmpty {
-                VStack(alignment: .leading, spacing: 0) {
-                    SectionLine(title: L("Recent searches"), action: drive.index.searches.isEmpty ? nil : L("Clear")) {
-                        do { try drive.editIndex { $0.searches.removeAll() } } catch {
-                            desk.notice = error.localizedDescription
-                        }
-                    }
-                    if drive.index.searches.isEmpty {
-                        EmptyShelf(
-                            "Search", title: L("No recent searches"),
-                            detail: L("Start typing a file name."), compact: true)
-                    }
-                    ForEach(drive.index.searches, id: \.self) { value in
-                        RuleButton(title: value) {
-                            query = value
-                            submit(value)
-                        }
-                    }
-                }
+                recentSearches
+            } else if submitted != query {
+                Button(L("Search files")) { submit() }.buttonStyle(BillowButton(primary: true))
             } else {
-                if submitted != query {
-                    TextAction(L("Search files")) { submit() }
-                } else {
-                    let local = device.book.files.map(\.entry).filter { $0.name.localizedCaseInsensitiveContains(trim) }
-                    if loading { ProgressMessage(line: L("Searching…")) }
-                    if !loading, cloud.isEmpty, local.isEmpty, shared.isEmpty, cursor == nil,
-                        sharedError == nil, device.error == nil
-                    {
-                        EmptyShelf(
-                            "Search", title: L("No matches"), detail: L("Try another file name or a shorter keyword."),
-                            actionTitle: L("Clear search")
-                        ) {
-                            query = ""
-                            reset()
-                            focus = true
-                        }
+                matches
+            }
+        }
+        .onAppear { if submitted.isEmpty { focus = true } }
+        .onChange(of: query) { _, next in
+            if !submitted.isEmpty && next != submitted { reset() }
+        }
+        .onReceive(drive.$inventory) { inventory in
+            // The initial inventory may arrive after the remote results.
+            if !submitted.isEmpty && query == submitted { matchInventory(inventory) }
+        }
+        .task(id: request) {
+            guard !Task.isCancelled, submitted == query, !submitted.isEmpty, loading || paging else { return }
+            await loadResults(id: request, text: submitted, next: paging ? cursor : nil)
+        }
+    }
+
+    private var searchField: some View {
+        let layout = type.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+            : AnyLayout(HStackLayout(spacing: 10))
+        return layout {
+            HStack(spacing: 10) {
+                Glyph(name: "Search", size: 18).foregroundStyle(Color.secondaryInk)
+                TextField(L("Search files"), text: $query).focused($focus)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .submitLabel(.search).onSubmit { submit() }.frame(minHeight: 44)
+            }
+            if !query.isEmpty {
+                TextAction(L("Clear"), clearQuery)
+                    .accessibilityLabel(Text(verbatim: L("Clear search"))).layoutPriority(1)
+            }
+        }.fieldSurface(focused: focus)
+    }
+
+    private var recentSearches: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            SectionLine(title: L("Recent searches"), action: drive.index.searches.isEmpty ? nil : L("Clear")) {
+                do { try drive.editIndex { $0.searches.removeAll() } } catch {
+                    desk.notice = error.localizedDescription
+                }
+            }
+            if !drive.journalReadable, let error = drive.error {
+                FileRetry(message: error) { await drive.refresh() }
+            } else if drive.index.searches.isEmpty {
+                EmptyShelf("Search", title: L("No recent searches"),
+                           detail: L("Start typing a file name."), compact: true)
+            }
+            ForEach(drive.index.searches, id: \.self) { value in
+                RuleButton(title: value) {
+                    query = value
+                    submit(value)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var matches: some View {
+        let local = device.book.files.map(\.entry).filter { $0.name.localizedCaseInsensitiveContains(trim) }
+        if !loading, drive.inventory != nil, cloud.isEmpty, local.isEmpty, shared.isEmpty, cursor == nil,
+           sharedError == nil, device.error == nil {
+            EmptyShelf("Search", title: L("No matches"), detail: L("Try another file name or a shorter keyword."),
+                       actionTitle: L("Clear search"), action: clearQuery)
+        } else {
+            if !cloud.isEmpty || drive.inventory == nil {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    SectionLine(title: L("My drive"))
+                    if drive.inventory == nil {
+                        SavedListStatus(empty: false, compact: true)
                     } else {
-                        if !cloud.isEmpty {
-                            VStack(alignment: .leading, spacing: 0) {
-                                SectionLine(title: L("My drive"))
-                                results(cloud, problem: nil, source: "cloud")
-                            }
-                        }
-                        if !local.isEmpty || device.error != nil {
-                            VStack(alignment: .leading, spacing: 0) {
-                                SectionLine(title: L("On this device"))
-                                if let issue = device.error {
-                                    Text(verbatim: issue).font(.subheadline).foregroundStyle(Color.ember)
-                                }
-                                results(local, problem: nil, source: "local")
-                            }
-                        }
-                        if !shared.isEmpty || sharedError != nil || cursor != nil {
-                            VStack(alignment: .leading, spacing: 0) {
-                                SectionLine(title: L("Shared files"))
-                                results(shared, problem: sharedError, source: "shared")
-                                if cursor != nil && sharedError == nil {
-                                    TextAction(L(paging ? "Loading…" : "Load more")) { page() }.disabled(paging)
-                                }
-                            }
-                        }
+                        results(cloud, source: "cloud")
                     }
                 }
             }
-        }.onAppear { focus = true }
-            .onChange(of: query) { _, next in
-                if next != submitted { reset() }
+            if !local.isEmpty || device.error != nil {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    SectionLine(title: L("On this device"))
+                    if let issue = device.error {
+                        FileRetry(message: issue) { await device.reconnect() }
+                    }
+                    results(local, source: "local")
+                }
             }
+            if loading || !shared.isEmpty || sharedError != nil || cursor != nil {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    SectionLine(title: L("Shared files"))
+                    results(shared, source: "shared")
+                    if loading || paging {
+                        ProgressMessage(line: L(loading ? "Searching…" : "Loading…"))
+                    } else if let sharedError {
+                        Problem(message: sharedError) {
+                            if cursor != nil { page() }
+                            else { submit() }
+                        }
+                    } else if cursor != nil {
+                        Button(L("Load more")) { page() }.buttonStyle(BillowButton()).padding(.top, 12)
+                    }
+                }
+            }
+        }
     }
-    @ViewBuilder func results(_ items: [Entry], problem: String?, source: String) -> some View {
+
+    @ViewBuilder private func results(_ items: [Entry], source: String) -> some View {
         ForEach(items) { item in
             let sharedLink = source == "shared" ? item.source : nil
             let preview = sharedLink != nil && item.kind != .folder && drive.member == true
@@ -425,14 +499,15 @@ struct SearchScreen: View {
                 } : nil,
                 optionsLabel: L("Open share"))
         }
-        if let problem {
-            Problem(message: problem) {
-                if cursor != nil { page() }
-                else { submit() }
-            }
-        }
     }
-    func reset() {
+
+    private func clearQuery() {
+        query = ""
+        reset()
+        focus = true
+    }
+
+    private func reset() {
         request = UUID()
         submitted = ""
         cloud = []
@@ -444,48 +519,51 @@ struct SearchScreen: View {
         paging = false
         sharedError = nil
     }
-    func submit(_ input: String? = nil) {
+    private func submit(_ input: String? = nil) {
         let text = input ?? query
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         focus = false
+        guard text != submitted || (!loading && !paging) else { return }
         do { try drive.recordSearch(text) } catch { desk.notice = error.localizedDescription }
-        Task { await search(text) }
-    }
-    func search(_ text: String) async {
-        guard query == text else { return }
         reset()
-        let id = request
         submitted = text
         loading = true
-        // Local matches use the current inventory. The only remote search is search-check.
-        cloud = (drive.inventory?.nodes.values.filter { $0.name.localizedCaseInsensitiveContains(trim) } ?? [])
-            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-        defer { if id == request { loading = false } }
-        do {
-            let hits = try await drive.reader.search(text)
-            guard id == request, query == text else { return }
-            shared = hits.hits
-            cursor = hits.cursor
-            feed = hits.feed
-        } catch { if id == request { sharedError = error.localizedDescription } }
+        matchInventory(drive.inventory)
     }
-    func page() {
-        guard let cursor, !paging, query == submitted else { return }
+
+    private func matchInventory(_ inventory: Inventory?) {
+        let keyword = submitted.trimmingCharacters(in: .whitespacesAndNewlines)
+        let matches = (inventory?.nodes.values.filter { $0.name.localizedCaseInsensitiveContains(keyword) } ?? [])
+            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        if cloud != matches { cloud = matches }
+    }
+
+    private func page() {
+        guard cursor != nil, !loading, !paging, query == submitted else { return }
         sharedError = nil
-        let text = submitted
-        let id = request
         paging = true
-        Task {
-            defer { if id == request { paging = false } }
-            do {
-                let result = try await drive.reader.search(text, cursor: cursor, feed: feed)
-                guard id == request, query == text else { return }
+        request = UUID()
+    }
+
+    private func loadResults(id: UUID, text: String, next: String?) async {
+        // Keep the original query intact for search-check, including any whitespace.
+        do {
+            let result = try await drive.reader.search(text, cursor: next, feed: feed)
+            guard !Task.isCancelled, request == id, query == text else { return }
+            if let next {
                 var seen = Set(shared.map(\.id))
                 shared += result.hits.filter { seen.insert($0.id).inserted }
-                usedCursors.insert(cursor)
-                self.cursor = result.cursor.flatMap { usedCursors.contains($0) ? nil : $0 }
-                feed = result.feed
-            } catch { if id == request { sharedError = error.localizedDescription } }
+                usedCursors.insert(next)
+            } else {
+                shared = result.hits
+            }
+            cursor = result.cursor.flatMap { usedCursors.contains($0) ? nil : $0 }
+            feed = result.feed
+        } catch {
+            guard !Task.isCancelled, request == id, query == text else { return }
+            sharedError = error.localizedDescription
         }
+        loading = false
+        paging = false
     }
 }

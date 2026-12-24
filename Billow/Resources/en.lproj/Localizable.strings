@@ -416,6 +416,10 @@
 "Adding to queue…" = "Adding to queue…";
 "Uploads" = "Uploads";
 "Downloads" = "Downloads";
+"Your queue is empty" = "Your queue is empty";
+"Finished uploads and downloads will appear here." = "Finished uploads and downloads will appear here.";
+"Importing files…" = "Importing files…";
+"Preparing download…" = "Preparing download…";
 "All transfers complete" = "All transfers complete";
 "No transfers yet" = "No transfers yet";
 "No completed transfers" = "No completed transfers";

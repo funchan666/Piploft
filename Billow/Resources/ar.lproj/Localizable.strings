@@ -416,6 +416,10 @@
 "Adding to queue…" = "جارٍ الإضافة إلى قائمة الانتظار…";
 "Uploads" = "عمليات الرفع";
 "Downloads" = "التنزيلات";
+"Your queue is empty" = "قائمة الانتظار فارغة";
+"Finished uploads and downloads will appear here." = "ستظهر هنا عمليات الرفع والتنزيل المكتملة.";
+"Importing files…" = "جارٍ استيراد الملفات…";
+"Preparing download…" = "جارٍ تحضير التنزيل…";
 "All transfers complete" = "اكتملت جميع عمليات النقل";
 "No transfers yet" = "لا توجد عمليات نقل بعد";
 "No completed transfers" = "لا توجد عمليات نقل مكتملة";

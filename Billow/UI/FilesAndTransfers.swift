@@ -91,7 +91,7 @@ private struct CloudDirectory: View {
             } else {
                 Button { desk.push(.upload(parent)) } label: {
                     HStack(spacing: 10) {
-                        Glyph(name: "Transfer", size: 18)
+                        Glyph(name: "UploadMark", size: 21)
                         Text(verbatim: L("Upload files"))
                     }
                 }.buttonStyle(BillowButton(primary: true)).padding(.bottom, 12)
@@ -104,23 +104,30 @@ private struct CloudDirectory: View {
                     actionTitle: L("New folder"), action: createFolder)
             } else {
                 if rows.count > 1 {
-                    HStack(alignment: .firstTextBaseline, spacing: 12) {
-                        TextAction(L("Sort by") + " · " + order.title) {
-                            desk.note(L("Sort by"), "", DirectoryOrder.allCases.map { option in
-                                Choice(option.title, primary: option == order) {
-                                    order = option
-                                    desk.panel = nil
-                                }
-                            } + [desk.cancel])
+                    let sort = TextAction(L("Sort by") + " · " + order.title) {
+                        desk.note(L("Sort by"), "", DirectoryOrder.allCases.map { option in
+                            Choice(option.title, primary: option == order) {
+                                order = option
+                                desk.panel = nil
+                            }
+                        } + [desk.cancel])
+                    }
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 12) {
+                            sort.fixedSize()
+                            Spacer(minLength: 0)
+                            TextAction(L("New folder"), createFolder).fixedSize()
                         }
-                        Spacer(minLength: 0)
-                        TextAction(L("New folder"), createFolder)
+                        VStack(alignment: .leading, spacing: 0) {
+                            sort
+                            TextAction(L("New folder"), createFolder)
+                        }
                     }
                 } else {
                     SectionLine(title: L("Cloud files"), action: L("New folder"), run: createFolder)
                 }
                 if let problem { Problem(message: problem) { retry += 1 } }
-                if loading { ProgressMessage(line: L("Loading files…")) }
+                if loading && visible { ProgressMessage(line: L("Loading files…")) }
             }
             LazyVStack(spacing: 0) {
                 ForEach(order.arrange(rows)) { row in
@@ -312,7 +319,7 @@ private struct LocalDirectory: View {
     private func importItems<Source>(_ selection: [Source], name: @escaping (Int, Source) -> String,
                                      load: @escaping (Source) async throws -> URL) {
         guard !selection.isEmpty else { return }
-        desk.activity {
+        desk.activity(message: L("Importing files…")) {
             var failures: [String] = []
             for (index, source) in selection.enumerated() {
                 try desk.drive.api.check()
@@ -386,6 +393,109 @@ private struct LocalDirectory: View {
     }
 }
 
+private struct TransferPlaceholder: View {
+    enum State {
+        case firstTransfer
+        case idle
+        case finished(uploads: Int, downloads: Int)
+        case emptyHistory
+        case awaitingResults
+
+        var artwork: String {
+            switch self {
+            case .firstTransfer, .idle: "TransferQueue"
+            case .finished: "TransferComplete"
+            case .emptyHistory, .awaitingResults: "TransferHistory"
+            }
+        }
+
+        var title: String {
+            switch self {
+            case .firstTransfer: L("No transfers yet")
+            case .idle: L("Your queue is empty")
+            case .finished: L("All transfers complete")
+            case .emptyHistory, .awaitingResults: L("No completed transfers")
+            }
+        }
+
+        var detail: String {
+            switch self {
+            case .firstTransfer: L("Upload files to your drive or download them for offline use.")
+            case .idle: L("Open a download or find an upload in your drive.")
+            case .finished: L("Open a download or find an upload in your drive.")
+            case .emptyHistory: L("Finished uploads and downloads will appear here.")
+            case .awaitingResults: L("Check the queue to see your progress.")
+            }
+        }
+    }
+
+    let state: State
+    @EnvironmentObject private var desk: Desk
+    @Environment(\.dynamicTypeSize) private var type
+    @Environment(\.verticalSizeClass) private var verticalSize
+
+    var body: some View {
+        let compact = verticalSize == .compact || type.isAccessibilitySize
+        ViewThatFits(in: .horizontal) {
+            if verticalSize == .compact && !type.isAccessibilitySize {
+                HStack(spacing: 24) {
+                    artwork.frame(width: 162, height: 116)
+                    message.frame(width: 304)
+                }.fixedSize(horizontal: true, vertical: true)
+            }
+            VStack(spacing: compact ? 10 : 18) {
+                artwork.frame(maxWidth: 228, maxHeight: compact ? 90 : 152)
+                message
+            }
+        }
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity)
+        .padding(.top, compact ? 0 : 24)
+    }
+
+    private var artwork: some View {
+        Image(decorative: state.artwork).resizable().scaledToFit()
+            .accessibilityHidden(true)
+    }
+
+    @ViewBuilder private func counts(_ uploads: Int, _ downloads: Int) -> some View {
+        if uploads > 0 { Text(verbatim: L("Uploads") + " · " + uploads.formatted(.number.locale(appLocale))) }
+        if downloads > 0 { Text(verbatim: L("Downloads") + " · " + downloads.formatted(.number.locale(appLocale))) }
+    }
+
+    private var message: some View {
+        VStack(spacing: 0) {
+            Text(verbatim: state.title).font(.title2.weight(.semibold)).tracking(-0.5)
+                .fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
+            if case .finished(let uploads, let downloads) = state {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 20) { counts(uploads, downloads) }.fixedSize()
+                    VStack(spacing: 4) { counts(uploads, downloads) }
+                }
+                .font(.subheadline.weight(.medium)).monospacedDigit()
+                .foregroundStyle(Color.secondaryInk).padding(.top, 8)
+            } else {
+                Text(verbatim: state.detail).font(.subheadline).foregroundStyle(Color.secondaryInk)
+                    .fixedSize(horizontal: false, vertical: true).frame(maxWidth: 304).padding(.top, 8)
+            }
+            VStack(spacing: 4) {
+                switch state {
+                case .firstTransfer, .emptyHistory:
+                    Button(L("Upload files")) { desk.push(.upload(0)) }
+                    TextAction(L("Browse files")) { desk.push(.cloud(0, L("My drive"))) }
+                case .idle, .finished:
+                    Button(L("View completed transfers")) { desk.transferScope = .completed }
+                    TextAction(L("Upload files")) { desk.push(.upload(0)) }
+                case .awaitingResults:
+                    Button(L("View queue")) { desk.transferScope = .queue }
+                }
+            }
+            .buttonStyle(BillowButton(primary: true))
+            .frame(maxWidth: 284).padding(.top, verticalSize == .compact ? 14 : 22)
+        }
+    }
+}
+
 struct TransfersScreen: View {
     @EnvironmentObject var desk: Desk
     @EnvironmentObject var device: DeviceLibrary
@@ -393,6 +503,8 @@ struct TransfersScreen: View {
     @EnvironmentObject private var drive: Drive
     @Environment(\.dynamicTypeSize) private var type
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    // History alone cannot distinguish a successful batch from removal of a failed task.
+    @State private var batchIDs = Set<UUID>()
     private var scope: TransferScope { desk.transferScope }
     private var completed: [Transfer] { device.book.transfers.filter { $0.state == .complete } }
     private var queued: [Transfer] { device.book.transfers.filter { $0.state != .complete } }
@@ -400,7 +512,9 @@ struct TransfersScreen: View {
     var body: some View {
         let pendingUploads = uploads.jobs.filter { $0.state != .complete }
         let finishedUploads = uploads.jobs.filter { $0.state == .complete }
-        let pendingCount = pendingUploads.count + queued.count
+        let pendingDownloads = queued
+        let pendingIDs = Set(pendingUploads.map(\.id) + pendingDownloads.map(\.id))
+        let pendingCount = pendingUploads.count + pendingDownloads.count
         let finishedCount = finishedUploads.count + completed.count
         Column(spacing: 16) {
             ShelfHeader {
@@ -422,7 +536,15 @@ struct TransfersScreen: View {
             }
             if scope == .queue {
                 if pendingCount == 0 {
-                    emptyTransfers(hasOther: finishedCount > 0)
+                    if device.error == nil && uploads.error == nil {
+                        let uploadCount = finishedUploads.filter { batchIDs.contains($0.id) }.count
+                        let downloadCount = completed.filter { batchIDs.contains($0.id) }.count
+                        if !batchIDs.isEmpty && uploadCount + downloadCount == batchIDs.count {
+                            TransferPlaceholder(state: .finished(uploads: uploadCount, downloads: downloadCount))
+                        } else {
+                            TransferPlaceholder(state: finishedCount > 0 ? .idle : .firstTransfer)
+                        }
+                    }
                 } else {
                     if !pendingUploads.isEmpty {
                         LazyVStack(alignment: .leading, spacing: 0) {
@@ -430,16 +552,18 @@ struct TransfersScreen: View {
                             ForEach(pendingUploads) { job in uploadRow(job) }
                         }
                     }
-                    if !queued.isEmpty {
+                    if !pendingDownloads.isEmpty {
                         // Keep a task in place when its state changes under the user's finger.
                         LazyVStack(alignment: .leading, spacing: 0) {
                             SectionLine(title: L("Downloads"))
-                            ForEach(queued) { row in transferRow(row) }
+                            ForEach(pendingDownloads) { row in transferRow(row) }
                         }
                     }
                 }
             } else if finishedCount == 0 {
-                emptyTransfers(hasOther: pendingCount > 0)
+                if device.error == nil && uploads.error == nil {
+                    TransferPlaceholder(state: pendingCount > 0 ? .awaitingResults : .emptyHistory)
+                }
             } else {
                 if !finishedUploads.isEmpty {
                     LazyVStack(alignment: .leading, spacing: 0) {
@@ -459,6 +583,11 @@ struct TransfersScreen: View {
                 }
             }
         }
+        .onChange(of: pendingIDs, initial: true) { previous, current in
+            guard !current.isEmpty else { return }
+            if previous.isEmpty { batchIDs = current }
+            else if !current.isSubset(of: batchIDs) { batchIDs.formUnion(current) }
+        }
     }
 
     private func transferError(_ title: String, _ issue: String) -> some View {
@@ -474,39 +603,6 @@ struct TransfersScreen: View {
             },
             desk.cancel,
         ])
-    }
-
-    @ViewBuilder private func emptyTransfers(hasOther: Bool) -> some View {
-        if device.error == nil && uploads.error == nil {
-            let showHistory = scope == .queue && hasOther
-            let title = scope == .queue ? (hasOther ? "All transfers complete" : "No transfers yet") : "No completed transfers"
-            let detail = showHistory ? "Open a download or find an upload in your drive."
-                : hasOther ? "Check the queue to see your progress."
-                : "Upload files to your drive or download them for offline use."
-            VStack(spacing: 0) {
-                Image(decorative: "TransferCloud").resizable().scaledToFit()
-                    .frame(maxWidth: 216, maxHeight: type.isAccessibilitySize ? 96 : 150)
-                    .padding(.bottom, 18)
-                Text(verbatim: L(title)).font(.title2.weight(.semibold)).tracking(-0.5)
-                    .accessibilityAddTraits(.isHeader)
-                Text(verbatim: L(detail)).font(.subheadline).foregroundStyle(Color.secondaryInk)
-                    .frame(maxWidth: 294).padding(.top, 8)
-                Button {
-                    if hasOther { desk.transferScope = showHistory ? .completed : .queue }
-                    else { desk.push(.upload(0)) }
-                } label: {
-                    Text(verbatim: L(showHistory ? "View completed transfers" : hasOther ? "View queue" : "Upload files"))
-                }.buttonStyle(BillowButton(primary: true)).frame(maxWidth: 274).padding(.top, 22)
-                if !hasOther {
-                    TextAction(L("Browse files")) { desk.push(.cloud(0, L("My drive"))) }.padding(.top, 4)
-                } else if showHistory {
-                    TextAction(L("Upload files")) { desk.push(.upload(0)) }.padding(.top, 4)
-                }
-            }
-            .multilineTextAlignment(.center)
-            .frame(maxWidth: .infinity)
-            .padding(.top, type.isAccessibilitySize ? 0 : 32)
-        }
     }
 
     private func transferHeading<Control: View>(_ item: Entry, detail: String? = nil, format: String? = nil,
@@ -539,7 +635,7 @@ struct TransfersScreen: View {
                 .padding(.horizontal, 14).padding(.vertical, 8).frame(minWidth: 72, minHeight: 44)
                 .foregroundStyle(Color.brand).background(Color.tintPaper, in: RoundedRectangle(cornerRadius: 13))
                 .contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityLabel(Text(verbatim: title + ", " + file))
+        }.buttonStyle(BillowPress()).accessibilityLabel(Text(verbatim: title + ", " + file))
     }
 
     @ViewBuilder private func transferProgress(_ status: String, amount: String?, fraction: Double?, tint: Color) -> some View {
@@ -720,9 +816,9 @@ struct TransfersScreen: View {
                         transferControl(L("Pause"), file: name) { device.pause(row.id) }
                     } else {
                         transferControl(L(row.state == .paused ? "Resume" : "Retry"), file: name) {
-                            desk.activity {
-                                let result = try await device.download(row.source, retry: row.id)
-                                if result == .complete { desk.transferScope = .completed }
+                            desk.activity(message: L("Preparing download…")) {
+                                // Retrying one file must not hide other paused or failed tasks.
+                                _ = try await device.download(row.source, retry: row.id)
                             }
                         }.disabled(desk.busy)
                     }

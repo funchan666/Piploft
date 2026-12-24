@@ -416,6 +416,10 @@
 "Adding to queue…" = "Adicionando à fila…";
 "Uploads" = "Envios";
 "Downloads" = "Downloads";
+"Your queue is empty" = "Sua fila está vazia";
+"Finished uploads and downloads will appear here." = "Os envios e downloads concluídos aparecerão aqui.";
+"Importing files…" = "Importando arquivos…";
+"Preparing download…" = "Preparando o download…";
 "All transfers complete" = "Todas as transferências foram concluídas";
 "No transfers yet" = "Ainda não há transferências";
 "No completed transfers" = "Nenhuma transferência concluída";

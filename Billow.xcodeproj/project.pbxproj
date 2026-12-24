@@ -7,46 +7,46 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		BB8E23E13A364D68BC2021AB /* AdReportPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6AD3B931E0C44B06B25C73D7 /* AdReportPanel.swift */; };
+		0DE4574C04C14F1BB5DDBBB7 /* Sharing.swift in Sources */ = {isa = PBXBuildFile; fileRef = 95053BE59C694CF9A9EE597E /* Sharing.swift */; };
 		132174073AF2CA7F008CFD27 /* Panels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2EA81F3B5B633BF8920BA4D3 /* Panels.swift */; };
 		18371F10A7B3B0F7C2769623 /* GoogleSignInSwift in Frameworks */ = {isa = PBXBuildFile; productRef = DABCC9CEC7B1B50A66B5B866 /* GoogleSignInSwift */; };
 		1E651BDFE935AB96CF0F4B73 /* Identity.swift in Sources */ = {isa = PBXBuildFile; fileRef = 91DD7B90DC110C86CECEA6D0 /* Identity.swift */; };
 		1F9EBC52C2867B14B5B43CAA /* Transport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 60758DE21B59BA70DDB8EBBF /* Transport.swift */; };
 		21D00BF8F5D3E1F0C33B3534 /* Drive.swift in Sources */ = {isa = PBXBuildFile; fileRef = CCC15A193668B36561AB0E2C /* Drive.swift */; };
 		2EF7CE08F2A914EA10A84C3F /* Entries.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3163F5E52CA1ADFC1F73864F /* Entries.swift */; };
-		0DE4574C04C14F1BB5DDBBB7 /* Sharing.swift in Sources */ = {isa = PBXBuildFile; fileRef = 95053BE59C694CF9A9EE597E /* Sharing.swift */; };
-		367869A6A29C4CC08027629B /* CloudUpload.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE0CAAE6DF5F4C138406F67E /* CloudUpload.swift */; };
-		94AA9F136070491FA9352432 /* UploadPayload.swift in Sources */ = {isa = PBXBuildFile; fileRef = 61C77C58823E418A8FBF9C95 /* UploadPayload.swift */; };
-		32EED81810A344E2B9E80D48 /* UploadSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 72735246403F4EB68FB34F5E /* UploadSession.swift */; };
-		5D7459FCEC6F447DB9AA392D /* UploadQueue.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7CF9E164D43C455EB609BB5B /* UploadQueue.swift */; };
+		30316CD3DA854CCC91AE420D /* LiftoffMonetizeAdapterTarget in Frameworks */ = {isa = PBXBuildFile; productRef = 5F36DCB287C14FEAAA099207 /* LiftoffMonetizeAdapterTarget */; };
 		30716E5BBA15F67C5B1642E2 /* ProfileAndPlans.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4DED31ED4DB291EA930E24A0 /* ProfileAndPlans.swift */; };
+		32EED81810A344E2B9E80D48 /* UploadSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 72735246403F4EB68FB34F5E /* UploadSession.swift */; };
+		367869A6A29C4CC08027629B /* CloudUpload.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE0CAAE6DF5F4C138406F67E /* CloudUpload.swift */; };
+		36AAC9CDA7D746F5BEA0C894 /* UploadScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8C22297479443E6BE23E498 /* UploadScreen.swift */; };
 		37F6274F5F61C413A05FB167 /* Advertising.swift in Sources */ = {isa = PBXBuildFile; fileRef = 488779F5E4E3F8238BC1B3CF /* Advertising.swift */; };
 		3FFEC8B4897FFFA28B4C2068 /* StorageReport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 36F828D07E6EE14BA58FC46D /* StorageReport.swift */; };
 		472E4C0C76F1D3B9757BDAA2 /* HomeAndSearch.swift in Sources */ = {isa = PBXBuildFile; fileRef = 127191C2184B090462ED2647 /* HomeAndSearch.swift */; };
 		585E21A6D126C1179A0E4D07 /* ShareScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3D491F70C94039946849C5E7 /* ShareScreen.swift */; };
-		66077B72003146F0A43D6BFF /* SharingScreens.swift in Sources */ = {isa = PBXBuildFile; fileRef = 13C771DCCA5440C2B27687E0 /* SharingScreens.swift */; };
-		36AAC9CDA7D746F5BEA0C894 /* UploadScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8C22297479443E6BE23E498 /* UploadScreen.swift */; };
+		5D7459FCEC6F447DB9AA392D /* UploadQueue.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7CF9E164D43C455EB609BB5B /* UploadQueue.swift */; };
 		5DD9B03F063BAF421AE10896 /* Components.swift in Sources */ = {isa = PBXBuildFile; fileRef = 894B0AAB60E9F2049D2BA8B0 /* Components.swift */; };
+		66077B72003146F0A43D6BFF /* SharingScreens.swift in Sources */ = {isa = PBXBuildFile; fileRef = 13C771DCCA5440C2B27687E0 /* SharingScreens.swift */; };
 		6A7B2F63ADC050DD6FC01E9B /* DeviceLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = A04CCFA1FDAD0D6EA70F504A /* DeviceLibrary.swift */; };
-		CF89DFD5CB29405CB778FFC0 /* DownloadParts.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4FD6B95AEA74A7CA9A144F3 /* DownloadParts.swift */; };
 		7379A427D569E703C839E85B /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = 2CF7329627562F2FECA149DC /* InfoPlist.strings */; };
 		80AF534A8E96B1342849DCEB /* OrganizeScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 613E3D91ED3868E5BDCB1930 /* OrganizeScreen.swift */; };
 		8B026FDA8EF44E6627434833 /* Localizable.strings in Resources */ = {isa = PBXBuildFile; fileRef = CE1FF08D65D068C2C12FFABF /* Localizable.strings */; };
+		94AA9F136070491FA9352432 /* UploadPayload.swift in Sources */ = {isa = PBXBuildFile; fileRef = 61C77C58823E418A8FBF9C95 /* UploadPayload.swift */; };
 		9CDBB213CEF8EBC91055508D /* GoogleMobileAds in Frameworks */ = {isa = PBXBuildFile; productRef = 9782E806B84ACECFA5B930E3 /* GoogleMobileAds */; };
 		A0D44213EC278428B5DFEDBC /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = E43610FA555104EE994C2C17 /* Assets.xcassets */; };
 		A91AD3B6D0A330D3B146BE34 /* AccountStorage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20DCF5D4C8248F2012C0DCE2 /* AccountStorage.swift */; };
+		AFBA10EAF89740D9951A1CF4 /* PangleAdapterTarget in Frameworks */ = {isa = PBXBuildFile; productRef = 16BB64373D954498BE222B68 /* PangleAdapterTarget */; };
+		BB8E23E13A364D68BC2021AB /* AdReportPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6AD3B931E0C44B06B25C73D7 /* AdReportPanel.swift */; };
 		C103F72725C273437B8F2911 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 69C6BA09B3AD3B386E09B3B3 /* PrivacyInfo.xcprivacy */; };
 		CD70BB234385933EC0FBCFF8 /* Desk.swift in Sources */ = {isa = PBXBuildFile; fileRef = B33CAD135DA24A1D16662534 /* Desk.swift */; };
+		CF89DFD5CB29405CB778FFC0 /* DownloadParts.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4FD6B95AEA74A7CA9A144F3 /* DownloadParts.swift */; };
 		D0EDACF8631FABB78C27AC86 /* FilesAndTransfers.swift in Sources */ = {isa = PBXBuildFile; fileRef = 52E5008654274A38473A2582 /* FilesAndTransfers.swift */; };
 		D2A451E53D98EA6EF101559C /* BillowApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = E41CBBDD9E2C1A58C093E83D /* BillowApp.swift */; };
 		D4C8D93ACCC3E6653743DDFA /* GoogleSignIn in Frameworks */ = {isa = PBXBuildFile; productRef = 544DA5BC2402235DD77FAB50 /* GoogleSignIn */; };
+		D9D6990CD7DE49D8A6CDA9A9 /* UnityAdapterTarget in Frameworks */ = {isa = PBXBuildFile; productRef = B3D96771CBD041D3A6CD6A4E /* UnityAdapterTarget */; };
 		EAE6B07663BBECEFB00378FD /* GoogleUserMessagingPlatform in Frameworks */ = {isa = PBXBuildFile; productRef = AF210F1E40F581E40226EB59 /* GoogleUserMessagingPlatform */; };
 		ED6E102C79249B7B2878CC11 /* Subscriptions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66E366484DEF07CEAB2C19BC /* Subscriptions.swift */; };
 		F1E3CBCCF560A7C8933C9848 /* MediaScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 624E7120B1DD715637D2738C /* MediaScreen.swift */; };
 		FFFFE908920BE6DAF2DE027E /* LinkInbox.swift in Sources */ = {isa = PBXBuildFile; fileRef = EE8BBD83771CA00D2A196381 /* LinkInbox.swift */; };
-		30316CD3DA854CCC91AE420D /* LiftoffMonetizeAdapterTarget in Frameworks */ = {isa = PBXBuildFile; productRef = 5F36DCB287C14FEAAA099207 /* LiftoffMonetizeAdapterTarget */; };
-		AFBA10EAF89740D9951A1CF4 /* PangleAdapterTarget in Frameworks */ = {isa = PBXBuildFile; productRef = 16BB64373D954498BE222B68 /* PangleAdapterTarget */; };
-		D9D6990CD7DE49D8A6CDA9A9 /* UnityAdapterTarget in Frameworks */ = {isa = PBXBuildFile; productRef = B3D96771CBD041D3A6CD6A4E /* UnityAdapterTarget */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -54,20 +54,13 @@
 		065920CD60EE408924C0CC2C /* ko */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = ko; path = ko.lproj/InfoPlist.strings; sourceTree = "<group>"; };
 		0E17CD12BC123491CFD2CE7C /* id */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = id; path = id.lproj/Localizable.strings; sourceTree = "<group>"; };
 		127191C2184B090462ED2647 /* HomeAndSearch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeAndSearch.swift; sourceTree = "<group>"; };
+		13C771DCCA5440C2B27687E0 /* SharingScreens.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharingScreens.swift; sourceTree = "<group>"; };
 		20DCF5D4C8248F2012C0DCE2 /* AccountStorage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccountStorage.swift; sourceTree = "<group>"; };
 		25E90DDB4FEA2492AE7EA668 /* Common.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Common.xcconfig; sourceTree = "<group>"; };
-		6AD3B931E0C44B06B25C73D7 /* AdReportPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdReportPanel.swift; sourceTree = "<group>"; };
 		2EA81F3B5B633BF8920BA4D3 /* Panels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Panels.swift; sourceTree = "<group>"; };
 		3163F5E52CA1ADFC1F73864F /* Entries.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Entries.swift; sourceTree = "<group>"; };
-		95053BE59C694CF9A9EE597E /* Sharing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sharing.swift; sourceTree = "<group>"; };
-		AE0CAAE6DF5F4C138406F67E /* CloudUpload.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudUpload.swift; sourceTree = "<group>"; };
-		61C77C58823E418A8FBF9C95 /* UploadPayload.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UploadPayload.swift; sourceTree = "<group>"; };
-		72735246403F4EB68FB34F5E /* UploadSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UploadSession.swift; sourceTree = "<group>"; };
-		7CF9E164D43C455EB609BB5B /* UploadQueue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UploadQueue.swift; sourceTree = "<group>"; };
 		36F828D07E6EE14BA58FC46D /* StorageReport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StorageReport.swift; sourceTree = "<group>"; };
 		3D491F70C94039946849C5E7 /* ShareScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareScreen.swift; sourceTree = "<group>"; };
-		13C771DCCA5440C2B27687E0 /* SharingScreens.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharingScreens.swift; sourceTree = "<group>"; };
-		B8C22297479443E6BE23E498 /* UploadScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UploadScreen.swift; sourceTree = "<group>"; };
 		40BA088B6EC4592C74303776 /* id */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = id; path = id.lproj/InfoPlist.strings; sourceTree = "<group>"; };
 		488779F5E4E3F8238BC1B3CF /* Advertising.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Advertising.swift; sourceTree = "<group>"; };
 		4BF5DD0BC710DCB110027A8B /* es */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = es; path = es.lproj/Localizable.strings; sourceTree = "<group>"; };
@@ -76,28 +69,35 @@
 		5775088A4767A564C863CADA /* ja */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = ja; path = ja.lproj/Localizable.strings; sourceTree = "<group>"; };
 		60758DE21B59BA70DDB8EBBF /* Transport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Transport.swift; sourceTree = "<group>"; };
 		613E3D91ED3868E5BDCB1930 /* OrganizeScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OrganizeScreen.swift; sourceTree = "<group>"; };
+		61C77C58823E418A8FBF9C95 /* UploadPayload.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UploadPayload.swift; sourceTree = "<group>"; };
 		624E7120B1DD715637D2738C /* MediaScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaScreen.swift; sourceTree = "<group>"; };
 		66E366484DEF07CEAB2C19BC /* Subscriptions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Subscriptions.swift; sourceTree = "<group>"; };
 		68AC3555CBA56F6C7DDD2462 /* Billow.storekit */ = {isa = PBXFileReference; lastKnownFileType = text; path = Billow.storekit; sourceTree = "<group>"; };
 		69C6BA09B3AD3B386E09B3B3 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+		6AD3B931E0C44B06B25C73D7 /* AdReportPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdReportPanel.swift; sourceTree = "<group>"; };
 		70562BE5ACFC96B972A45882 /* pt */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = pt; path = pt.lproj/Localizable.strings; sourceTree = "<group>"; };
 		7207AA482F89AEF1DC8DC604 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		72735246403F4EB68FB34F5E /* UploadSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UploadSession.swift; sourceTree = "<group>"; };
 		777911C3C02D663D652FDB81 /* Debug.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Debug.xcconfig; sourceTree = "<group>"; };
+		7CF9E164D43C455EB609BB5B /* UploadQueue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UploadQueue.swift; sourceTree = "<group>"; };
 		894B0AAB60E9F2049D2BA8B0 /* Components.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Components.swift; sourceTree = "<group>"; };
 		8D19AE949B69575BF77C2807 /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/InfoPlist.strings; sourceTree = "<group>"; };
 		90B532BB648AF2697758675E /* es */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = es; path = es.lproj/InfoPlist.strings; sourceTree = "<group>"; };
 		91DD7B90DC110C86CECEA6D0 /* Identity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Identity.swift; sourceTree = "<group>"; };
+		95053BE59C694CF9A9EE597E /* Sharing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sharing.swift; sourceTree = "<group>"; };
 		9B16F53D5166B523B5C04044 /* Release.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Release.xcconfig; sourceTree = "<group>"; };
 		9B19B7FEDEDA5F1DC607A2AC /* ar */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = ar; path = ar.lproj/Localizable.strings; sourceTree = "<group>"; };
 		9FD4E1883777432AA76F1457 /* Production.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Production.xcconfig; sourceTree = "<group>"; };
 		A04CCFA1FDAD0D6EA70F504A /* DeviceLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceLibrary.swift; sourceTree = "<group>"; };
-		D4FD6B95AEA74A7CA9A144F3 /* DownloadParts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DownloadParts.swift; sourceTree = "<group>"; };
+		AE0CAAE6DF5F4C138406F67E /* CloudUpload.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudUpload.swift; sourceTree = "<group>"; };
 		B33CAD135DA24A1D16662534 /* Desk.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Desk.swift; sourceTree = "<group>"; };
+		B8C22297479443E6BE23E498 /* UploadScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UploadScreen.swift; sourceTree = "<group>"; };
 		BA22E4C8977EACC7F19436CE /* Billow.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Billow.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		BFDBE6E17C3D70D348CE370C /* Testing.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Testing.xcconfig; sourceTree = "<group>"; };
 		C201845A56FC83AE8889E77C /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/Localizable.strings; sourceTree = "<group>"; };
 		CCC15A193668B36561AB0E2C /* Drive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Drive.swift; sourceTree = "<group>"; };
 		D32C7C2C9BDFE917E868C30A /* Billow.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Billow.entitlements; sourceTree = "<group>"; };
+		D4FD6B95AEA74A7CA9A144F3 /* DownloadParts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DownloadParts.swift; sourceTree = "<group>"; };
 		E41CBBDD9E2C1A58C093E83D /* BillowApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BillowApp.swift; sourceTree = "<group>"; };
 		E43610FA555104EE994C2C17 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		E8226D37ABFC6970DC6C8989 /* ko */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = ko; path = ko.lproj/Localizable.strings; sourceTree = "<group>"; };
@@ -488,9 +488,9 @@
 				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = NO;
 				CODE_SIGN_ENTITLEMENTS = Billow/Billow.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
-				CODE_SIGN_STYLE = Manual;
+				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = "";
+				DEVELOPMENT_TEAM = JPTS6M4T5B;
 				INFOPLIST_FILE = Billow/Info.plist;
 				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "When you tap Save video to Photos, Billow adds a copy of the video to your photo library.";
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
@@ -503,6 +503,7 @@
 					"$(inherited)",
 					"-ObjC",
 				);
+				PRODUCT_BUNDLE_IDENTIFIER = im.seex.lobo;
 				PRODUCT_NAME = Billow;
 				PROVISIONING_PROFILE_SPECIFIER = "";
 				SDKROOT = iphoneos;
@@ -579,9 +580,9 @@
 				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = NO;
 				CODE_SIGN_ENTITLEMENTS = Billow/Billow.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
-				CODE_SIGN_STYLE = Manual;
+				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = "";
+				DEVELOPMENT_TEAM = JPTS6M4T5B;
 				INFOPLIST_FILE = Billow/Info.plist;
 				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "When you tap Save video to Photos, Billow adds a copy of the video to your photo library.";
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
@@ -594,6 +595,7 @@
 					"$(inherited)",
 					"-ObjC",
 				);
+				PRODUCT_BUNDLE_IDENTIFIER = im.seex.lobo;
 				PRODUCT_NAME = Billow;
 				PROVISIONING_PROFILE_SPECIFIER = "";
 				SDKROOT = iphoneos;
@@ -677,9 +679,9 @@
 				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = NO;
 				CODE_SIGN_ENTITLEMENTS = Billow/Billow.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
-				CODE_SIGN_STYLE = Manual;
+				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = "";
+				DEVELOPMENT_TEAM = JPTS6M4T5B;
 				INFOPLIST_FILE = Billow/Info.plist;
 				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "When you tap Save video to Photos, Billow adds a copy of the video to your photo library.";
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
@@ -692,6 +694,7 @@
 					"$(inherited)",
 					"-ObjC",
 				);
+				PRODUCT_BUNDLE_IDENTIFIER = im.seex.lobo;
 				PRODUCT_NAME = Billow;
 				PROVISIONING_PROFILE_SPECIFIER = "";
 				SDKROOT = iphoneos;
@@ -738,12 +741,28 @@
 				version = 3.1.0;
 			};
 		};
+		0B0492F000D94124BD3864BF /* XCRemoteSwiftPackageReference "googleads-mobile-ios-mediation-unity" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/googleads/googleads-mobile-ios-mediation-unity.git";
+			requirement = {
+				kind = revision;
+				revision = 85ed786e866d6de9cdb30c9059c36d77bcb76af4;
+			};
+		};
 		43EB52F1AD5DD79C3A7DCD5B /* XCRemoteSwiftPackageReference "GoogleSignIn-iOS" */ = {
 			isa = XCRemoteSwiftPackageReference;
 			repositoryURL = "https://github.com/google/GoogleSignIn-iOS.git";
 			requirement = {
 				kind = exactVersion;
 				version = 9.2.0;
+			};
+		};
+		4A0646B9D1024F519AEB2FE3 /* XCRemoteSwiftPackageReference "googleads-mobile-ios-mediation-pangle" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/googleads/googleads-mobile-ios-mediation-pangle.git";
+			requirement = {
+				kind = revision;
+				revision = 2afa4a6af166de09ee9ef2feb89716ded41e3072;
 			};
 		};
 		716DB69B40844D8E6B5C8EA0 /* XCRemoteSwiftPackageReference "swift-package-manager-google-mobile-ads" */ = {
@@ -762,29 +781,23 @@
 				revision = c99e66c76f0ea2cd087c4aea822cfee21a71ca03;
 			};
 		};
-		4A0646B9D1024F519AEB2FE3 /* XCRemoteSwiftPackageReference "googleads-mobile-ios-mediation-pangle" */ = {
-			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://github.com/googleads/googleads-mobile-ios-mediation-pangle.git";
-			requirement = {
-				kind = revision;
-				revision = 2afa4a6af166de09ee9ef2feb89716ded41e3072;
-			};
-		};
-		0B0492F000D94124BD3864BF /* XCRemoteSwiftPackageReference "googleads-mobile-ios-mediation-unity" */ = {
-			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://github.com/googleads/googleads-mobile-ios-mediation-unity.git";
-			requirement = {
-				kind = revision;
-				revision = 85ed786e866d6de9cdb30c9059c36d77bcb76af4;
-			};
-		};
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
+		16BB64373D954498BE222B68 /* PangleAdapterTarget */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 4A0646B9D1024F519AEB2FE3 /* XCRemoteSwiftPackageReference "googleads-mobile-ios-mediation-pangle" */;
+			productName = PangleAdapterTarget;
+		};
 		544DA5BC2402235DD77FAB50 /* GoogleSignIn */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = 43EB52F1AD5DD79C3A7DCD5B /* XCRemoteSwiftPackageReference "GoogleSignIn-iOS" */;
 			productName = GoogleSignIn;
+		};
+		5F36DCB287C14FEAAA099207 /* LiftoffMonetizeAdapterTarget */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AFDA07996A024AE9A1D443E5 /* XCRemoteSwiftPackageReference "googleads-mobile-ios-mediation-liftoffmonetize" */;
+			productName = LiftoffMonetizeAdapterTarget;
 		};
 		9782E806B84ACECFA5B930E3 /* GoogleMobileAds */ = {
 			isa = XCSwiftPackageProductDependency;
@@ -796,25 +809,15 @@
 			package = 0161FE54C8C19F14D71C7AC4 /* XCRemoteSwiftPackageReference "swift-package-manager-google-user-messaging-platform" */;
 			productName = GoogleUserMessagingPlatform;
 		};
-		DABCC9CEC7B1B50A66B5B866 /* GoogleSignInSwift */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = 43EB52F1AD5DD79C3A7DCD5B /* XCRemoteSwiftPackageReference "GoogleSignIn-iOS" */;
-			productName = GoogleSignInSwift;
-		};
-		5F36DCB287C14FEAAA099207 /* LiftoffMonetizeAdapterTarget */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = AFDA07996A024AE9A1D443E5 /* XCRemoteSwiftPackageReference "googleads-mobile-ios-mediation-liftoffmonetize" */;
-			productName = LiftoffMonetizeAdapterTarget;
-		};
-		16BB64373D954498BE222B68 /* PangleAdapterTarget */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = 4A0646B9D1024F519AEB2FE3 /* XCRemoteSwiftPackageReference "googleads-mobile-ios-mediation-pangle" */;
-			productName = PangleAdapterTarget;
-		};
 		B3D96771CBD041D3A6CD6A4E /* UnityAdapterTarget */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = 0B0492F000D94124BD3864BF /* XCRemoteSwiftPackageReference "googleads-mobile-ios-mediation-unity" */;
 			productName = UnityAdapterTarget;
+		};
+		DABCC9CEC7B1B50A66B5B866 /* GoogleSignInSwift */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 43EB52F1AD5DD79C3A7DCD5B /* XCRemoteSwiftPackageReference "GoogleSignIn-iOS" */;
+			productName = GoogleSignInSwift;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

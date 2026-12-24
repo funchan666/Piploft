@@ -109,6 +109,7 @@ final class Desk: ObservableObject {
     @Published var panel: Panel?
     @Published var media: MediaRoute?
     @Published var busy = false
+    private(set) var activityMessage: String?
     private var noticeTimer: Task<Void, Never>?
     @Published var notice: String? {
         willSet {
@@ -175,13 +176,15 @@ final class Desk: ObservableObject {
         organizePath.removeAll()
         tab = .organize
     }
-    func activity(_ work: @escaping () async throws -> Void) {
+    func activity(message: String? = nil, _ work: @escaping () async throws -> Void) {
         guard !busy else { return }
         interacted()
+        activityMessage = message
         busy = true
         notice = nil
         task = Task {
             defer {
+                activityMessage = nil
                 busy = false
                 task = nil
             }
@@ -486,7 +489,7 @@ final class Desk: ObservableObject {
         guard !busy else { return }
         let token = UUID()
         openID = token
-        activity { try await self.resolve(entry, queue: queue, token: token, parent: parent) }
+        activity(message: L("Opening file…")) { try await self.resolve(entry, queue: queue, token: token, parent: parent) }
     }
     private func resolve(_ entry: Entry, queue: [Entry], token: UUID, parent: Int64 = 0) async throws {
         let route: MediaRoute
@@ -594,7 +597,7 @@ final class Desk: ObservableObject {
         play(MediaRoute(item: row, url: url, queue: [], originID: row.id))
     }
     func saved(_ stamp: SaveStamp) {
-        activity {
+        activity(message: L("Opening file…")) {
             let snapshot = try await self.drive.refreshInventory()
             guard let row = snapshot.nodes[stamp.node] else { throw Issue("This saved file is no longer available.") }
             if row.kind == .folder {
@@ -611,7 +614,7 @@ final class Desk: ObservableObject {
     func beginSave(_ entries: [Entry], parent: Int64, completeFolder: Entry? = nil, completion: @escaping ([String: Entry]) -> Bool) {
         let context = currentPage
         let tab = tab
-        activity {
+        activity(message: L("Checking space")) {
             let plan = try await self.drive.plan(entries, parent: parent, completeFolder: completeFolder)
             guard self.currentPage == context && self.tab == tab else { return }
             let stillHere = { self.currentPage == context && self.tab == tab && self.drive.api.active }
@@ -648,7 +651,7 @@ final class Desk: ObservableObject {
             choices.append(
                 Choice(action, primary: drive.member == true) {
                     self.panel = nil
-                    self.activity { try await self.write(plan, free: true, current: current, completion: completion) }
+                    self.activity(message: L("Saving files")) { try await self.write(plan, free: true, current: current, completion: completion) }
                 })
         }
         let offersReward = !plan.fits && ads.mayReward
@@ -743,7 +746,7 @@ final class Desk: ObservableObject {
             choices.append(
                 Choice(L("Download for offline use"), primary: true) {
                     self.panel = nil
-                    self.activity {
+                    self.activity(message: L("Preparing download…")) {
                         let state = try await self.device.download(row)
                         self.transferScope = state == .complete ? .completed : .queue
                         self.transfers.removeAll()

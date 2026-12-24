@@ -56,35 +56,7 @@ struct UploadScreen: View {
         Column(spacing: 16) {
             PageHead(title: L("Upload files")).disabled(busy || picker || importing)
             if let receipt {
-                VStack(alignment: .leading, spacing: 12) {
-                    let archived = receipt.added == 0 && receipt.jobs.isEmpty
-                    let title = receipt.added > 0 ? "Added to queue"
-                        : (archived ? "Already saved to your drive." : "Already queued or uploaded")
-                    HStack(spacing: 12) {
-                        Glyph(name: archived ? "Folder" : "Transfer", size: 22)
-                            .foregroundStyle(Color.brand).frame(width: 46, height: 44)
-                            .background(Color.tintPaper, in: RoundedRectangle(cornerRadius: 12))
-                        Text(verbatim: archived ? L(title) : L(title) + " · " + String(receipt.added > 0 ? receipt.added : receipt.duplicates))
-                            .font(.headline).accessibilityAddTraits(.isHeader)
-                    }
-                    if receipt.added > 0 && receipt.duplicates > 0 {
-                        Text(verbatim: L("Already queued or uploaded") + " · \(receipt.duplicates)")
-                            .font(.subheadline.weight(.medium))
-                    }
-                    Text(verbatim: destination).font(.body.weight(.medium)).lineLimit(3).truncationMode(.middle)
-                    if receipt.added > 0 {
-                        Text(verbatim: L("You can leave this screen. Track uploads in Transfers."))
-                            .font(.subheadline).foregroundStyle(Color.secondaryInk)
-                    }
-                }.frame(maxWidth: .infinity, alignment: .leading)
-                if receipt.added == 0 && receipt.jobs.isEmpty {
-                    // Clearing completed records leaves the cloud files and their deduplication receipts intact.
-                    Button(L("Show in folder"), action: showDestination).buttonStyle(BillowButton(primary: true))
-                } else {
-                    Button(L("View transfers"), action: showTransfers).buttonStyle(BillowButton(primary: true))
-                    TextAction(L("Done")) { desk.pop() }
-                        .frame(maxWidth: .infinity)
-                }
+                uploadResult(receipt)
             } else {
                 selection
             }
@@ -131,6 +103,61 @@ struct UploadScreen: View {
         parent == 0 ? L("My drive") : drive.inventory?.nodes[parent]?.name ?? "#\(parent)"
     }
 
+    private func completed(_ batch: UploadQueue.Batch) -> Bool {
+        guard !batch.jobs.isEmpty else { return false }
+        let finished = uploads.jobs.lazy.filter { $0.state == .complete }.map(\.id)
+        return batch.jobs.isSubset(of: Set(finished))
+    }
+
+    @ViewBuilder private func uploadResult(_ batch: UploadQueue.Batch) -> some View {
+        let archived = batch.added == 0 && batch.jobs.isEmpty
+        let finished = completed(batch)
+        let attention = uploads.error != nil || uploads.jobs.contains {
+            batch.jobs.contains($0.id) && ($0.state == .failed || $0.state == .uncertain ||
+                ($0.state == .syncing && $0.problem != nil))
+        }
+        let success = batch.added > 0 && finished && !attention && failedImports.isEmpty
+        let title = resultTitle(batch, archived: archived, finished: finished, attention: attention)
+        VStack(spacing: 12) {
+            if success {
+                Image(decorative: "TransferComplete").resizable().scaledToFit()
+                    .frame(maxWidth: 216, maxHeight: type.isAccessibilitySize ? 86 : 144)
+            } else {
+                Glyph(name: archived || finished ? "Folder" : "UploadMark", size: 28)
+                    .foregroundStyle(attention ? Color.ember : Color.brand)
+                    .frame(width: 58, height: 58).background(Color.tintPaper, in: RoundedRectangle(cornerRadius: 18))
+            }
+            Text(verbatim: title).font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
+            Text(verbatim: destination).font(.body.weight(.medium))
+                .lineLimit(type.isAccessibilitySize ? nil : 3).truncationMode(.middle)
+            if batch.added > 0 && batch.duplicates > 0 {
+                Text(verbatim: L("Already queued or uploaded") + " · \(batch.duplicates)")
+                    .font(.subheadline).foregroundStyle(Color.secondaryInk)
+            }
+            if !finished && batch.added > 0 && !attention {
+                Text(verbatim: L("You can leave this screen. Track uploads in Transfers."))
+                    .font(.subheadline).foregroundStyle(Color.secondaryInk)
+            }
+        }
+        .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity).padding(.vertical, 12)
+        if archived {
+            // Clearing history leaves the cloud files and their deduplication receipts intact.
+            Button(L("Show in folder"), action: showDestination).buttonStyle(BillowButton(primary: true))
+        } else {
+            Button(L("View transfers"), action: showTransfers).buttonStyle(BillowButton(primary: true))
+            TextAction(L("Done")) { desk.pop() }.frame(maxWidth: .infinity)
+        }
+    }
+
+    private func resultTitle(_ batch: UploadQueue.Batch, archived: Bool, finished: Bool, attention: Bool) -> String {
+        if archived || (finished && batch.added == 0) { return L("Already saved to your drive.") }
+        if attention { return L("Needs review") }
+        if finished { return L("Upload complete.") }
+        let count = batch.added > 0 ? batch.added : batch.duplicates
+        return L(batch.added > 0 ? "Added to queue" : "Already queued or uploaded") + " · \(count)"
+    }
+
     @ViewBuilder private var selection: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 12) {
@@ -153,13 +180,13 @@ struct UploadScreen: View {
         }.frame(maxWidth: .infinity, alignment: .leading).padding(16)
             .background(Color.surface, in: RoundedRectangle(cornerRadius: 18))
             .overlay { RoundedRectangle(cornerRadius: 18).strokeBorder(Color.hairline).allowsHitTesting(false) }
-        let layout = type >= .xxLarge
-            ? AnyLayout(VStackLayout(spacing: 10))
-            : AnyLayout(HStackLayout(spacing: 12))
-        layout {
-            pickerAction("Import photos") { picker = true }
-            pickerAction("Import files") { importing = true }
-        }.disabled(busy || picker || importing)
+        ViewThatFits(in: .horizontal) {
+            if type < .xxLarge {
+                HStack(alignment: .top, spacing: 12) { pickerActions(stacked: true) }
+            }
+            VStack(spacing: 10) { pickerActions(stacked: false) }
+        }
+        .disabled(busy || picker || importing)
         if !items.isEmpty {
             detail(L("Selected") + " · \(items.count)", value: total.map(formatBytes) ?? L("Size unavailable"))
         }
@@ -188,19 +215,31 @@ struct UploadScreen: View {
             .accessibilityElement(children: .combine)
     }
 
-    private func pickerAction(_ key: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(verbatim: L(key))
-                .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+    @ViewBuilder private func pickerActions(stacked: Bool) -> some View {
+        pickerAction("Import photos", icon: "PhotoImport", stacked: stacked) { picker = true }
+        pickerAction("Import files", icon: "Document", stacked: stacked) { importing = true }
+    }
+
+    private func pickerAction(_ key: String, icon: String, stacked: Bool, action: @escaping () -> Void) -> some View {
+        let layout = stacked ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 10))
+        return Button(action: action) {
+            layout {
+                Glyph(name: icon, size: stacked ? 26 : 22)
+                    .foregroundStyle(busy || picker || importing ? Color.secondaryInk : .brand)
+                Text(verbatim: L(key)).font(.subheadline.weight(.semibold))
+                    .fixedSize(horizontal: stacked, vertical: true)
+            }
         }.buttonStyle(BillowButton())
     }
 
     @ViewBuilder private var controls: some View {
-        if busy {
-            VStack(alignment: .leading, spacing: 0) {
+        if busy && !submitting {
+            VStack(alignment: .leading, spacing: 6) {
                 let count = importingCount > 1 ? " · \(importedCount) / \(importingCount)" : ""
-                ProgressMessage(line: submitting ? L("Adding to queue…") : L("Working…") + count)
-                TextAction(L("Cancel"), color: .ember) { operation?.cancel() }
+                ProgressMessage(line: L("Importing files…") + count)
+                if importingCount > 1 {
+                    Meter(fraction: Double(importedCount) / Double(importingCount))
+                }
             }
         } else {
             if let problem { Text(verbatim: problem).foregroundStyle(Color.ember) }
@@ -208,10 +247,19 @@ struct UploadScreen: View {
                 TextAction(L("See Plus plans")) { desk.openPlans() }
             }
             if !items.isEmpty {
-                Button(L(problem == nil ? "Upload files" : "Retry")) {
+                Button {
                     run(submit: true) { try await enqueue() }
-                }.buttonStyle(BillowButton(primary: true))
+                } label: {
+                    if !submitting { Glyph(name: "UploadMark", size: 21) }
+                    Text(verbatim: L(submitting ? "Adding to queue…" : (problem == nil ? "Upload files" : "Retry")))
+                }
+                .buttonStyle(BillowButton(primary: true, isLoading: submitting))
+                .disabled(busy)
             }
+        }
+        if busy {
+            TextAction(L("Cancel"), color: .ember) { operation?.cancel() }
+                .frame(maxWidth: .infinity)
         }
     }
 
@@ -304,9 +352,7 @@ struct UploadScreen: View {
 
     private func showTransfers() {
         guard let receipt, desk.currentPage == .upload(parent) else { return }
-        let matches = uploads.jobs.filter { receipt.jobs.contains($0.id) }
-        let finished = !matches.isEmpty && matches.allSatisfy { $0.state == .complete }
-        desk.transferScope = finished ? .completed : .queue
+        desk.transferScope = completed(receipt) ? .completed : .queue
         if desk.tab != .transfers { desk.pop() }
         desk.transfers.removeAll()
         desk.tab = .transfers

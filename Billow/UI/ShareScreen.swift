@@ -11,7 +11,7 @@ struct ShareScreen: View {
     @State private var rows: [Entry] = []
     @State private var unchecked: Set<String> = []
     @State private var problem: String?
-    @State private var loading = false
+    @State private var loading = true
     @State private var loaded = false
     @State private var target: Int64 = 0
     @State private var refresh = UUID()
@@ -43,7 +43,8 @@ struct ShareScreen: View {
             loading = true
             problem = nil
             rows = []
-            defer { loading = false }
+            // A previously opened folder can still be unwinding as its replacement starts.
+            defer { if !Task.isCancelled { loading = false } }
             do {
                 let entry: Entry
                 if let folder {
@@ -55,6 +56,7 @@ struct ShareScreen: View {
                         entry = found
                     } else { throw Issue("This share is no longer available.") }
                 }
+                try Task.checkCancellation()
                 root = entry
                 do { try drive.nameInboxLink(code, title: entry.name) } catch {
                     desk.notice = error.localizedDescription
@@ -82,7 +84,10 @@ struct ShareScreen: View {
                 title: root?.name ?? folder?.name ?? L("Shared files"),
                 backRowAction: L(drive.index.inbox.contains { $0.code == code } ? "View in inbox" : "Keep link"),
                 performBackRowAction: keepLink)
-            if loading { ProgressMessage(line: L("Loading shared files…")) }
+            if loading {
+                let count = rows.isEmpty ? "" : " · " + rows.count.formatted(.number.locale(appLocale))
+                ProgressMessage(line: L("Loading shared files…") + count)
+            }
             if let problem { Problem(message: problem) { refresh = UUID() } }
             if loaded && !loading && problem == nil && rows.isEmpty {
                 EmptyShelf(
@@ -92,21 +97,23 @@ struct ShareScreen: View {
                 ) { desk.pop() }
             }
             if !rows.isEmpty {
+                let allSelected = rows.allSatisfy { !unchecked.contains($0.id) }
                 VStack(spacing: 0) {
                     HStack(spacing: 8) {
                         Button {
-                            if choices.count == rows.count {
+                            if allSelected {
                                 unchecked = Set(rows.map(\.id))
                             } else {
                                 unchecked.removeAll()
                             }
                         } label: {
                             HStack(spacing: 8) {
-                                CheckField(selected: choices.count == rows.count)
-                                Text(verbatim: L(choices.count == rows.count ? "Deselect all" : "Select all"))
+                                CheckField(selected: allSelected)
+                                Text(verbatim: L(allSelected ? "Deselect all" : "Select all"))
                                     .font(.subheadline.weight(.semibold))
+                                    .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
                             }.frame(minHeight: 44).contentShape(Rectangle())
-                        }.buttonStyle(.plain).disabled(!loaded)
+                        }.buttonStyle(BillowPress()).disabled(!loaded)
                         Spacer()
                         if !type.isAccessibilitySize {
                             IconAction(glyph: grid ? "List" : "Grid", label: L(grid ? "List view" : "Grid view")) {
@@ -135,7 +142,10 @@ struct ShareScreen: View {
     }
 
     private var saveBar: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let destinationLayout = type.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 5))
+            : AnyLayout(HStackLayout(spacing: 10))
+        return VStack(alignment: .leading, spacing: 6) {
             Button {
                 desk.panel = .destination(
                     FolderPickerRequest(title: L("Save to"), initial: target) { id in
@@ -143,19 +153,19 @@ struct ShareScreen: View {
                         desk.panel = nil
                     })
             } label: {
-                HStack(spacing: 8) {
-                    Text(verbatim: L("Save to")).foregroundStyle(Color.secondaryInk)
-                    Glyph(name: "Folder", size: 16).foregroundStyle(Color.brand)
-                    Text(
-                        verbatim: target == 0
-                            ? L("My drive") : drive.inventory?.nodes[target]?.name ?? L("Destination")
-                    )
-                    .fontWeight(.semibold).lineLimit(2)
-                    Spacer(minLength: 0)
-                    Glyph(name: "Back", size: 12, forward: true).foregroundStyle(Color.secondaryInk)
+                destinationLayout {
+                    Text(verbatim: L("Save to")).foregroundStyle(Color.secondaryInk).layoutPriority(1)
+                    HStack(spacing: 8) {
+                        Glyph(name: "Folder", size: 17).foregroundStyle(Color.brand)
+                        Text(verbatim: target == 0 ? L("My drive") : drive.inventory?.nodes[target]?.name ?? L("Destination"))
+                            .fontWeight(.semibold).lineLimit(type.isAccessibilitySize ? nil : 2).truncationMode(.middle)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Glyph(name: "Back", size: 12, forward: true).foregroundStyle(Color.secondaryInk)
+                    }
                 }.font(.subheadline).multilineTextAlignment(.leading).frame(minHeight: 44).contentShape(
                     Rectangle())
-            }.buttonStyle(.plain)
+            }.buttonStyle(BillowPress())
+            Hairline()
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 16) {
                     totals.fixedSize(horizontal: true, vertical: true)
@@ -171,7 +181,7 @@ struct ShareScreen: View {
         .padding(.horizontal, 16).padding(.top, 3).padding(.bottom, 12)
         .frame(maxWidth: 680)
         .controlGlass(in: RoundedRectangle(cornerRadius: 23))
-        .padding(.horizontal, 12).padding(.vertical, 6).protectedBar()
+        .padding(.horizontal, inlineSaveBar ? 0 : 12).padding(.vertical, 6).protectedBar()
     }
 
     private func keepLink() {
@@ -189,9 +199,9 @@ struct ShareScreen: View {
                 Button {
                     open(item)
                 } label: {
-                    FileBadge(item: item).frame(minHeight: 44)
+                    FileBadge(item: item).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                 }
-                .buttonStyle(.plain).accessibilityHidden(true)
+                .buttonStyle(BillowPress()).accessibilityHidden(true)
                 Spacer(minLength: 0)
                 SelectionControl(selected: !unchecked.contains(item.id), name: item.name) { toggle(item) }
             }
@@ -204,13 +214,14 @@ struct ShareScreen: View {
                         Color.secondaryInk)
                 }.frame(maxWidth: .infinity, minHeight: 46, alignment: .leading).multilineTextAlignment(.leading)
                     .contentShape(Rectangle())
-            }.buttonStyle(.plain)
+            }.buttonStyle(BillowPress())
         }.padding(12).background(Color.surface, in: RoundedRectangle(cornerRadius: 12))
-            .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Color.hairline) }
+            .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Color.hairline).allowsHitTesting(false) }
     }
     private var totals: some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(verbatim: L("Selected") + " \(choices.count) · " + selectedBytes).font(.subheadline.weight(.semibold))
+            Text(verbatim: L("Selected") + " " + choices.count.formatted(.number.locale(appLocale)) + " · " + selectedBytes)
+                .font(.subheadline.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
             Text(verbatim: L("Available") + " · " + (drive.remaining.map(formatBytes) ?? L("Checking space")))
                 .font(.caption).foregroundStyle(Color.secondaryInk)
         }.monospacedDigit()

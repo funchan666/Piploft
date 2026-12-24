@@ -17,6 +17,24 @@ struct Hairline: View {
     var body: some View { Rectangle().fill(Color.hairline).frame(height: 1 / max(scale, 1)).accessibilityHidden(true) }
 }
 
+private struct PressFeedback: ViewModifier {
+    let pressed: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content
+            .scaleEffect(pressed && !reduceMotion ? 0.982 : 1)
+            .opacity(pressed ? 0.76 : 1)
+            .animation(reduceMotion ? nil : .easeOut(duration: pressed ? 0.07 : 0.16), value: pressed)
+    }
+}
+
+struct BillowPress: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.modifier(PressFeedback(pressed: configuration.isPressed))
+    }
+}
+
 struct BillowButton: ButtonStyle {
     var primary = false
     var destructive = false
@@ -28,14 +46,21 @@ struct BillowButton: ButtonStyle {
         self.isLoading = isLoading
     }
     func makeBody(configuration: Configuration) -> some View {
-        let fill = primary ? (destructive ? Color.dangerFill : .actionFill) : .surface
-        let label = primary ? Color.actionLabel : (destructive ? .ember : .ink)
-        return configuration.label.font(.body.weight(.semibold)).multilineTextAlignment(.center)
-            .padding(.horizontal, 18).padding(.vertical, 12).frame(maxWidth: .infinity, minHeight: 52)
-            .foregroundStyle(enabled || isLoading ? label : .secondaryInk)
-            .background(enabled || isLoading ? fill : .insetSurface, in: RoundedRectangle(cornerRadius: 16))
-            .overlay { if !primary { RoundedRectangle(cornerRadius: 16).strokeBorder(Color.hairline).allowsHitTesting(false) } }
-            .opacity(configuration.isPressed ? 0.76 : 1)
+        let fill: Color = primary ? (destructive ? .dangerFill : .actionFill) : .surface
+        let label: Color = primary ? .actionLabel : (destructive ? .ember : .ink)
+        let face = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        return HStack(spacing: 10) {
+            if isLoading { LoadingGlyph(color: label) }
+            configuration.label
+        }
+        .font(.body.weight(.semibold)).multilineTextAlignment(.center)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, 16).padding(.vertical, 13).frame(maxWidth: .infinity, minHeight: 52)
+        .foregroundStyle(enabled || isLoading ? label : .secondaryInk)
+        .background(enabled || isLoading ? fill : .insetSurface, in: face)
+        .overlay { if !primary { face.strokeBorder(Color.hairline).allowsHitTesting(false) } }
+        .contentShape(face)
+        .modifier(PressFeedback(pressed: configuration.isPressed && !isLoading))
     }
 }
 
@@ -52,8 +77,9 @@ struct TextAction: View {
     var body: some View {
         Button(action: perform) {
             Text(verbatim: title).font(.subheadline.weight(.semibold)).foregroundStyle(enabled ? color : .secondaryInk)
-                .multilineTextAlignment(.leading).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
-        }.buttonStyle(.plain)
+                .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+        }.buttonStyle(BillowPress())
     }
 }
 
@@ -77,7 +103,7 @@ struct IconAction: View {
         Button(action: action) {
             Glyph(name: glyph, size: glyph == "More" ? 21 : 18).foregroundStyle(color)
                 .frame(width: 44, height: 44).contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityLabel(Text(verbatim: label))
+        }.buttonStyle(BillowPress()).accessibilityLabel(Text(verbatim: label))
     }
 }
 
@@ -86,12 +112,23 @@ struct SectionLine: View {
     var action: String? = nil
     var run: (() -> Void)? = nil
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Text(verbatim: title).font(.headline.weight(.semibold)).tracking(-0.3)
-                .fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
-            Spacer(minLength: 0)
-            if let action, let run { TextAction(action, run) }
-        }.frame(minHeight: 36)
+        let heading = Text(verbatim: title).font(.headline.weight(.semibold)).tracking(-0.3)
+            .fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
+        if let action, let run {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    heading.fixedSize()
+                    Spacer(minLength: 0)
+                    TextAction(action, run).fixedSize()
+                }
+                VStack(alignment: .leading, spacing: 0) {
+                    heading
+                    TextAction(action, run)
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            heading.frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+        }
     }
 }
 
@@ -109,21 +146,45 @@ struct PageHead: View {
     }
 
     var body: some View {
-        let layout = type.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
-            : AnyLayout(HStackLayout(spacing: 14))
-        layout {
-            BackAction { desk.pop() }
-            if let title {
-                Text(verbatim: title).font(.headline).fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading).accessibilityAddTraits(.isHeader)
+        ViewThatFits(in: .horizontal) {
+            if !type.isAccessibilitySize {
+                HStack(spacing: 14) {
+                    back.fixedSize()
+                    heading.fixedSize()
+                    Spacer(minLength: 0)
+                    action.fixedSize()
+                }
             }
-            if let backRowAction, let performBackRowAction { TextAction(backRowAction, performBackRowAction) }
+            VStack(alignment: .leading, spacing: 6) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 12) {
+                        back.fixedSize()
+                        Spacer(minLength: 0)
+                        action.fixedSize()
+                    }
+                    VStack(alignment: .leading, spacing: 0) { back; action }
+                }
+                heading
+            }
         }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var back: some View { BackAction { desk.pop() } }
+
+    @ViewBuilder private var heading: some View {
+        if let title {
+            Text(verbatim: title).font(.headline).fixedSize(horizontal: false, vertical: true)
+                .multilineTextAlignment(.leading).accessibilityAddTraits(.isHeader)
+        }
+    }
+
+    @ViewBuilder private var action: some View {
+        if let backRowAction, let performBackRowAction { TextAction(backRowAction, performBackRowAction) }
     }
 }
 
 struct BackAction: View {
+    @Environment(\.isEnabled) private var enabled
     var color: Color = .brand
     let action: () -> Void
     var body: some View {
@@ -131,8 +192,9 @@ struct BackAction: View {
             HStack(spacing: 6) {
                 Glyph(name: "Back", size: 12)
                 Text(verbatim: L("Back")).font(.subheadline.weight(.semibold))
-            }.foregroundStyle(color).frame(minWidth: 44, minHeight: 44, alignment: .leading).contentShape(Rectangle())
-        }.buttonStyle(.plain)
+            }.foregroundStyle(enabled ? color : .secondaryInk)
+                .frame(minWidth: 44, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+        }.buttonStyle(BillowPress())
     }
 }
 
@@ -170,7 +232,7 @@ struct ShelfHeader<Accessory: View>: View {
                     .padding(.horizontal, 15).padding(.vertical, 8).frame(minHeight: 46)
                     .foregroundStyle(Color.actionLabel).background(Color.actionFill, in: RoundedRectangle(cornerRadius: 15))
                     .contentShape(Rectangle())
-                }.buttonStyle(.plain).accessibilityHint(Text(verbatim: L("View membership plans")))
+                }.buttonStyle(BillowPress()).accessibilityHint(Text(verbatim: L("View membership plans")))
             }
             if showsSearch { accessory }
         }
@@ -189,7 +251,7 @@ struct ShelfHeader<Accessory: View>: View {
                         .allowsHitTesting(false)
                 }
                 .contentShape(Rectangle())
-        }.buttonStyle(.plain)
+        }.buttonStyle(BillowPress())
     }
 }
 
@@ -213,7 +275,8 @@ struct ViewSwitcher<Value: Hashable>: View {
                 Button {
                     selection = value
                 } label: {
-                    Text(verbatim: title(value)).font(.subheadline.weight(selection == value ? .semibold : .regular))
+                    Text(verbatim: title(value)).font(.subheadline.weight(selection == value ? .semibold : .medium))
+                        .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
                         .foregroundStyle(selection == value ? Color.brand : .secondaryInk)
                         .padding(.horizontal, 6).padding(.vertical, 5).frame(maxWidth: .infinity, minHeight: 44)
                         .background {
@@ -222,7 +285,7 @@ struct ViewSwitcher<Value: Hashable>: View {
                                     .matchedGeometryEffect(id: "selection", in: indicator)
                             }
                         }.contentShape(Rectangle())
-                }.buttonStyle(.plain).accessibilityAddTraits(selection == value ? .isSelected : [])
+                }.buttonStyle(BillowPress()).accessibilityAddTraits(selection == value ? .isSelected : [])
             }
         }.padding(4).controlGlass(in: RoundedRectangle(cornerRadius: 17))
             .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: selection)
@@ -304,7 +367,7 @@ struct EmptyShelf: View {
                             .multilineTextAlignment(.center).padding(.horizontal, 18).padding(.vertical, 7)
                             .frame(minWidth: 44, minHeight: 44).foregroundStyle(Color.brand)
                             .controlGlass(in: Capsule(), interactive: true, tint: Color.brand.opacity(0.13))
-                    }.buttonStyle(.plain).padding(.top, 18)
+                    }.buttonStyle(BillowPress()).padding(.top, 18)
                 }
             }
             .padding(24)
@@ -451,8 +514,8 @@ struct EntryRow: View {
                         FileBadge(item: item, format: format)
                         VStack(alignment: .leading, spacing: 4) {
                             Text(verbatim: item.name).font(.body.weight(.medium))
-                                .lineLimit(showsDisclosure ? (type.isAccessibilitySize ? nil : 3) : 2)
-                                .truncationMode(showsDisclosure ? .middle : .tail)
+                                .lineLimit(type.isAccessibilitySize ? nil : (showsDisclosure ? 3 : 2))
+                                .truncationMode(.middle)
                             Text(verbatim: subtitle ?? item.displaySize).font(.caption).monospacedDigit()
                                 .foregroundStyle(Color.secondaryInk)
                         }.frame(maxWidth: .infinity, alignment: .leading).multilineTextAlignment(.leading)
@@ -460,7 +523,7 @@ struct EntryRow: View {
                             Glyph(name: "Back", size: 12, forward: true).foregroundStyle(Color.secondaryInk)
                         }
                     }.padding(.vertical, 9).frame(minHeight: 64).contentShape(Rectangle())
-                }.buttonStyle(.plain)
+                }.buttonStyle(BillowPress())
                 if let trailing {
                     if let selected {
                         SelectionControl(selected: selected, name: item.name, action: trailing)
@@ -497,7 +560,7 @@ struct SelectionControl: View {
         Button(action: action) {
             CheckField(selected: selected).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
         }
-        .buttonStyle(.plain).accessibilityLabel(Text(verbatim: L("Select") + " " + name))
+        .buttonStyle(BillowPress()).accessibilityLabel(Text(verbatim: L("Select") + " " + name))
         .accessibilityValue(Text(verbatim: L(selected ? "Selected" : "Not selected")))
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
@@ -537,7 +600,7 @@ struct RuleButton: View {
                     if showsDisclosure { Glyph(name: "Back", size: 11, forward: true).foregroundStyle(Color.secondaryInk) }
                 }.fixedSize(horizontal: false, vertical: true).multilineTextAlignment(.leading)
                     .padding(.vertical, 8).frame(minHeight: 50).contentShape(Rectangle())
-            }.buttonStyle(.plain)
+            }.buttonStyle(BillowPress())
             if showsDivider { Hairline() }
         }
     }
@@ -558,16 +621,40 @@ struct Meter: View {
     }
 }
 
+struct LoadingGlyph: View {
+    var size: CGFloat = 20
+    var color: Color = .brand
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var phase
+    @State private var turning = false
+
+    var body: some View {
+        Glyph(name: "BillowLoading", size: size)
+            .foregroundStyle(color)
+            .rotationEffect(.degrees(turning ? 360 : 0))
+            .animation(turning ? .linear(duration: 0.95).repeatForever(autoreverses: false) : nil, value: turning)
+            .onChange(of: phase == .active && !reduceMotion, initial: true) { _, active in
+                turning = active
+            }
+            .onDisappear { turning = false }
+            .allowsHitTesting(false)
+    }
+}
+
 struct ProgressMessage: View {
     let line: String
     var body: some View {
-        HStack(spacing: 10) {
-            ProgressView().controlSize(.small).tint(.brand)
-            Text(verbatim: line).font(.subheadline).foregroundStyle(Color.secondaryInk)
-        }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 12).accessibilityElement(
-            children: .combine)
+        HStack(spacing: 12) {
+            LoadingGlyph()
+            Text(verbatim: line).font(.subheadline.weight(.medium)).foregroundStyle(Color.secondaryInk)
+                .fixedSize(horizontal: false, vertical: true).multilineTextAlignment(.leading)
+        }
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .padding(.vertical, 4)
+        .accessibilityElement(children: .combine)
     }
 }
+
 struct Problem: View {
     let message: String
     let retry: () -> Void

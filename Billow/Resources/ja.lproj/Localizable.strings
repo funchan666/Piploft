@@ -416,6 +416,10 @@
 "Adding to queue…" = "キューに追加中…";
 "Uploads" = "アップロード";
 "Downloads" = "ダウンロード";
+"Your queue is empty" = "キューは空です";
+"Finished uploads and downloads will appear here." = "アップロードとダウンロードが完了すると、ここに表示されます。";
+"Importing files…" = "ファイルを読み込み中…";
+"Preparing download…" = "ダウンロードの準備中…";
 "All transfers complete" = "すべての転送が完了しました";
 "No transfers yet" = "まだ転送はありません";
 "No completed transfers" = "完了した転送はありません";

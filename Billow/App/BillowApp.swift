@@ -151,7 +151,7 @@ struct LoginScreen: View {
             errorNotice
             if identity.activity == .restoring {
                 HStack(spacing: 10) {
-                    ProgressView().tint(.white)
+                    LoadingGlyph(color: .white)
                     Text(verbatim: L("Signing in…")).font(.headline)
                 }.frame(minHeight: 52)
             } else if let recovery = identity.recovery {
@@ -222,7 +222,7 @@ struct LoginScreen: View {
             .clipShape(Capsule()).contentShape(Capsule())
             .overlay(alignment: .trailing) {
                 if signingIn {
-                    ProgressView().controlSize(.small).tint(.black)
+                    LoadingGlyph(size: 18, color: .black)
                         .padding(.trailing, 16).allowsHitTesting(false).accessibilityHidden(true)
                 }
             }
@@ -383,12 +383,13 @@ struct DeskSurface: View {
                     }
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { dockHeight = $0 }
                 }
-            }.disabled(desk.panel != nil || desk.busy).accessibilityHidden(desk.panel != nil || identity.accountRemovalPhase != nil)
+            }.disabled(desk.panel != nil || desk.busy)
+                .accessibilityHidden(desk.panel != nil || desk.busy || identity.accountRemovalPhase != nil)
             if let panel = desk.panel { PanelHost(panel: panel).accessibilityAddTraits(.isModal) }
             if let phase = identity.accountRemovalPhase {
                 Color.black.opacity(0.38).ignoresSafeArea().accessibilityHidden(true)
                 VStack(spacing: 12) {
-                    if phase == .removing { ProgressView().tint(.brand) }
+                    if phase == .removing { LoadingGlyph(size: 28) }
                     Text(verbatim: L(phase == .removing ? "Removing account…" : "Account removed from this device."))
                         .font(.headline).multilineTextAlignment(.center)
                 }
@@ -396,11 +397,7 @@ struct DeskSurface: View {
                 .background(Color.surface, in: RoundedRectangle(cornerRadius: 24))
                 .padding(.horizontal, 20).accessibilityElement(children: .combine).accessibilityAddTraits(.isModal)
             } else if desk.busy && desk.panel == nil {
-                Color.black.opacity(0.12).ignoresSafeArea()
-                ProgressMessage(line: drive.saveProgress ?? L("Working…"))
-                    .padding(.horizontal, 20).fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: 340).background(Color.surface, in: RoundedRectangle(cornerRadius: 16))
-                    .padding(.horizontal, 16)
+                ActivityOverlay(message: drive.saveProgress ?? desk.activityMessage ?? L("Working…"))
             }
         }.foregroundStyle(Color.ink).background { Color.paper.ignoresSafeArea(.container) }
             .overlay(alignment: .top) {
@@ -518,6 +515,36 @@ struct DeskSurface: View {
     }
 }
 
+private struct ActivityOverlay: View {
+    let message: String
+    @State private var visible = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        ZStack {
+            if visible {
+                Color.black.opacity(0.18).ignoresSafeArea().accessibilityHidden(true)
+                HStack(spacing: 14) {
+                    LoadingGlyph(size: 24)
+                    Text(verbatim: message).font(.body.weight(.medium))
+                        .monospacedDigit().fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.horizontal, 20).padding(.vertical, 18).frame(maxWidth: 340)
+                .background(Color.surface, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                .shadow(color: .black.opacity(0.09), radius: 16, y: 7)
+                .padding(.horizontal, 20)
+                .accessibilityElement(children: .combine).accessibilityAddTraits(.isModal)
+            }
+        }
+        .task {
+            // The content underneath is disabled immediately. Quick actions need only press feedback.
+            do { try await Task.sleep(for: .milliseconds(160)) } catch { return }
+            guard !Task.isCancelled else { return }
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.12)) { visible = true }
+        }
+    }
+}
+
 private struct DriveDock: View {
     @Binding var selection: ShelfTab
     let search: () -> Void
@@ -613,7 +640,7 @@ private struct DockTabs: View {
                         }
                     }.contentShape(Rectangle())
                 }
-                .buttonStyle(.plain).id(tab)
+                .buttonStyle(BillowPress()).id(tab)
                 .accessibilityLabel(Text(verbatim: tab.label)).accessibilityAddTraits(active ? .isSelected : [])
                 .accessibilityShowsLargeContentViewer { Text(verbatim: tab.label) }
             }
