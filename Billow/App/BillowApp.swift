@@ -46,6 +46,10 @@ struct BillowApp: App {
             .tint(.brand)
             .onChange(of: language) { _, next in AppLanguage.applyToNativeControls(next) }
             .onOpenURL { identity.accept($0) }
+            .onReceive(NotificationCenter.default.publisher(for: ASAuthorizationAppleIDProvider.credentialRevokedNotification)) { _ in
+                guard identity.api?.session?.provider == "apple" else { return }
+                Task { await identity.checkValidity() }
+            }
             .onChange(of: phase, initial: true) { _, phase in
                 if phase == .active { Task { await identity.checkValidity() } }
             }
@@ -394,7 +398,10 @@ struct DeskSurface: View {
                     }.frame(maxWidth: 660).padding(.horizontal, 14).protectedBar(atTop: true)
                 }
             }
-            .onChange(of: desk.currentPage) { _, page in if page == nil { desk.checkGuide() } }
+            .onChange(of: desk.tab) { _, _ in desk.interacted() }
+            .onChange(of: desk.currentPage) { _, page in
+                if page == nil { desk.checkGuide() } else { desk.interacted() }
+            }
             .onChange(of: desk.panel == nil) { _, closed in if closed { desk.checkGuide() } }
             .onChange(of: desk.busy) { _, busy in if !busy { desk.checkGuide() } }
             .onChange(of: drive.member) { _, member in

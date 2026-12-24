@@ -15,7 +15,7 @@ final class Advertising: NSObject, ObservableObject, FullScreenContentDelegate {
     private var finish: (() -> Void)?
     private struct Slot {
         let unit: String
-        let interval: TimeInterval
+        let interval: TimeInterval?
         let hourly: Int64
     }
     private var openAd: (unit: String, date: Date, ad: AppOpenAd)?
@@ -37,13 +37,17 @@ final class Advertising: NSObject, ObservableObject, FullScreenContentDelegate {
     var presenter: (() -> UIViewController?)?
     init(drive: Drive) { self.drive = drive }
     private var prefix: String { drive.disk.scope + ".ad." }
+    private func interval(_ value: Any?) -> TimeInterval? {
+        guard let raw = Wire.string(value), let seconds = Double(raw), seconds.isFinite, seconds >= 0 else { return nil }
+        return seconds
+    }
     private func slot(_ type: Int) -> Slot? {
         guard let app = Settings.value("adApp"), let publisher = app.split(separator: "~").first else { return nil }
         if app == "ca-app-pub-3940256099942544~1458002511" {
             let demos = [1: "5575463023", 3: "4411468910", 5: "1712485313"]
             guard let unit = demos[type] else { return nil }
             let row = drive.adList.first { Wire.count($0["adType"]) == Int64(type) }
-            return Slot(unit: String(publisher) + "/" + unit, interval: Double(Wire.count(row?["displayInterval"]) ?? 0),
+            return Slot(unit: String(publisher) + "/" + unit, interval: interval(row?["displayInterval"]) ?? 0,
                         hourly: Wire.count(row?["maxHourlyImps"]) ?? 0)
         }
         for row in drive.adList {
@@ -53,7 +57,7 @@ final class Advertising: NSObject, ObservableObject, FullScreenContentDelegate {
                 unit.hasPrefix(String(publisher) + "/"),
                 unit.range(of: "^ca-app-pub-[0-9]+/[0-9]+$", options: .regularExpression) != nil
             else { continue }
-            return Slot(unit: unit, interval: Double(Wire.count(row["displayInterval"]) ?? 0),
+            return Slot(unit: unit, interval: interval(row["displayInterval"]),
                         hourly: Wire.count(row["maxHourlyImps"]) ?? 0)
         }
         return nil
@@ -65,10 +69,12 @@ final class Advertising: NSObject, ObservableObject, FullScreenContentDelegate {
     }
     private func due(_ type: Int, _ slot: Slot) -> Bool {
         let key = historyKey(type, slot.unit)
+        guard let seconds = slot.interval else { return false }
         let last = UserDefaults.standard.object(forKey: key + ".last") as? Date
             ?? UserDefaults.standard.object(forKey: prefix + String(type)) as? Date ?? .distantPast
-        return (slot.interval == 0 || Date().timeIntervalSince(last) >= slot.interval)
-            && (slot.hourly == 0 || Int64(history(key).count) < slot.hourly)
+        let elapsed = Date().timeIntervalSince(last)
+        let recent = max(history(key).count, elapsed < 3600 ? 1 : 0)
+        return (seconds == 0 || elapsed >= seconds) && (slot.hourly == 0 || Int64(recent) < slot.hourly)
     }
     private var impressionUnit: String?
     var mayReward: Bool { ready && ConsentInformation.shared.canRequestAds && drive.canReward && slot(5) != nil }
@@ -140,7 +146,8 @@ final class Advertising: NSObject, ObservableObject, FullScreenContentDelegate {
             while loadingUnit == slot.unit && Date() < deadline && suitable() {
                 do { try await Task.sleep(for: .milliseconds(60)) } catch { return }
             }
-            guard openAd?.unit == slot.unit, Date() < deadline, suitable(), !busy, due(1, slot) else { return }
+            guard !Task.isCancelled, openAd?.unit == slot.unit, Date() < deadline, suitable(), !busy,
+                  let latest = self.slot(1), latest.unit == slot.unit, due(1, latest) else { return }
         } else if !pending || !interstitialDue {
             return
         }
@@ -160,11 +167,14 @@ final class Advertising: NSObject, ObservableObject, FullScreenContentDelegate {
                 impressionUnit = slot.unit
                 activeType = type
                 ad.fullScreenContentDelegate = self
-                ad.present(from: vc)
+                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                    finish = { continuation.resume() }
+                    ad.present(from: vc)
+                }
             } else {
                 let ad = try await InterstitialAd.load(with: slot.unit, request: Request())
                 guard suitable(), drive.api.active, drive.member == false, ConsentInformation.shared.canRequestAds,
-                    let vc = presenter?()
+                    let latest = self.slot(3), latest.unit == slot.unit, due(3, latest), pending, let vc = presenter?()
                 else {
                     busy = false
                     return

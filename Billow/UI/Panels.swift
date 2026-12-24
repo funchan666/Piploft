@@ -126,10 +126,9 @@ private struct WelcomeScreen: View {
                             .font(.system(size: titleSize, weight: .semibold, design: .serif)).tracking(-1.3)
                             .fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
                         if benefits {
-                            Text(verbatim: L("Plus includes 10 TB of cloud storage and ad-free browsing."))
-                                .font(.headline).fixedSize(horizontal: false, vertical: true)
-                            Text(verbatim: L("Faster transfers with Plus")).font(.headline)
-                            Text(verbatim: L("Preview shared files before saving")).font(.headline)
+                            benefit("BillowDrive", String(format: L("%@ of cloud storage"), locale: appLocale, formatBytes(10_000_000_000_000)))
+                            benefit("Transfer", L("Faster transfers with Plus"))
+                            benefit("ShareLink", L("Preview shared files before saving"))
                         }
                         Text(verbatim: L(benefits ? "Browse without ads and save eligible videos to Photos."
                                                  : "Save shared files, organize them in folders, and resume your videos."))
@@ -139,7 +138,7 @@ private struct WelcomeScreen: View {
                     Spacer(minLength: 36)
                     VStack(spacing: 10) {
                         if benefits {
-                            choice(L("View paid plans"), detail: L("Faster transfers with Plus"),
+                            choice(L("View paid plans"), detail: L("Billow Plus"),
                                    primary: true) { desk.finishWelcome(viewPlans: true) }
                         } else {
                             choice(L("Next"), detail: L("Billow Plus"), primary: true) { benefits = true }
@@ -153,11 +152,18 @@ private struct WelcomeScreen: View {
                 .padding(.top, top).padding(.bottom, 20)
                 .padding(.leading, max(24, margins.leading)).padding(.trailing, max(24, margins.trailing))
                 .frame(maxWidth: .infinity)
-            }.scrollBounceBehavior(.basedOnSize)
+            }.scrollBounceBehavior(.basedOnSize).id(benefits)
         }
         .foregroundStyle(.white)
         .background { Color.black.opacity(0.26).billowCover(cornerRadius: 0).ignoresSafeArea(.container) }
         .preferredColorScheme(.dark)
+    }
+
+    private func benefit(_ art: String, _ text: String) -> some View {
+        HStack(spacing: 12) {
+            Glyph(name: art, size: 20)
+            Text(verbatim: text).font(.headline).fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     private func choice(_ title: String, detail: String, primary: Bool, action: @escaping () -> Void) -> some View {

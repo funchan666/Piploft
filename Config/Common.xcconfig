@@ -1,16 +1,16 @@
 // Values here are public client configuration. Never put OAuth secrets in the app.
 BILLOW_HOST = 6o368gc9.billow.uno
-// HTTPS host only. Leave empty until Billow uploads are provisioned.
-BILLOW_UPLOAD_HOST =
+// Host only. The upload client supplies the HTTPS scheme.
+BILLOW_UPLOAD_HOST = apuroodo.billow.uno
 BILLOW_CLOUD_PREFIX = /app-api/billow
 BILLOW_NAME = $(PRODUCT_NAME)
 BILLOW_FORCE_SANDBOX_RECEIPTS = NO
 BILLOW_PACKAGE = io.silverquay.billowdrives
 PRODUCT_BUNDLE_IDENTIFIER = $(BILLOW_PACKAGE)
 BILLOW_SHARE_SCHEME = billow
-BILLOW_GOOGLE_IOS = 19758702852-fiq75o6mllba67ujtit6ak7fm1ukamav.apps.googleusercontent.com
+BILLOW_GOOGLE_IOS = 422025544834-cflnomblm2nlc76gmce19djl0g742no0.apps.googleusercontent.com
 BILLOW_GOOGLE_WEB =
-BILLOW_GOOGLE_CALLBACK = com.googleusercontent.apps.19758702852-fiq75o6mllba67ujtit6ak7fm1ukamav
+BILLOW_GOOGLE_CALLBACK = com.googleusercontent.apps.422025544834-cflnomblm2nlc76gmce19djl0g742no0
 BILLOW_DELETE_ACCOUNT =
 BILLOW_MONTH_ID = billowdrive.plus.monthly
 BILLOW_YEAR_ID = billowdrive.plus.yearly
@@ -22,4 +22,8 @@ BILLOW_YEAR_ORDER_USD = 9999
 BILLOW_TERMS = $(BILLOW_WEBSITE)/terms-of-service/
 BILLOW_PRIVACY = $(BILLOW_WEBSITE)/privacy-policy/
 BILLOW_WEBSITE = https:/$()/www.billow.uno
-BILLOW_AD_APP = ca-app-pub-4423220037289714~5109984033
+// YES selects Google's demo app and units for every build configuration.
+BILLOW_ADS_TEST_MODE = NO
+BILLOW_AD_APP_YES = ca-app-pub-3940256099942544~1458002511
+BILLOW_AD_APP_NO = ca-app-pub-4423220037289714~5109984033
+BILLOW_AD_APP = $(BILLOW_AD_APP_$(BILLOW_ADS_TEST_MODE))

@@ -116,6 +116,7 @@ final class Desk: ObservableObject {
     private var started = false
     private var launchID = UUID()
     private var backgrounded = false
+    private var eligibleForOpen = false
     private var awaitingWelcome = true
     @Published var transferBusy = false
     private var refreshingOpeningRights = false
@@ -236,16 +237,18 @@ final class Desk: ObservableObject {
         guard drive.api.active else { return }
         await ads.consent()
         starting = false
+        checkGuide()
         await launch(cold: true, deadline: deadline, generation: generation)
     }
     func background() {
         device.releaseBandwidthHolds()
-        backgrounded = started && !starting && !ads.busy && !shop.busy && !transferBusy && currentPage == nil && panel == nil && media == nil
+        backgrounded = started && !starting
+        eligibleForOpen = !ads.busy && !shop.busy && !transferBusy && currentPage == nil && panel == nil && media == nil
         launchID = UUID()
     }
     func foreground() async {
         guard started, drive.api.active else { return }
-        shop.retryUnmatchedOrders()
+        shop.resumeDeliveries()
         guard backgrounded, !starting, !refreshingOpeningRights else { return }
         backgrounded = false
         let deadline = Date().addingTimeInterval(2.5)
@@ -254,8 +257,10 @@ final class Desk: ObservableObject {
         _ = try? await drive.rights()
         if drive.api.active { _ = try? await drive.release() }
         refreshingOpeningRights = false
-        await launch(cold: false, deadline: deadline, generation: generation)
+        if eligibleForOpen { await launch(cold: false, deadline: deadline, generation: generation) }
     }
+    func interacted() { launchID = UUID() }
+
     private func launch(cold: Bool, deadline: Date, generation: UUID) async {
         guard generation == launchID, drive.api.active else { return }
         ads.preloadOpen()
@@ -265,7 +270,7 @@ final class Desk: ObservableObject {
         await ads.automatic(1, deadline: deadline) {
             self.launchID == generation && self.suitableForAd() && !self.transferBusy
         }
-        guard launchID == generation, before == ads.openImpressions, suitableForAd(), !ads.busy,
+        guard !Task.isCancelled, launchID == generation, before == ads.openImpressions, suitableForAd(), !ads.busy,
               !transferBusy, Date().timeIntervalSince(deadline) < 0.25 else { return }
         let key = scope + ".offerDay"
         guard cold || UserDefaults.standard.string(forKey: key) != today else { return }
@@ -288,7 +293,8 @@ final class Desk: ObservableObject {
         guard identity.incoming?.id == incoming.id else { return }
         launchID = UUID()
         guard drive.api.active, !shop.busy, !drive.writing, !transferBusy, !busy, !ads.busy else { return }
-        identity.consume(incoming)
+        let events = identity.takeShares(startingWith: incoming).map { Page.launch($0.id, $0.code) }
+        guard !events.isEmpty else { return }
         openID = UUID()
         panel = nil
         notice = nil
@@ -297,9 +303,8 @@ final class Desk: ObservableObject {
         wasPlaying = false
         media = nil
         nextMedia = nil
-        let event = Page.launch(incoming.id, incoming.code)
-        if tab == .home, case .launch? = home.last { home.append(event) }
-        else { home = [event] }
+        if tab == .home, case .launch? = home.last { home.append(contentsOf: events) }
+        else { home = events }
         tab = .home
     }
     private func suitableForAd() -> Bool {
@@ -344,6 +349,7 @@ final class Desk: ObservableObject {
         }
     }
     func finishWelcome(viewPlans: Bool) {
+        interacted()
         UserDefaults.standard.set("seen", forKey: scope + ".guide")
         UserDefaults.standard.set(today, forKey: scope + ".offerDay")
         panel = nil
@@ -424,24 +430,26 @@ final class Desk: ObservableObject {
             afterMilestone()
         }
     }
-    func history(_ stamp: WatchStamp) {
+    func history(_ stamp: WatchStamp, rows: [WatchStamp] = []) {
+        let local = Set(device.book.files.map(\.id))
+        let queue = rows.map(\.thumbnail).filter { $0.node != nil || $0.source != nil || local.contains($0.id) }
         if let url = stamp.directURL, Wire.url(url.absoluteString) != nil {
             direct(url)
             return
         }
         if let file = device.book.files.first(where: { $0.id == stamp.id }) {
-            open(file.entry)
+            open(file.entry, queue: queue)
             return
         }
         if stamp.shareSource != nil {
-            open(stamp.thumbnail)
+            open(stamp.thumbnail, queue: queue)
             return
         }
         guard stamp.id.hasPrefix("c"), let id = Int64(stamp.id.dropFirst()) else {
             notice = L("This saved file is no longer available.")
             return
         }
-        open(Entry(id: stamp.id, name: stamp.name, kind: .video, node: id))
+        open(Entry(id: stamp.id, name: stamp.name, kind: .video, node: id), queue: queue)
     }
     func direct(_ url: URL) {
         guard Wire.url(url.absoluteString) != nil, FileKind.resolve(url.lastPathComponent) == .video else { return }
@@ -459,7 +467,9 @@ final class Desk: ObservableObject {
             } else {
                 let token = UUID()
                 self.openID = token
-                try await self.resolve(row, queue: [], token: token)
+                let recent = self.currentPage == .history(false) ? self.drive.recentSaved : Array(self.drive.recentSaved.prefix(5))
+                let queue = recent.compactMap { snapshot.nodes[$0.node] }.filter { $0.kind != .folder }
+                try await self.resolve(row, queue: queue, token: token)
             }
         }
     }

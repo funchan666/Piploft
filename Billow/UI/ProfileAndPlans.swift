@@ -136,7 +136,7 @@ struct ProfileSettingsScreen: View {
                         desk.note(L("Sign out of Billow?"), "",
                                   [Choice(L("Sign out"), primary: true) { identity.signOut() }, desk.cancel])
                     }
-                    RuleButton(title: L("Delete account"), destructive: true, showsDisclosure: false, showsDivider: false) {
+                    RuleButton(title: L("Remove account from this device"), destructive: true, showsDisclosure: false, showsDivider: false) {
                         confirmDeletion()
                     }
                 }
@@ -202,17 +202,30 @@ struct PlansScreen: View {
     @State private var catalogStore: String?
     @State private var catalogRequest = 0
     @State private var loadingProducts = true
+    @State private var planVerified = false
     @State private var catalogError: String?
     @State private var managingSubscriptions = false
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                BackAction { desk.closePlans() }
-                Spacer(minLength: 0)
-                TextAction(L("Restore purchases")) { Task { await shop.restore() } }
-            }.disabled(shop.busy)
-                .frame(maxWidth: 560).padding(.horizontal, 20).protectedBar(atTop: true)
+            VStack(spacing: 4) {
+                HStack(spacing: 12) {
+                    BackAction { desk.closePlans() }
+                    Spacer(minLength: 0)
+                    TextAction(L("Restore purchases")) { Task { await shop.restore() } }
+                }.disabled(shop.busy)
+                if shop.busy {
+                    ProgressMessage(line: L("Checking your purchase…"))
+                } else if let status = shop.status {
+                    ViewThatFits(in: .vertical) {
+                        Text(verbatim: status).fixedSize(horizontal: false, vertical: true)
+                        ScrollView { Text(verbatim: status) }
+                    }
+                    .font(.subheadline.weight(.medium)).multilineTextAlignment(.center)
+                    .frame(maxHeight: type.isAccessibilitySize ? 110 : 80)
+                    .accessibilityLabel(Text(verbatim: status))
+                }
+            }.frame(maxWidth: 560).padding(.horizontal, 20).protectedBar(atTop: true)
 
             Column(width: 560, spacing: 26) {
                 VStack(alignment: .leading, spacing: 8) {
@@ -228,6 +241,9 @@ struct PlansScreen: View {
                     HStack(spacing: 10) {
                         Glyph(name: "ShareLink", size: 20).foregroundStyle(Color.brand)
                         Text(verbatim: L("Preview shared files before saving")).font(.headline)
+                    }
+                    if drive.member == false {
+                        Text(verbatim: L("Free downloads: 300 KB/s")).font(.footnote).foregroundStyle(Color.secondaryInk)
                     }
                     Text(verbatim: L("Browse without ads and save eligible videos to Photos."))
                         .font(.body).foregroundStyle(Color.secondaryInk)
@@ -255,10 +271,9 @@ struct PlansScreen: View {
                 }
 
                 VStack(alignment: .leading, spacing: 10) {
-                    if let status = shop.status, drive.member != true || status != L("Plus is active.") {
-                        Text(verbatim: status).font(.subheadline.weight(.medium))
+                    if planVerified, shop.plan?.owned == false, shop.status != L(shop.unlinked) {
+                        Text(verbatim: L(shop.unlinked)).font(.subheadline).foregroundStyle(Color.secondaryInk)
                     }
-                    if shop.busy { ProgressMessage(line: L("Checking your purchase…")) }
                     purchaseButton
                     TextAction(L("Manage subscriptions")) { managingSubscriptions = true }.disabled(shop.busy)
                     Text(verbatim: L("Subscriptions renew automatically unless cancelled in your Apple account before renewal."))
@@ -273,6 +288,7 @@ struct PlansScreen: View {
         .background { Color.paper.ignoresSafeArea(.container) }
         .task(id: catalogRequest) {
             loadingProducts = true
+            planVerified = false
             products.removeAll()
             catalogError = nil
             do {
@@ -283,6 +299,9 @@ struct PlansScreen: View {
                 products = loaded
                 if loaded[selected] == nil, let first = Term.allCases.first(where: { loaded[$0] != nil }) { selected = first }
                 try await shop.refreshPlan(in: loaded)
+                try Task.checkCancellation()
+                planVerified = true
+                selectCurrentPlan()
                 if loaded.count < Term.allCases.count { catalogError = L("This subscription is unavailable in your store. Try again.") }
             } catch {
                 guard !Task.isCancelled else { return }
@@ -301,7 +320,7 @@ struct PlansScreen: View {
                 guard !Task.isCancelled else { return }
                 guard case .verified(let tx) = change.transaction,
                       products.values.contains(where: { $0.subscription?.subscriptionGroupID == tx.subscriptionGroupID }) else { continue }
-                try? await shop.refreshPlan(in: products)
+                catalogRequest += 1
             }
         }
         .disabled(shop.completion != nil)
@@ -317,6 +336,20 @@ struct PlansScreen: View {
             desk.closePlans()
         }
         .manageSubscriptionsSheet(isPresented: $managingSubscriptions)
+        .onChange(of: managingSubscriptions) { _, visible in
+            if !visible {
+                catalogRequest += 1
+                Task { _ = try? await drive.rights(afterChange: true) }
+            }
+        }
+        .onChange(of: shop.restoring) { _, restoring in
+            if !restoring { catalogRequest += 1 }
+        }
+        .onChange(of: shop.status) { _, status in
+            if let status { UIAccessibility.post(notification: .announcement, argument: status) }
+        }
+        .onChange(of: shop.plan?.original) { _, _ in selectCurrentPlan() }
+        .onChange(of: shop.plan?.product) { _, _ in selectCurrentPlan() }
         .accessibilityAction(.escape) { desk.closePlans() }
     }
 
@@ -340,26 +373,41 @@ struct PlansScreen: View {
         return plan.group == product.subscription?.subscriptionGroupID && plan.product != product.id && plan.next != product.id
     }
 
+    private func selectCurrentPlan() {
+        guard let current = shop.plan?.product,
+              let term = Term.allCases.first(where: { $0.productID == current }) else { return }
+        selected = term
+    }
+
     private var purchaseButton: some View {
-        let target: Term?
+        let product = products[selected]
         let title: String
+        let actionable: Bool
         if let plan = shop.plan {
-            target = Term.allCases.first { term in products[term].map { canSwitch(to: $0) } == true }
-            if let target, let product = products[target] {
+            if let product, canSwitch(to: product) {
                 title = String(format: L("Switch to %@"), product.displayName)
+                actionable = true
             } else {
-                title = L(plan.next != nil && plan.next != plan.product ? "At next renewal" : "Current plan")
+                title = L(plan.next != nil && plan.next != plan.product && plan.next == product?.id ? "At next renewal" : "Current plan")
+                actionable = false
             }
         } else {
-            target = selected
-            title = L("Subscribe")
+            actionable = drive.member != true
+            title = L(actionable ? "Subscribe" : "Plus is active.")
         }
-        return Button(title) {
-            guard let target, let product = products[target] else { return }
-            submit(target, product)
+        return Button {
+            guard let product, actionable, planVerified else { return }
+            submit(selected, product)
+        } label: {
+            if let product, let period = product.subscription?.subscriptionPeriod, actionable, planVerified {
+                Text(verbatim: title + " · " + product.displayPrice + " / " + period.formatted(product.subscriptionPeriodFormatStyle))
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text(verbatim: title)
+            }
         }
         .buttonStyle(BillowButton(primary: true))
-        .disabled(shop.busy || loadingProducts || target.flatMap { products[$0] } == nil)
+        .disabled(shop.busy || loadingProducts || !planVerified || product == nil || !actionable)
     }
 
     private func planRow(_ term: Term, product: Product) -> some View {
@@ -373,10 +421,9 @@ struct PlansScreen: View {
         return Button {
             selected = term
             shop.status = nil
-            if canSwitch { submit(term, product) }
         } label: {
             HStack(spacing: 12) {
-                CheckField(selected: plan == nil ? selected == term : current)
+                CheckField(selected: selected == term)
                 layout {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(verbatim: product.displayName).font(.headline)
@@ -395,9 +442,9 @@ struct PlansScreen: View {
             }
             .fixedSize(horizontal: false, vertical: true).multilineTextAlignment(.leading)
             .padding(.horizontal, 16).padding(.vertical, 12).frame(maxWidth: .infinity, minHeight: 62)
-            .background((plan == nil ? selected == term : current) ? Color.tintPaper : .surface).contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityAddTraits((plan == nil ? selected == term : current) ? .isSelected : [])
-            .disabled(shop.busy || loadingProducts || (plan != nil && !canSwitch))
+            .background((selected == term) ? Color.tintPaper : .surface).contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityAddTraits((selected == term) ? .isSelected : [])
+            .disabled(shop.busy || loadingProducts || !planVerified || (plan != nil && !canSwitch && !current && !scheduled))
     }
 }
 struct PolicyReader: UIViewRepresentable {

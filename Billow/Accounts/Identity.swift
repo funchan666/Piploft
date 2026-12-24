@@ -4,7 +4,7 @@ import OSLog
 import Security
 import SwiftUI
 
-enum ProviderAuthorization: Codable {
+enum ProviderAuthorization {
     case apple(identityToken: String, nonce: String, user: String)
     case google(idToken: String)
 
@@ -122,6 +122,13 @@ final class Identity: NSObject, ObservableObject {
     enum Recovery { case retryable, accessDenied, authorizationRequired }
     @Published private(set) var recovery: Recovery?
     private var offlineSession: Credentials?
+    private var pendingRestore: Credentials?
+    private var pendingClearKey: String { Settings.namespace + ".clearSession" }
+    private func clearCredentials() throws {
+        try Vault.remove("session")
+        pendingRestore = nil
+        UserDefaults.standard.removeObject(forKey: pendingClearKey)
+    }
     var canUseSavedSession: Bool {
         guard let saved = offlineSession else { return false }
         return saved.expires.map { $0 > Date() } ?? true
@@ -192,24 +199,39 @@ final class Identity: NSObject, ObservableObject {
         guard !working, api == nil else { return }
         message = nil
         offlineSession = nil
-        let saved: Credentials
-        do {
-            guard let session = try Vault.read(Credentials.self, name: "session") else {
-                recovery = nil
-                return
-            }
-            saved = session
-        } catch {
-            recovery = .retryable
-            message = error.localizedDescription
-            return
-        }
         activity = .restoring
         Task {
             defer { activity = nil }
+            var saved: Credentials?
             do {
-                let restored = try await self.renew(saved)
+                try await waitUntilActive()
+                if UserDefaults.standard.bool(forKey: pendingClearKey) {
+                    try clearCredentials()
+                    recovery = .authorizationRequired
+                    message = L("Please sign in again.")
+                    return
+                }
+                do { saved = try Vault.read(Credentials.self, name: "session") }
+                catch is Issue {
+                    // A background relaunch can race the device's protected data becoming available.
+                    try await Task.sleep(for: .milliseconds(750))
+                    try await waitUntilActive()
+                    saved = try Vault.read(Credentials.self, name: "session")
+                }
+                guard let saved else { recovery = nil; return }
+                // A successful rotation is not repeatable with the old token if Keychain was locked.
+                let restored: Credentials
+                if let fresh = pendingRestore, fresh.id == saved.id, fresh.user == saved.user {
+                    restored = fresh
+                } else {
+                    restored = try await self.renew(saved)
+                    pendingRestore = restored
+                }
                 try Vault.put(restored, name: "session")
+                pendingRestore = nil
+                if let expiry = restored.expires, expiry <= Date() {
+                    throw Issue("We couldn’t reconnect to your account. Try again in a moment.")
+                }
                 install(restored)
             } catch is ReauthorizationRequired {
                 recovery = .authorizationRequired
@@ -224,14 +246,14 @@ final class Identity: NSObject, ObservableObject {
                     offlineSession = saved
                 }
                 recovery = .retryable
-                message = L("We couldn’t reconnect to your account. Try again in a moment.")
+                message = saved == nil ? error.localizedDescription : L("We couldn’t reconnect to your account. Try again in a moment.")
             }
         }
     }
     func beginReauthorization() {
         guard !working, api == nil else { return }
         // Once a new sign-in is requested, a relaunch must not replay the previous provider.
-        do { try Vault.remove("session") } catch {
+        do { try clearCredentials() } catch {
             message = error.localizedDescription
             return
         }
@@ -269,9 +291,12 @@ final class Identity: NSObject, ObservableObject {
         }
         incoming = event
     }
-    func consume(_ value: ShareIntent) {
-        guard incoming?.id == value.id else { return }
-        incoming = queuedShares.isEmpty ? nil : queuedShares.removeFirst()
+    func takeShares(startingWith value: ShareIntent) -> [ShareIntent] {
+        guard incoming?.id == value.id else { return [] }
+        let batch = [value] + queuedShares
+        queuedShares.removeAll()
+        incoming = nil
+        return batch
     }
     private func install(_ session: Credentials) {
         recovery = nil
@@ -292,11 +317,12 @@ final class Identity: NSObject, ObservableObject {
         api = client
     }
     func signOut(expired: Bool = false) {
-        do { try Vault.remove("session") } catch {
+        do { try clearCredentials() } catch {
             if !expired {
                 message = error.localizedDescription
                 return
             }
+            UserDefaults.standard.set(true, forKey: pendingClearKey)
         }
         endSession(expired: expired)
     }
@@ -306,7 +332,7 @@ final class Identity: NSObject, ObservableObject {
         defer { accountRemovalPhase = nil }
         try await Task.sleep(for: .milliseconds(500))
         guard api === client else { return }
-        try Vault.remove("session")
+        try clearCredentials()
         accountRemovalPhase = .complete
         UIAccessibility.post(notification: .announcement, argument: L("Account removed from this device."))
         // Once local credentials have been removed, always finish exiting this session.
@@ -318,6 +344,8 @@ final class Identity: NSObject, ObservableObject {
         offlineSession = nil
         let googleSession = api?.session?.provider == "google"
         guestLaunch?.cancel()
+        providerCheck?.task.cancel()
+        providerCheck = nil
         api?.end()
         api = nil
         if !expired || incoming?.explicit != true {
@@ -340,13 +368,15 @@ final class Identity: NSObject, ObservableObject {
     private func verifyApple(_ user: String) async throws {
         for attempt in 0...1 {
             try await waitUntilActive()
+            guard UIApplication.shared.isProtectedDataAvailable else { throw Issue("Unlock your device and try again.") }
             let state = try await ASAuthorizationAppleIDProvider().credentialState(forUserID: user)
+            try Task.checkCancellation()
             if state == .authorized { return }
             if state == .notFound && attempt == 0 {
                 try await Task.sleep(for: .milliseconds(750))
                 continue
             }
-            if state == .revoked || state == .notFound { throw ReauthorizationRequired() }
+            if state == .revoked || state == .notFound || state == .transferred { throw ReauthorizationRequired() }
             throw Issue("We couldn’t reconnect to your account. Try again in a moment.")
         }
     }
@@ -354,6 +384,7 @@ final class Identity: NSObject, ObservableObject {
         guard let google = Self.googleClient else { throw Issue.setup }
         let sdk = GIDSignIn.sharedInstance
         sdk.configuration = google.configuration
+        var missing = false
         for attempt in 0...1 {
             try await waitUntilActive()
             guard UIApplication.shared.isProtectedDataAvailable else { throw Issue("Unlock your device and try again.") }
@@ -361,9 +392,12 @@ final class Identity: NSObject, ObservableObject {
                 let previous: GIDGoogleUser
                 if let current = sdk.currentUser { previous = current }
                 else { previous = try await sdk.restorePreviousSignIn() }
+                try Task.checkCancellation()
                 let user = try await previous.refreshTokensIfNeeded()
+                try Task.checkCancellation()
                 guard let id = Wire.string(user.userID), let token = Wire.string(user.idToken?.tokenString) else {
-                    throw Issue.invalid
+                    if attempt == 0 { try await Task.sleep(for: .milliseconds(750)); continue }
+                    throw Issue("We couldn’t reconnect to your account. Try again in a moment.")
                 }
                 let hash = Settings.digest(id)
                 guard old.googleSubjectHash == nil || old.googleSubjectHash == hash else { throw ReauthorizationRequired() }
@@ -371,8 +405,11 @@ final class Identity: NSObject, ObservableObject {
             } catch let error as GIDSignInError {
                 switch error.code {
                 case .hasNoAuthInKeychain, .keychain:
+                    if error.code == .hasNoAuthInKeychain {
+                        if missing { throw ReauthorizationRequired() }
+                        missing = true
+                    }
                     if attempt == 0 { try await Task.sleep(for: .milliseconds(750)); continue }
-                    if error.code == .hasNoAuthInKeychain { throw ReauthorizationRequired() }
                     throw error
                 case .refreshTokenExpired, .mismatchWithCurrentUser: throw ReauthorizationRequired()
                 default: throw error
@@ -383,28 +420,45 @@ final class Identity: NSObject, ObservableObject {
         }
         throw Issue.invalid
     }
+    private typealias GoogleProof = (token: String, subject: String)
+    private var providerCheck: (session: UUID, task: Task<GoogleProof?, Error>)?
+
+    // Foreground validation and a concurrent 401 must not each restore the SDK user.
+    private func verifyProvider(_ saved: Credentials) async throws -> GoogleProof? {
+        if let check = providerCheck, check.session == saved.id { return try await check.task.value }
+        let task = Task { @MainActor () throws -> GoogleProof? in
+            if saved.provider == "google" { return try await restoredGoogle(saved) }
+            guard saved.provider == "apple", let user = Wire.string(saved.appleUser) else { throw ReauthorizationRequired() }
+            try await verifyApple(user)
+            try Task.checkCancellation()
+            return nil
+        }
+        providerCheck = (saved.id, task)
+        defer { if providerCheck?.session == saved.id { providerCheck = nil } }
+        return try await task.value
+    }
     private weak var checking: API?
     func checkValidity() async {
         guard let client = api, let old = client.session, checking !== client else { return }
         checking = client
         defer { if checking === client { checking = nil } }
         do {
-            try await client.prepare()
-            if let id = old.appleUser { try await verifyApple(id) }
-            else if old.provider == "google" { _ = try await restoredGoogle(old) }
+            let renewed = try await client.prepare()
+            guard !renewed, api === client, accountRemovalPhase == nil else { return }
+            _ = try await verifyProvider(old)
         } catch is ReauthorizationRequired {
             if api === client && accountRemovalPhase == nil { signOut(expired: true) }
         } catch { /* A transient outage does not revoke a session. */ }
     }
     private func renew(_ old: Credentials) async throws -> Credentials {
-        if old.provider == "google" {
-            let google = try await restoredGoogle(old)
+        let proof = try await verifyProvider(old)
+        try Task.checkCancellation()
+        if let google = proof {
             let row = try await exchange(.google(idToken: google.token))
             return try credential(row, provider: "google", previous: old, subject: google.subject)
         }
         guard old.provider == "apple", let user = Wire.string(old.appleUser),
               let token = Wire.string(old.refreshToken) else { throw ReauthorizationRequired() }
-        try await verifyApple(user)
         let raw = try await API().call(API.refreshPath, "POST", query: ["refreshToken": token])
         guard let row = raw as? Object else { throw Issue.invalid }
         return try credential(row, provider: "apple", previous: old, apple: user)
@@ -417,7 +471,9 @@ final class Identity: NSObject, ObservableObject {
         let refresh = Wire.string(row["refreshToken"]) ?? previous?.refreshToken
         guard provider != "apple" || refresh != nil else { throw Issue.invalid }
         let expires = Wire.date(row["expiresTime"])
-        if Wire.string(row["expiresTime"]) != nil, expires == nil || expires! <= Date() { throw Issue.invalid }
+        if Wire.string(row["expiresTime"]) != nil {
+            guard let expires, expires > Date() else { throw Issue.invalid }
+        }
         return Credentials(id: previous?.id ?? UUID(), user: user, token: token, refreshToken: refresh,
                            expires: expires, provider: provider, appleUser: apple, googleSubjectHash: subject)
     }
@@ -454,7 +510,7 @@ final class Identity: NSObject, ObservableObject {
         request.nonce = nonce
         request.requestedScopes = [.email]
         let result = try await controller.performRequest(request)
-        guard case .appleID(let credential) = result, let data = credential.identityToken,
+        guard case .appleID(let credential) = result, !credential.user.isEmpty, let data = credential.identityToken,
             let token = String(data: data, encoding: .utf8), !token.isEmpty else { throw Issue.invalid }
         try await login(.apple(identityToken: token, nonce: nonce, user: credential.user))
     }
@@ -480,7 +536,7 @@ final class Identity: NSObject, ObservableObject {
         let e = error as NSError
         if error is CancellationError
             || (e.domain == ASAuthorizationError.errorDomain && e.code == ASAuthorizationError.canceled.rawValue)
-            || (e.domain == kGIDSignInErrorDomain && e.code == -5)
+            || (error as? GIDSignInError)?.code == .canceled
         {
             return
         }

@@ -49,7 +49,7 @@ struct OrganizeScreen: View {
                             ) { desk.push(.storage(.largest)) }
                             if report.files.isEmpty { noRankedFiles }
                             ForEach(report.files.prefix(5)) { item in
-                                StorageFileRow(item: item, inventory: inventory)
+                                StorageFileRow(item: item, inventory: inventory, queue: Array(report.files.prefix(5)))
                             }
                         }
                         StorageCoverage(report: report)
@@ -175,14 +175,14 @@ struct StorageListScreen: View {
                 case .largest:
                     if report.files.isEmpty { noRankedFiles }
                     LazyVStack(spacing: 0) {
-                        ForEach(report.files) { item in StorageFileRow(item: item, inventory: inventory) }
+                        ForEach(report.files) { item in StorageFileRow(item: item, inventory: inventory, queue: report.files) }
                     }
                     StorageCoverage(report: report)
                 case .fileType(let kind):
                     let files = report.files.filter { $0.kind == kind }
                     if files.isEmpty { noRankedFiles }
                     LazyVStack(spacing: 0) {
-                        ForEach(files) { item in StorageFileRow(item: item, inventory: inventory) }
+                        ForEach(files) { item in StorageFileRow(item: item, inventory: inventory, queue: files) }
                     }
                     StorageCoverage(report: report)
                 case .groups:
@@ -205,7 +205,7 @@ struct StorageListScreen: View {
                         RuleButton(title: L("Source link"), value: source.code) { desk.push(.share(source.code, nil)) }
                         LazyVStack(spacing: 0) {
                             ForEach(group.copies) { item in
-                                StorageFileRow(item: item, inventory: inventory, requireCopy: true)
+                                StorageFileRow(item: item, inventory: inventory, queue: group.copies, requireCopy: true)
                             }
                         }
                     } else {
@@ -228,6 +228,7 @@ struct StorageListScreen: View {
 private struct StorageFileRow: View {
     let item: Entry
     let inventory: Inventory
+    let queue: [Entry]
     var requireCopy = false
     @EnvironmentObject private var desk: Desk
     @EnvironmentObject private var drive: Drive
@@ -245,7 +246,7 @@ private struct StorageFileRow: View {
                         desk.push(.cloud(id, item.name))
                     } catch { desk.notice = error.localizedDescription }
                 } else {
-                    desk.open(item)
+                    desk.open(item, queue: queue.filter { $0.kind != .folder })
                 }
             }, trailing: { desk.folderOptions(item, directory: path, requireCopy: requireCopy) },
             optionsLabel: L("More") + " · " + item.name + " · " + path)

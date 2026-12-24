@@ -373,3 +373,6 @@
 "Swipe left or right to switch files" = "좌우로 쓸어넘겨 파일 전환";
 "Upload speed" = "업로드 속도";
 "Free downloads: 300 KB/s" = "무료 다운로드 속도는 초당 300KB입니다";
+"Remove account from this device" = "이 기기에서 계정 삭제";
+"Remove from selection" = "선택 해제";
+"Stop sharing an existing link or choose Plus to create another." = "기존 링크의 공유를 중지하거나 Plus를 선택하면 새 링크를 만들 수 있습니다.";

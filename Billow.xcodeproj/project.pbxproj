@@ -39,6 +39,9 @@
 		ED6E102C79249B7B2878CC11 /* Subscriptions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66E366484DEF07CEAB2C19BC /* Subscriptions.swift */; };
 		F1E3CBCCF560A7C8933C9848 /* MediaScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 624E7120B1DD715637D2738C /* MediaScreen.swift */; };
 		FFFFE908920BE6DAF2DE027E /* LinkInbox.swift in Sources */ = {isa = PBXBuildFile; fileRef = EE8BBD83771CA00D2A196381 /* LinkInbox.swift */; };
+		30316CD3DA854CCC91AE420D /* LiftoffMonetizeAdapterTarget in Frameworks */ = {isa = PBXBuildFile; productRef = 5F36DCB287C14FEAAA099207 /* LiftoffMonetizeAdapterTarget */; };
+		AFBA10EAF89740D9951A1CF4 /* PangleAdapterTarget in Frameworks */ = {isa = PBXBuildFile; productRef = 16BB64373D954498BE222B68 /* PangleAdapterTarget */; };
+		D9D6990CD7DE49D8A6CDA9A9 /* UnityAdapterTarget in Frameworks */ = {isa = PBXBuildFile; productRef = B3D96771CBD041D3A6CD6A4E /* UnityAdapterTarget */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -102,6 +105,9 @@
 				18371F10A7B3B0F7C2769623 /* GoogleSignInSwift in Frameworks */,
 				9CDBB213CEF8EBC91055508D /* GoogleMobileAds in Frameworks */,
 				EAE6B07663BBECEFB00378FD /* GoogleUserMessagingPlatform in Frameworks */,
+				30316CD3DA854CCC91AE420D /* LiftoffMonetizeAdapterTarget in Frameworks */,
+				AFBA10EAF89740D9951A1CF4 /* PangleAdapterTarget in Frameworks */,
+				D9D6990CD7DE49D8A6CDA9A9 /* UnityAdapterTarget in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -260,6 +266,9 @@
 				DABCC9CEC7B1B50A66B5B866 /* GoogleSignInSwift */,
 				9782E806B84ACECFA5B930E3 /* GoogleMobileAds */,
 				AF210F1E40F581E40226EB59 /* GoogleUserMessagingPlatform */,
+				5F36DCB287C14FEAAA099207 /* LiftoffMonetizeAdapterTarget */,
+				16BB64373D954498BE222B68 /* PangleAdapterTarget */,
+				B3D96771CBD041D3A6CD6A4E /* UnityAdapterTarget */,
 			);
 			productName = Billow;
 			productReference = BA22E4C8977EACC7F19436CE /* Billow.app */;
@@ -303,6 +312,9 @@
 				0161FE54C8C19F14D71C7AC4 /* XCRemoteSwiftPackageReference "swift-package-manager-google-user-messaging-platform" */,
 				43EB52F1AD5DD79C3A7DCD5B /* XCRemoteSwiftPackageReference "GoogleSignIn-iOS" */,
 				716DB69B40844D8E6B5C8EA0 /* XCRemoteSwiftPackageReference "swift-package-manager-google-mobile-ads" */,
+				AFDA07996A024AE9A1D443E5 /* XCRemoteSwiftPackageReference "googleads-mobile-ios-mediation-liftoffmonetize" */,
+				4A0646B9D1024F519AEB2FE3 /* XCRemoteSwiftPackageReference "googleads-mobile-ios-mediation-pangle" */,
+				0B0492F000D94124BD3864BF /* XCRemoteSwiftPackageReference "googleads-mobile-ios-mediation-unity" */,
 			);
 			projectDirPath = "";
 			projectRoot = "";
@@ -722,6 +734,30 @@
 				version = 13.11.0;
 			};
 		};
+		AFDA07996A024AE9A1D443E5 /* XCRemoteSwiftPackageReference "googleads-mobile-ios-mediation-liftoffmonetize" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/googleads/googleads-mobile-ios-mediation-liftoffmonetize.git";
+			requirement = {
+				kind = revision;
+				revision = c99e66c76f0ea2cd087c4aea822cfee21a71ca03;
+			};
+		};
+		4A0646B9D1024F519AEB2FE3 /* XCRemoteSwiftPackageReference "googleads-mobile-ios-mediation-pangle" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/googleads/googleads-mobile-ios-mediation-pangle.git";
+			requirement = {
+				kind = revision;
+				revision = 2afa4a6af166de09ee9ef2feb89716ded41e3072;
+			};
+		};
+		0B0492F000D94124BD3864BF /* XCRemoteSwiftPackageReference "googleads-mobile-ios-mediation-unity" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/googleads/googleads-mobile-ios-mediation-unity.git";
+			requirement = {
+				kind = revision;
+				revision = 85ed786e866d6de9cdb30c9059c36d77bcb76af4;
+			};
+		};
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
@@ -744,6 +780,21 @@
 			isa = XCSwiftPackageProductDependency;
 			package = 43EB52F1AD5DD79C3A7DCD5B /* XCRemoteSwiftPackageReference "GoogleSignIn-iOS" */;
 			productName = GoogleSignInSwift;
+		};
+		5F36DCB287C14FEAAA099207 /* LiftoffMonetizeAdapterTarget */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AFDA07996A024AE9A1D443E5 /* XCRemoteSwiftPackageReference "googleads-mobile-ios-mediation-liftoffmonetize" */;
+			productName = LiftoffMonetizeAdapterTarget;
+		};
+		16BB64373D954498BE222B68 /* PangleAdapterTarget */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 4A0646B9D1024F519AEB2FE3 /* XCRemoteSwiftPackageReference "googleads-mobile-ios-mediation-pangle" */;
+			productName = PangleAdapterTarget;
+		};
+		B3D96771CBD041D3A6CD6A4E /* UnityAdapterTarget */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 0B0492F000D94124BD3864BF /* XCRemoteSwiftPackageReference "googleads-mobile-ios-mediation-unity" */;
+			productName = UnityAdapterTarget;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

@@ -7,6 +7,8 @@ enum TransferRestriction: Error {
 
 struct TransferLimits {
     static let freeDownloadRate = 300_000
+    static let partSize = 8 * 1_024 * 1_024
+    static let maxParts = 10_000
     let rate: Int?
     let maximum: Int64?
     let activeLinks: Int?
@@ -63,7 +65,8 @@ private struct UploadID: Decodable {
 extension API {
     private func cloudUploadRequest<T: Decodable>(_ path: String, owner: String, method: String = "GET",
                                                   query: [String: String] = [:], body: Object? = nil) async throws -> T {
-        guard active, self.owner == owner, Settings.value("uploadHost") != nil else { throw Issue.setup }
+        guard active, self.owner == owner else { throw Issue.changed }
+        guard Settings.value("uploadHost") != nil else { throw Issue.setup }
         let raw = try await call(Settings.cloud(path), method, query: query, body: body, retryRead: false)
         let data = try JSONSerialization.data(withJSONObject: raw, options: [.fragmentsAllowed])
         return try JSONDecoder().decode(T.self, from: data)
@@ -111,8 +114,10 @@ extension API {
             state.confirmed = true
             remember(state)
         }
+        transferred(size)
         progress(0.99)
         try await preflight(size)
+        try await prepare()
         try Task.checkCancellation()
         guard active, self.owner == owner else { throw Issue.changed }
         let payload: [String: Any] = ["parentId": parentID, "sessionId": state.sessionID, "url": state.fileKey,
@@ -139,7 +144,7 @@ extension API {
                                progress: @escaping @MainActor @Sendable (Double) -> Void) async throws {
         try Task.checkCancellation()
         let size = input.size
-        let count = Int((size - 1) / Int64(CloudUploadFile.partSize)) + 1
+        let count = Int((size - 1) / Int64(TransferLimits.partSize)) + 1
         let storage = CloudUploadStorage(rate: rate)
         try check()
         let uploadID = try await storage.begin(at: url)
@@ -156,7 +161,7 @@ extension API {
         progress(0.20)
         for part in parts {
             guard active, self.owner == owner else { throw Issue.changed }
-            let bytes = try await input.readPart(min(CloudUploadFile.partSize, Int(size - uploaded)))
+            let bytes = try await input.readPart(min(TransferLimits.partSize, Int(size - uploaded)))
             let base = uploaded
             try check()
             let tag = try await storage.upload(bytes, to: part.url) { sent in
@@ -208,7 +213,7 @@ struct CloudUploadPart: Decodable {
     init(from decoder: Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
         let raw = try fields.decode(UploadID.self, forKey: .partNumber).value
-        guard let number = Int(raw.trimmingCharacters(in: .whitespacesAndNewlines)), (1...10_000).contains(number) else {
+        guard let number = Int(raw.trimmingCharacters(in: .whitespacesAndNewlines)), (1...TransferLimits.maxParts).contains(number) else {
             throw DecodingError.dataCorruptedError(forKey: .partNumber, in: fields, debugDescription: "Invalid upload part number")
         }
         partNumber = number
@@ -233,7 +238,6 @@ private struct CloudUploadCompletion: Decodable {
 }
 
 private actor CloudUploadFile {
-    static let partSize = 8 * 1_024 * 1_024
     let size: Int64
     private let handle: FileHandle
     private var partHash = Insecure.MD5()
@@ -245,7 +249,7 @@ private actor CloudUploadFile {
         }
         let handle = try FileHandle(forReadingFrom: file)
         let length = try handle.seekToEnd()
-        guard length > 0, length <= UInt64(Self.partSize) * 10_000 else {
+        guard length > 0, length <= UInt64(TransferLimits.partSize * TransferLimits.maxParts) else {
             throw UploadFailure.invalidFile
         }
         try handle.seek(toOffset: 0)
@@ -319,7 +323,7 @@ private final class CloudUploadStorage: Sendable {
         configuration.urlCredentialStorage = nil
         configuration.urlCache = nil
         configuration.timeoutIntervalForRequest = 60
-        configuration.timeoutIntervalForResource = max(15 * 60, rate.map { Double(CloudUploadFile.partSize) / Double($0) + 120 } ?? 0)
+        configuration.timeoutIntervalForResource = max(15 * 60, rate.map { Double(TransferLimits.partSize) / Double($0) + 120 } ?? 0)
         session = URLSession(configuration: configuration, delegate: RejectCloudUploadRedirects(), delegateQueue: nil)
     }
 
@@ -360,18 +364,11 @@ private final class CloudUploadStorage: Sendable {
             return "<Part><PartNumber>\(index + 1)</PartNumber><ETag>\"\(attribute)\"</ETag></Part>"
         }.joined()
         let payload = Data("<CompleteMultipartUpload>\(parts)</CompleteMultipartUpload>".utf8)
-        let body: Data
-        do {
-            (body, _) = try await request(url, method: "POST", contentType: "application/xml", body: payload)
-        } catch UploadFailure.storageRejected {
-            throw UploadFailure.storageRejected
-        } catch {
-            throw UploadFailure.confirmationUncertain
-        }
-        guard let result = CloudUploadXML(body) else { throw UploadFailure.confirmationUncertain }
+        let (body, _) = try await request(url, method: "POST", contentType: "application/xml", body: payload)
+        guard let result = CloudUploadXML(body) else { throw UploadFailure.storageRejected }
         if result.hasError { throw UploadFailure.storageRejected }
         guard result.root == "CompleteMultipartUploadResult" else {
-            throw UploadFailure.confirmationUncertain
+            throw UploadFailure.storageRejected
         }
     }
 

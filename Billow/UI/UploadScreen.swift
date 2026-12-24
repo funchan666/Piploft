@@ -13,7 +13,7 @@ private final class UploadItem: Identifiable {
         do {
             let values = try copy.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
             guard values.isRegularFile == true, let size = values.fileSize, size > 0,
-                  size <= 8 * 1024 * 1024 * 10_000 else { throw UploadFailure.invalidFile }
+                  size <= TransferLimits.partSize * TransferLimits.maxParts else { throw UploadFailure.invalidFile }
             bytes = Int64(size)
             url = copy
         } catch {
@@ -56,6 +56,7 @@ struct UploadScreen: View {
     let parent: Int64
     @EnvironmentObject private var drive: Drive
     @EnvironmentObject private var desk: Desk
+    @Environment(\.dynamicTypeSize) private var type
     @State private var picker = false
     @State private var importing = false
     @State private var photos: [PhotosPickerItem] = []
@@ -81,45 +82,31 @@ struct UploadScreen: View {
                 Text(verbatim: L("Available") + " · " + (drive.remaining.map(formatBytes) ?? L("Checking space")))
                 if drive.member == false {
                     Text(verbatim: L("Free upload limit per file") + " · " + formatBytes(drive.quota.uploadMaximum))
+                    Text(verbatim: L("Upload speed") + " · " + formatBytes(drive.quota.uploadRate) + "/s")
                 }
             }.frame(maxWidth: .infinity, alignment: .leading).padding(18)
                 .background(Color.surface, in: RoundedRectangle(cornerRadius: 18))
             if !busy && !uncertain {
-                HStack(spacing: 18) {
-                    TextAction(L("Import photos")) { picker = true }
-                    TextAction(L("Files")) { importing = true }
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 20) { pickers }.fixedSize(horizontal: true, vertical: true)
+                    VStack(alignment: .leading, spacing: 0) { pickers }
                 }
             }
             if !items.isEmpty {
                 SectionLine(title: L("Selected") + " · \(items.count - current) · " + (total.map(formatBytes) ?? L("Size unavailable")))
-                ForEach(Array(items.enumerated()), id: \.element.id) { index, file in
-                    HStack {
-                        Text(verbatim: file.url.lastPathComponent).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
-                        Text(verbatim: index < current ? L("Done") : formatBytes(file.bytes)).font(.footnote)
+            }
+            controls
+            if !items.isEmpty {
+                let completed = Set(items.prefix(current).map(\.id))
+                LazyVStack(spacing: 0) {
+                    ForEach(items) { file in
+                        fileRow(file, completed: completed.contains(file.id))
+                        Hairline()
                     }
                 }
             }
-            if busy {
-                if transferring != nil {
-                    Meter(fraction: progress)
-                    Text(verbatim: "\(current + 1) / \(items.count) · " + formatBytes(sent))
-                        .monospacedDigit().font(.footnote)
-                } else { ProgressMessage(line: L("Working…")) }
-                TextAction(L("Cancel")) { operation?.cancel() }
-            } else {
-                if let problem { Text(verbatim: problem).foregroundStyle(Color.ember) }
-                if restriction != nil, drive.member == false {
-                    TextAction(L("See Plus plans")) { desk.openPlans() }
-                }
-                if !items.isEmpty, !uncertain, current < items.count {
-                    Button(L(current == 0 && problem == nil ? "Upload files" : "Retry")) {
-                        run { try await send() }
-                    }.buttonStyle(BillowButton(primary: true))
-                }
-                if uncertain { TextAction(L("Done")) { desk.pop() } }
-            }
         }
-        .fileImporter(isPresented: $importing, allowedContentTypes: [.data], allowsMultipleSelection: true) { result in
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
             do {
                 let urls = try result.get()
                 guard !urls.isEmpty else { return }
@@ -130,7 +117,7 @@ struct UploadScreen: View {
                         copies.append(try await UploadItem.stage(url))
                     }
                     try Task.checkCancellation()
-                    replace(with: copies)
+                    append(copies)
                 }
             } catch { if (error as NSError).code != NSUserCancelledError { problem = error.localizedDescription } }
         }
@@ -149,15 +136,65 @@ struct UploadScreen: View {
                     copies.append(try UploadItem(copy: picked.url))
                 }
                 try Task.checkCancellation()
-                replace(with: copies)
+                append(copies)
             }
         }
         .onDisappear { operation?.cancel() }
     }
 
-    private func replace(with copies: [UploadItem]) {
-        items = copies
-        current = 0
+    @ViewBuilder private var pickers: some View {
+        TextAction(L("Import photos")) { picker = true }
+        TextAction(L("Import files")) { importing = true }
+    }
+
+    @ViewBuilder private var controls: some View {
+        if busy {
+            if let transferring, let file = items.first(where: { $0.id == transferring }) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(verbatim: file.url.lastPathComponent).font(.headline).lineLimit(2)
+                    Meter(fraction: progress)
+                    Text(verbatim: "\(current + 1) / \(items.count) · " + formatBytes(sent) + " / " + formatBytes(file.bytes))
+                        .monospacedDigit().font(.footnote).foregroundStyle(Color.secondaryInk)
+                }
+            } else { ProgressMessage(line: L("Working…")) }
+            TextAction(L("Cancel")) { operation?.cancel() }
+        } else {
+            if let problem { Text(verbatim: problem).foregroundStyle(Color.ember) }
+            if restriction != nil, drive.member == false {
+                TextAction(L("See Plus plans")) { desk.openPlans() }
+            }
+            if !uncertain, current < items.count {
+                Button(L(problem == nil ? "Upload files" : "Retry")) {
+                    run { try await send() }
+                }.buttonStyle(BillowButton(primary: true))
+            }
+            if uncertain { TextAction(L("Done")) { desk.pop() } }
+        }
+    }
+
+    private func fileRow(_ file: UploadItem, completed: Bool) -> some View {
+        let layout = type.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(spacing: 12))
+        let exceeds = !completed && drive.member == false && (file.bytes > drive.quota.uploadMaximum || drive.quota.uploadRate == 0)
+        return layout {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(verbatim: file.url.lastPathComponent).lineLimit(2)
+                Text(verbatim: completed ? L("Done") : formatBytes(file.bytes))
+                    .font(.footnote).monospacedDigit().foregroundStyle(Color.secondaryInk)
+                if exceeds { Text(verbatim: L("Upload limit reached.")).font(.footnote).foregroundStyle(Color.ember) }
+            }.frame(maxWidth: .infinity, alignment: .leading)
+            if !busy, !uncertain, !completed {
+                TextAction(L("Remove from selection"), color: .ember) {
+                    items.removeAll { $0.id == file.id }
+                    problem = nil
+                    restriction = nil
+                }.accessibilityLabel(Text(verbatim: L("Remove from selection") + ", " + file.url.lastPathComponent))
+            }
+        }.padding(.vertical, 8)
+    }
+
+    private func append(_ copies: [UploadItem]) {
+        items.append(contentsOf: copies)
         progress = 0
         sent = 0
     }
@@ -233,7 +270,7 @@ struct UploadScreen: View {
                 } catch { throw UploadFailure.confirmationUncertain }
             }
         }
-        if desk.currentPage == .upload(parent) {
+        if drive.api.active, !Task.isCancelled, desk.currentPage == .upload(parent) {
             desk.pop()
             desk.notice = L("Upload complete.")
         }

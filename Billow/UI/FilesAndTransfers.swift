@@ -84,18 +84,18 @@ private struct CloudDirectory: View {
                     }
                 }.padding(.bottom, 20).frame(maxWidth: .infinity, alignment: .leading)
             }
-            Button {
-                if Settings.value("uploadHost") == nil {
-                    desk.notice = L("Cloud upload is currently unavailable.")
-                } else {
-                    desk.push(.upload(parent))
-                }
-            } label: {
-                HStack(spacing: 10) {
-                    Glyph(name: "Transfer", size: 18)
-                    Text(verbatim: L("Upload files"))
-                }
-            }.buttonStyle(BillowButton(primary: true)).padding(.bottom, 12)
+            if Settings.value("uploadHost") == nil {
+                Text(verbatim: L("Cloud upload is currently unavailable."))
+                    .font(.subheadline).foregroundStyle(Color.secondaryInk)
+                    .fixedSize(horizontal: false, vertical: true).padding(.bottom, 12)
+            } else {
+                Button { desk.push(.upload(parent)) } label: {
+                    HStack(spacing: 10) {
+                        Glyph(name: "Transfer", size: 18)
+                        Text(verbatim: L("Upload files"))
+                    }
+                }.buttonStyle(BillowButton(primary: true)).padding(.bottom, 12)
+            }
             if !loading && problem == nil && rows.isEmpty {
                 EmptyShelf(
                     parent == 0 ? "BillowDrive" : "FileStack",
@@ -366,7 +366,11 @@ struct TransfersScreen: View {
             EntryRow(
                 item: row.source, format: row.packagePath != nil ? "HLS" : nil,
                 open: {
-                    if let file = device.book.files.first(where: { $0.id == row.localID }) { desk.open(file.entry) }
+                    if let file = device.book.files.first(where: { $0.id == row.localID }) {
+                        let files = Dictionary(device.book.files.map { ($0.id, $0.entry) }, uniquingKeysWith: { a, _ in a })
+                        let queue = completed.compactMap { event in event.localID.flatMap { files[$0] } }
+                        desk.open(file.entry, queue: queue)
+                    }
                 })
         } else {
             VStack(spacing: 0) {

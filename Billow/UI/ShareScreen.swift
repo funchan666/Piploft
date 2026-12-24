@@ -42,13 +42,14 @@ struct ShareScreen: View {
             guard !loaded || problem != nil else { return }
             loading = true
             problem = nil
+            rows = []
             defer { loading = false }
             do {
                 let entry: Entry
                 if let folder {
                     entry = folder
                 } else {
-                    if let found = try await drive.reader.detail(code) {
+                    if let found = try await drive.reader.detail(code, allowCanonicalAlias: true) {
                         entry = found
                     } else if let found = try await drive.reader.fallback(code) {
                         entry = found
@@ -71,7 +72,7 @@ struct ShareScreen: View {
                 root = entry
                 rows = contents
                 loaded = true
-            } catch is CancellationError {} catch { problem = error.localizedDescription }
+            } catch is CancellationError {} catch { if !Task.isCancelled { problem = error.localizedDescription } }
         }
     }
 

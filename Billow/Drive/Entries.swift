@@ -3,11 +3,25 @@ import UniformTypeIdentifiers
 
 enum FileKind: String, Codable {
     case folder, video, image, document
-    static func resolve(_ name: String, mime: String? = nil, stream: URL? = nil) -> Self {
-        let ext = (name as NSString).pathExtension.lowercased()
-        let type = mime.flatMap { UTType(mimeType: $0) } ?? UTType(filenameExtension: ext)
-        if type?.conforms(to: .image) == true { return .image }
-        if type?.conforms(to: .movie) == true || ext == "m3u8" || stream != nil { return .video }
+    static func resolve(_ name: String, mime: String? = nil, stream: URL? = nil,
+                        file: URL? = nil, preview: URL? = nil, videoHint: Bool = false) -> Self {
+        let mediaType = mime?.lowercased().components(separatedBy: ";").first ?? ""
+        if mediaType.hasPrefix("image/") { return .image }
+        if mediaType.hasPrefix("audio/") { return .document } // Audio uses Quick Look in mixed queues.
+        if mediaType.hasPrefix("video/") || mediaType.contains("mpegurl") { return .video }
+        let extensions: [String?] = [(name as NSString).pathExtension, file?.pathExtension]
+        for ext in extensions.compactMap({ $0?.lowercased() }) where !ext.isEmpty {
+            if ext == "m3u8" { return .video }
+            guard let type = UTType(filenameExtension: ext), !type.isDynamic else { continue }
+            if type.conforms(to: .image) { return .image }
+            if type.conforms(to: .audio) { return .document }
+            if type.conforms(to: .movie) { return .video }
+            if type.conforms(to: .pdf) || type.conforms(to: .text) { return .document }
+        }
+        if stream != nil || videoHint { return .video }
+        if let preview, mediaType.isEmpty || mediaType == "application/octet-stream" {
+            return resolve(preview.lastPathComponent)
+        }
         return .document
     }
 }
@@ -31,17 +45,20 @@ struct Entry: Hashable, Codable, Identifiable {
     var sort: String?
     var ancestors: [String] = []
 
+    private static func mediaURL(_ value: Any?) -> URL? {
+        guard var raw = Wire.string(value) else { return nil }
+        if raw.hasPrefix("//") { raw = "https:" + raw }
+        else if raw.hasPrefix("/"), let host = Settings.value("host") { raw = "https://" + host + raw }
+        else if raw.lowercased().hasPrefix("http://") { raw = "https://" + String(raw.dropFirst(7)) }
+        return Wire.url(raw)
+    }
+
     static func coverURL(_ row: Object) -> URL? {
         let fields = ["thumbnailURL", "thumbnailUrl", "coverURL", "coverUrl", "coverImage", "shortCover", "videoCover", "cover", "previewUrl"]
-        let sources = [row, row["netDiskInfo"] as? Object, row["videoInfo"] as? Object,
-                       row["extraInfo"] as? Object, row["advertisementInfo"] as? Object].compactMap { $0 }
+        let sources = [row] + ["netDiskInfo", "videoInfo", "extraInfo", "advertisementInfo"].compactMap { row[$0] as? Object }
         for key in fields {
             for source in sources {
-                guard var raw = Wire.string(source[key]) else { continue }
-                if raw.hasPrefix("//") { raw = "https:" + raw }
-                else if raw.hasPrefix("/"), let host = Settings.value("host") { raw = "https://" + host + raw }
-                else if raw.lowercased().hasPrefix("http://") { raw = "https://" + String(raw.dropFirst(7)) }
-                if let url = Wire.url(raw), !["m3u8", "mp4", "mov", "pdf"].contains(url.pathExtension.lowercased()) {
+                if let url = mediaURL(source[key]), !["m3u8", "mp4", "mov", "pdf"].contains(url.pathExtension.lowercased()) {
                     return url
                 }
             }
@@ -55,8 +72,8 @@ struct Entry: Hashable, Codable, Identifiable {
     }
 
     private static func mediaURLs(_ row: Object) -> (stream: URL?, original: URL?) {
-        let urls = [Wire.url(row["fileUrl"]), Wire.url(row["originUrl"])]
-        let stream = Wire.url(row["m3u8Url"]) ?? urls.compactMap { $0 }.first { $0.pathExtension.lowercased() == "m3u8" }
+        let urls = [mediaURL(row["originUrl"]), mediaURL(row["fileUrl"])]
+        let stream = mediaURL(row["m3u8Url"]) ?? urls.compactMap { $0 }.first { $0.pathExtension.lowercased() == "m3u8" }
         return (stream, preferredOriginal(urls, stream: stream))
     }
 
@@ -65,53 +82,77 @@ struct Entry: Hashable, Codable, Identifiable {
             let folder = Wire.bool(row["isFolder"]),
             let name = Wire.string(row["customName"]) ?? Wire.string(row["name"])
         else { throw Issue.invalid }
-        let rawSource = Wire.string(row["externalLinks"])
+        let rawSource = Wire.string(row["externalLinks"]) ?? Wire.string(row["flow_virtual_net_disk"])
         let code = rawSource.map(Links.externalCode)
-        if rawSource != nil && code == nil { throw Issue.invalid }
         let (stream, original) = mediaURLs(row)
         return Self(
             id: "c\(id)", name: name,
-            kind: folder ? .folder : .resolve(name, mime: Wire.string(row["mimeType"]), stream: stream),
+            kind: folder ? .folder : .resolve(name, mime: Wire.string(row["mimeType"]), stream: stream,
+                                             file: original, preview: mediaURL(row["previewUrl"])),
             size: Wire.count(row["fileSize"]), node: id, parent: parent, source: code,
             personal: folder && code == nil && Wire.string(row["flowNetDiskId"]) == nil
                 && Wire.count(row["childrenSyncStatus"]) != 1,
             childrenSyncStatus: Wire.count(row["childrenSyncStatus"]),
             created: Wire.date(row["createTime"]), stream: stream,
             original: original,
-            preview: Wire.url(row["previewUrl"]), cover: coverURL(row))
+            preview: mediaURL(row["previewUrl"]), cover: coverURL(row))
     }
     static func sourceCodes(_ row: Object) -> [String] {
         let disk = row["netDiskInfo"] as? Object ?? row
-        let ad = row["advertisementInfo"] as? Object
-        let own = [disk["landingPage"], ad?["externalLinks"], row["externalLinks"]]
-            .compactMap { Wire.string($0).map(Links.externalCode) }
+        let ad = row["advertisementInfo"] as? Object ?? [:]
+        var own: [String] = []
+        for key in ["landingPage", "shortLink", "shortlink", "externalLinks", "flow_virtual_net_disk"] {
+            for data in [disk, row, ad] {
+                if let raw = Wire.string(data[key]) {
+                    let alias = Links.externalCode(raw)
+                    if !own.contains(alias) { own.append(alias) }
+                }
+            }
+        }
         if !own.isEmpty { return own }
         guard Wire.bool(disk["isFolder"]) == true, let extra = row["extraInfo"] as? Object,
-            let code = Links.code(Wire.string(extra["externalLinks"])) else { return [] }
+            let code = Wire.string(extra["externalLinks"]).map(Links.externalCode) else { return [] }
         return [code]
     }
-    static func shared(_ row: Object, requested: String? = nil, requireMatch: Bool = false) throws -> Self {
+    static func shared(_ row: Object, requested: String? = nil, allowCanonicalAlias: Bool = false,
+                       searchResult: Bool = false) throws -> Self {
         let disk = row["netDiskInfo"] as? Object ?? row
         let ad = row["advertisementInfo"] as? Object
         let extra = row["extraInfo"] as? Object
         if let end = Wire.date(ad?["expireTime"]), end < Date() { throw Issue("This share has expired.") }
-        guard let folder = Wire.bool(disk["isFolder"]) else { throw Issue.invalid }
-        let virtual = Wire.string(disk["landingPage"]).map(Links.externalCode)
+        guard let folder = Wire.bool(disk["isFolder"]) ?? Wire.bool(row["isFolder"]) ?? (searchResult ? false : nil) else {
+            throw Issue.invalid
+        }
+        let landing = (Wire.string(disk["landingPage"]) ?? Wire.string(row["landingPage"])).map(Links.externalCode)
+        let virtual = (Wire.string(disk["flow_virtual_net_disk"]) ?? Wire.string(row["flow_virtual_net_disk"]))
+            .map(Links.externalCode) ?? landing
         let aliases = sourceCodes(row)
-        if let requested, (requireMatch || !aliases.isEmpty) && !aliases.contains(requested) { throw Issue.invalid }
-        guard let key = virtual ?? requested ?? aliases.first ?? Wire.string(disk["id"]) else { throw Issue.invalid }
-        let name = Wire.string(disk["name"])
+        if let requested, !allowCanonicalAlias, !aliases.isEmpty, !aliases.contains(requested) { throw Issue.invalid }
+        let recordID = Wire.string(disk["id"]) ?? Wire.string(disk["videoId"]) ?? Wire.string(row["videoId"])
+        guard let key = landing ?? requested ?? aliases.first ?? recordID else { throw Issue.invalid }
+        let name = Wire.string(disk["name"]) ?? Wire.string(disk["videoName"]) ?? Wire.string(row["videoName"])
         let title =
             name == nil || (folder && name == "ROOT")
             ? Wire.string(row["folderName"]) ?? Wire.string(extra?["channelName"]) ?? L("Shared files") : name!
-        let (stream, original) = mediaURLs(disk)
+        let info = row.merging(disk) { outer, nested in
+            if nested is NSNull || (nested is String && Wire.string(nested) == nil) { return outer }
+            return nested
+        }
+        let (stream, original) = mediaURLs(info)
+        let preview = mediaURL(info["previewUrl"])
+        let nestedSize = Wire.count(disk["fileSize"])
+        let size = nestedSize == 0 ? Wire.count(row["fileSize"]) ?? nestedSize : Wire.count(info["fileSize"])
+        let videoHint = Wire.string(info["videoId"]) != nil || ["1", "2", "4"].contains(Wire.string(info["videoType"]) ?? "")
+        let kind = FileKind.resolve(title, mime: Wire.string(info["mimeType"]), stream: stream,
+                                    file: original, preview: preview, videoHint: videoHint)
         return Self(
             id: "s:" + key, name: title,
-            kind: folder ? .folder : .resolve(title, mime: Wire.string(disk["mimeType"]), stream: stream),
-            size: Wire.count(disk["fileSize"]), source: virtual ?? requested ?? aliases.first, virtual: virtual,
+            kind: folder ? .folder : kind,
+            size: size, source: landing ?? aliases.first ?? requested,
+            virtual: virtual ?? (requested != nil ? aliases.first ?? requested : nil),
             created: Wire.date(disk["createTime"]), stream: stream,
             original: original,
-            preview: Wire.url(disk["previewUrl"]), cover: coverURL(row),
+            preview: preview, cover: coverURL(row),
             sort: Wire.string(extra?["sortOrder"]))
     }
     static func local(name: String, file: URL) -> Self {
@@ -120,7 +161,11 @@ struct Entry: Hashable, Codable, Identifiable {
             size: (try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init), created: Date())
     }
     var previewMedia: URL? {
-        if kind == .video { return stream ?? original }
+        if kind == .video {
+            if let playback = stream ?? original { return playback }
+            if let preview, FileKind.resolve(preview.lastPathComponent) == .video { return preview }
+            return nil
+        }
         if kind == .folder { return nil }
         return original ?? preview
     }
@@ -145,12 +190,12 @@ struct DriveReader {
     let pageSize = 80
     var package: String { Settings.value("package") ?? "" }
 
-    func detail(_ code: String) async throws -> Entry? {
+    func detail(_ code: String, allowCanonicalAlias: Bool = false) async throws -> Entry? {
         let raw = try await api.call(
             Settings.cloud("land-page/info_by_links"), query: ["externalLinks": code, "packageName": package])
         if raw is NSNull { return nil }
         guard let row = raw as? Object else { throw Issue.invalid }
-        return try Entry.shared(row, requested: code)
+        return try Entry.shared(row, requested: code, allowCanonicalAlias: allowCanonicalAlias)
     }
     func fallback(_ code: String) async throws -> Entry? {
         let matches = try await details(for: [code])
@@ -168,7 +213,7 @@ struct DriveReader {
             guard let rows = raw as? [Object] else { throw Issue.invalid }
             for row in rows {
                 for code in Entry.sourceCodes(row) where requested.contains(code) {
-                    guard let entry = try? Entry.shared(row, requested: code, requireMatch: true) else { continue }
+                    guard let entry = try? Entry.shared(row, requested: code) else { continue }
                     if let previous = matches[code], previous.id != entry.id || previous.kind != entry.kind {
                         throw Issue.invalid
                     }
@@ -279,23 +324,23 @@ struct DriveReader {
         if raw is NSNull { return HitPage(hits: []) }
         guard let data = raw as? Object, let list = data["list"] as? [Object], let more = Wire.bool(data["hasMore"])
         else { throw Issue.invalid }
-        var hits = try list.map { row -> Entry in
-            if row["isFolder"] != nil || row["netDiskInfo"] != nil { return try Entry.shared(row) }
-            let code = Wire.string(row["shortLink"]).map(Links.externalCode)
-            let virtual = Wire.string(row["landingPage"]).map(Links.externalCode)
-            guard let key = Wire.string(row["videoId"]) ?? code ?? virtual else { throw Issue.invalid }
-            return Entry(
-                id: "hit:" + key, name: Wire.string(row["videoName"]) ?? L("Shared files"), kind: .video,
-                size: Wire.count(row["fileSize"]), source: code ?? virtual, virtual: virtual,
-                stream: Wire.url(row["m3u8Url"]), cover: Entry.coverURL(row))
-        }
+        var hits = list.compactMap { try? Entry.shared($0, searchResult: true) }
+        if !list.isEmpty, hits.isEmpty { throw Issue.invalid }
         let unresolved = hits.filter { $0.cover == nil || $0.virtual == nil || $0.size == nil }.compactMap(\.source)
-        if !unresolved.isEmpty, let details = try? await details(for: unresolved) {
+        if !unresolved.isEmpty, let details = try? await self.details(for: unresolved) {
             for i in hits.indices {
-                guard let source = hits[i].source, var detail = details[source] else { continue }
-                detail.cover = detail.cover ?? hits[i].cover
-                detail.stream = detail.stream ?? hits[i].stream
-                hits[i] = detail
+                guard let source = hits[i].source, let detail = details[source] else { continue }
+                // Enrich the hit without changing its identity or losing its original media URL.
+                var hit = hits[i]
+                hit.cover = detail.cover ?? hit.cover
+                hit.stream = detail.stream ?? hit.stream
+                hit.original = detail.original ?? hit.original
+                hit.preview = detail.preview ?? hit.preview
+                hit.size = detail.size ?? hit.size
+                hit.virtual = detail.virtual ?? hit.virtual
+                if detail.kind != .document || hit.kind == .document { hit.kind = detail.kind }
+                if hit.name == L("Shared files") { hit.name = detail.name }
+                hits[i] = hit
             }
         }
         try api.check()

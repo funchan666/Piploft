@@ -227,6 +227,11 @@ private final class FileSwipe: NSObject, UIGestureRecognizerDelegate {
     }
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
         shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool { !vertical }
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        // In a video queue a downward page gesture must win over interactive dismissal.
+        vertical && otherGestureRecognizer is UIPanGestureRecognizer
+    }
     @objc private func finish(_ pan: UIPanGestureRecognizer) {
         guard pan.state == .ended else { return }
         let translation = pan.translation(in: pan.view)
@@ -284,6 +289,10 @@ struct MediaScreen: View {
                     desk.step(route, by: (distance < 0) != (direction == .rightToLeft) ? 1 : -1)
                 }
             })
+            if route.queue.count > 1 {
+                Text(verbatim: L("Swipe left or right to switch files"))
+                    .font(.footnote).foregroundStyle(Color.secondaryInk).padding(.bottom, 6)
+            }
             Hairline()
             if desk.busy { ProgressMessage(line: L("Opening file…")) }
             if let notice = desk.notice {
@@ -299,19 +308,28 @@ struct MediaScreen: View {
                 Spacer()
             }
         }.background { Color.paper.ignoresSafeArea(.container) }.task(id: attempt) {
+            guard local == nil else { return }
             problem = nil
             do {
                 let file = try await PreviewCache.fetch(
                     route.url, name: route.item.name, scope: drive.disk.scope)
-                defer { if local != file && !route.url.isFileURL { try? FileManager.default.removeItem(at: file) } }
-                try drive.api.check()
-                guard QLPreviewController.canPreview(file as NSURL) else {
-                    throw Issue("This file format cannot be previewed.")
+                do {
+                    try drive.api.check()
+                    guard desk.media?.id == route.id else { throw CancellationError() }
+                    guard QLPreviewController.canPreview(file as NSURL) else {
+                        throw Issue("This file format cannot be previewed.")
+                    }
+                    local = file
+                } catch {
+                    if !route.url.isFileURL { try? FileManager.default.removeItem(at: file) }
+                    throw error
                 }
-                local = file
-            } catch is CancellationError {} catch { problem = error.localizedDescription }
+            } catch is CancellationError {} catch {
+                if !Task.isCancelled { problem = error.localizedDescription }
+            }
         }
         .onDisappear {
+            guard desk.media?.id != route.id else { return }
             if !route.url.isFileURL, let local { try? FileManager.default.removeItem(at: local) }
             local = nil
         }
@@ -327,7 +345,13 @@ struct MoviePresentation: UIViewControllerRepresentable {
     let desk: Desk
 
     func makeUIViewController(context: Context) -> MoviePresenter { MoviePresenter(route: route, desk: desk) }
-    func updateUIViewController(_ presenter: MoviePresenter, context: Context) { presenter.replace(with: route) }
+    func updateUIViewController(_ presenter: MoviePresenter, context: Context) {
+        // Stopping the old player checkpoints watch history, which publishes a SwiftUI update.
+        Task { @MainActor [weak presenter] in
+            guard desk.media?.id == route.id else { return }
+            presenter?.replace(with: route)
+        }
+    }
     static func dismantleUIViewController(_ presenter: MoviePresenter, coordinator: ()) { presenter.close() }
 }
 
@@ -507,6 +531,10 @@ private struct MovieAccessories: View {
                         IconAction(glyph: "List", label: L("Play queue"), color: .white) { queueVisible.toggle() }
                             .accessibilityAddTraits(queueVisible ? .isSelected : [])
                     }
+                }
+                if route.queue.count > 1, !queueVisible, playback.toolsVisible, !desk.busy {
+                    Text(verbatim: L(route.vertical ? "Swipe up or down to switch videos" : "Swipe left or right to switch files"))
+                        .font(.footnote).multilineTextAlignment(.trailing).padding(8)
                 }
                 if desk.busy { ProgressMessage(line: L("Opening file…")) }
                 if let problem = playback.problem { Text(verbatim: problem).font(.subheadline).padding(8) }

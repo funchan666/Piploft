@@ -343,6 +343,7 @@ struct EmptyShelf: View {
 private actor CoverImages {
     static let shared = CoverImages()
     private let cache = NSCache<NSString, UIImage>()
+    private let session = URLSession(configuration: .ephemeral)
     init() { cache.countLimit = 180 }
 
     func load(_ url: URL, scope: String) async -> UIImage? {
@@ -357,10 +358,11 @@ private actor CoverImages {
         }
         guard Wire.url(url.absoluteString) != nil else { return nil }
         do {
-            let (bytes, response) = try await URLSession.shared.bytes(from: url)
+            let (bytes, response) = try await session.bytes(from: url)
+            defer { bytes.task.cancel() }
             let limit = 12 * 1024 * 1024
             guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-                  response.expectedContentLength <= Int64(limit) else { return nil }
+                  http.url?.scheme?.lowercased() == "https", response.expectedContentLength <= Int64(limit) else { return nil }
             var data = Data()
             for try await byte in bytes {
                 guard data.count < limit else { return nil }
@@ -379,10 +381,12 @@ private actor CoverImages {
 
 struct FileBadge: View {
     @EnvironmentObject private var desk: Desk
+    @EnvironmentObject private var drive: Drive
     @State private var thumbnail: UIImage?
 
     let item: Entry
     var format: String? = nil
+    private var current: Entry { item.node.flatMap { drive.inventory?.nodes[$0] } ?? item }
     private var ext: String { format ?? (item.name as NSString).pathExtension.uppercased() }
     private var symbol: String? { item.kind == .folder ? "Folder" : (ext.isEmpty || ext.count > 5 ? "Document" : nil) }
     private var colors: (ink: Color, fill: Color) {
@@ -407,18 +411,21 @@ struct FileBadge: View {
                 }
             }
             .accessibilityHidden(true)
-            .task(id: item) {
+            .task(id: current) {
                 thumbnail = nil
-                let current = item.node.flatMap { desk.drive.inventory?.nodes[$0] } ?? item
                 let local = desk.device.book.files.first { $0.id == item.id }
-                var url = current.cover ?? item.cover
-                if let local, !local.package, [.video, .image].contains(item.kind) { url = desk.device.url(local) }
-                if url == nil, current.kind == .image { url = current.original }
+                var candidates: [URL] = []
+                if let local, !local.package, [.video, .image].contains(item.kind) { candidates.append(desk.device.url(local)) }
+                if let cover = current.cover ?? item.cover { candidates.append(cover) }
+                if current.kind == .image, let original = current.original, !candidates.contains(original) { candidates.append(original) }
                 var result: UIImage?
-                if let url { result = await CoverImages.shared.load(url, scope: desk.scope) }
-                if result == nil, !Task.isCancelled, let code = current.source, current.kind != .folder,
-                   let info = try? await desk.drive.reader.detail(code),
-                   let next = info.cover ?? (info.kind == .image ? info.original : nil), next != url {
+                for url in candidates {
+                    if Task.isCancelled { return }
+                    result = await CoverImages.shared.load(url, scope: desk.scope)
+                    if result != nil { break }
+                }
+                if result == nil, !Task.isCancelled, let code = current.source,
+                   let next = await drive.fallbackCover(code), !candidates.contains(next), !Task.isCancelled {
                     result = await CoverImages.shared.load(next, scope: desk.scope)
                 }
                 if !Task.isCancelled { thumbnail = result }

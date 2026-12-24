@@ -36,6 +36,7 @@ final class Drive: ObservableObject {
     private static let batchLimit = 100
     private static let previewLifetime: TimeInterval = 60
     private var recentPreviews: [String: Measured] = [:]
+    private var coverLookups: [String: (date: Date, url: URL?)] = [:]
     @Published private(set) var saveProgress: String?
     let api: API
     let reader: DriveReader
@@ -210,9 +211,17 @@ final class Drive: ObservableObject {
             log.rewards.append(Reward(id: id, day: day, bytes: bytes))
         }
     }
-    @discardableResult func rights() async throws -> Bool {
+    @discardableResult func rights(afterChange: Bool = false) async throws -> Bool {
+        // A read started before buySuccess may still contain the previous entitlement.
+        if afterChange, let pending = rightsJob {
+            _ = try? await pending.value
+            try api.check()
+        }
         if let job = rightsJob { return try await job.value }
         let job = Task { @MainActor () throws -> Bool in
+            defer { rightsJob = nil }
+            var received = false
+            defer { if !received { member = nil } }
             let raw = try await api.call(Settings.cloud("user/get"), query: ["userId": api.owner])
             guard let obj = raw as? Object else { throw Issue.invalid }
             let id = Wire.string(obj["userId"] ?? obj["id"])
@@ -239,14 +248,11 @@ final class Drive: ObservableObject {
             }
             let entitled = expiry.map { $0 > Date() } ?? false
             member = entitled
+            received = true
             return entitled
         }
         rightsJob = job
-        defer { rightsJob = nil }
-        do { return try await job.value } catch {
-            member = nil
-            throw error
-        }
+        return try await job.value
     }
     private static func keyboardLanguage() -> String {
         func focusedEditor(in view: UIView) -> UIView? {
@@ -290,6 +296,7 @@ final class Drive: ObservableObject {
         latestRead?.1.cancel()
         latestRead = nil
         recentPreviews.removeAll()
+        coverLookups.removeAll()
         inventory = nil
         revision += 1
     }
@@ -385,6 +392,19 @@ final class Drive: ObservableObject {
                 bytes: item.size ?? known[id]?.bytes)
         }.sorted { ($0.date, $0.node) > ($1.date, $1.node) }
     }
+    func fallbackCover(_ code: String) async -> URL? {
+        if let cached = coverLookups[code], Date().timeIntervalSince(cached.date) < 60 { return cached.url }
+        let version = revision
+        do {
+            let detail = try await reader.detail(code)
+            try api.check()
+            guard revision == version else { return nil }
+            let url = detail?.cover ?? (detail?.kind == .image ? detail?.original : nil)
+            if coverLookups.count >= 250 { coverLookups.removeAll(keepingCapacity: true) }
+            coverLookups[code] = (Date(), url)
+            return url
+        } catch { return nil }
+    }
     func access(_ request: Entry, download: Bool = false) async throws -> Access {
         var snapshot = try await refreshInventory()
         if request.node == nil, let source = request.virtual,
@@ -411,8 +431,8 @@ final class Drive: ObservableObject {
         if let id = request.node {
             matches = snapshot.nodes[id].map { [$0] } ?? []
         } else {
-            guard let link = request.virtual ?? request.source else { throw Issue.invalid }
-            matches = snapshot.nodes.values.filter { $0.source == link && $0.kind != .folder }.sorted {
+            let links = Set([request.virtual, request.source].compactMap { $0 })
+            matches = snapshot.nodes.values.filter { $0.kind != .folder && $0.source.map(links.contains) == true }.sorted {
                 ($0.node ?? 0) < ($1.node ?? 0)
             }
         }
@@ -438,6 +458,11 @@ final class Drive: ObservableObject {
         for var node in matches {
             guard let id = node.node, try !snapshot.locked(id, limit: total) else { continue }
             permitted = true
+            // A just-registered upload may not have a media URL in the first tree response.
+            if node.source == nil, node.original == nil, node.stream == nil, let parent = node.parent,
+               let latest = try await reader.tree(parent: parent).first(where: { $0.node == id }) {
+                node = latest
+            }
             var detail: Entry?
             if let source = node.source {
                 if source == request.virtual, request.node == nil { detail = request }

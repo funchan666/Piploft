@@ -20,6 +20,15 @@ packages:
   Consent:
     url: https://github.com/googleads/swift-package-manager-google-user-messaging-platform.git
     exactVersion: 3.1.0
+  LiftoffMediation:
+    url: https://github.com/googleads/googleads-mobile-ios-mediation-liftoffmonetize.git
+    revision: c99e66c76f0ea2cd087c4aea822cfee21a71ca03
+  PangleMediation:
+    url: https://github.com/googleads/googleads-mobile-ios-mediation-pangle.git
+    revision: 2afa4a6af166de09ee9ef2feb89716ded41e3072
+  UnityMediation:
+    url: https://github.com/googleads/googleads-mobile-ios-mediation-unity.git
+    revision: 85ed786e866d6de9cdb30c9059c36d77bcb76af4
 targets:
   Billow:
     type: application
@@ -66,6 +75,12 @@ targets:
         product: GoogleMobileAds
       - package: Consent
         product: GoogleUserMessagingPlatform
+      - package: LiftoffMediation
+        product: LiftoffMonetizeAdapterTarget
+      - package: PangleMediation
+        product: PangleAdapterTarget
+      - package: UnityMediation
+        product: UnityAdapterTarget
 schemes:
   billow:
     build:

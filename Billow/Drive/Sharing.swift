@@ -1,5 +1,9 @@
 import Foundation
 
+struct UnconfirmedShare: LocalizedError {
+    var errorDescription: String? { L("Check My shares before creating another link.") }
+}
+
 struct ActiveShare: Identifiable {
     let id: String
     let title: String
@@ -56,7 +60,7 @@ extension Drive {
                 else { throw Issue.invalid }
                 return link
             } catch let rejection as Rejection { throw rejection }
-            catch { throw Issue("Check My shares before creating another link.") }
+            catch { throw UnconfirmedShare() }
         }
     }
 
@@ -76,11 +80,15 @@ private extension Inventory {
         let children = Dictionary(grouping: nodes.values, by: { $0.parent ?? 0 })
         var pending = [id]
         var checked = Set<Int64>()
+        var selectedUnits = Set<Int64>()
         while let next = pending.popLast() {
             guard let node = nodes[next], checked.insert(next).inserted else { throw Issue.invalid }
             if node.childrenSyncStatus == 1 { throw Issue("This folder is still syncing. Try again shortly.") }
-            if let unit = group[next], try locked(unit, limit: limit) { throw Issue("This file is locked.") }
+            if let unit = group[next] { selectedUnits.insert(unit) }
             if node.kind == .folder { pending += (children[next] ?? []).compactMap(\.node) }
         }
+        // The quota locks a suffix of the ordered storage units. Check the last selected unit once.
+        if let last = units.last(where: { $0.node.map(selectedUnits.contains) == true })?.node,
+           try locked(last, limit: limit) { throw Issue("This file is locked.") }
     }
 }

@@ -6,6 +6,7 @@ struct CreateShareScreen: View {
     @EnvironmentObject private var drive: Drive
     @State private var link: URL?
     @State private var limited = false
+    @State private var uncertain = false
     @State private var problem: String?
 
     var body: some View {
@@ -31,9 +32,13 @@ struct CreateShareScreen: View {
                 } else {
                     Text(verbatim: L("Anyone with this link can access the shared content."))
                         .foregroundStyle(Color.secondaryInk)
-                    if limited {
-                        Text(verbatim: L("Active link limit") + " · \(drive.quota.activeLinks)").font(.headline)
-                        TextAction(L("See Plus plans")) { desk.openPlans() }
+                    if drive.member == false {
+                        Text(verbatim: L("Active link limit") + " · \(drive.quota.activeLinks)")
+                            .font(.subheadline.weight(.medium)).foregroundStyle(limited ? Color.ember : Color.secondaryInk)
+                        if limited {
+                            Text(verbatim: L("Stop sharing an existing link or choose Plus to create another."))
+                            TextAction(L("See Plus plans")) { desk.openPlans() }
+                        }
                     }
                     if let problem { Text(verbatim: problem).foregroundStyle(Color.ember) }
                     Button(L("Create share link")) {
@@ -42,13 +47,24 @@ struct CreateShareScreen: View {
                             problem = nil
                             do { link = try await drive.createShare(entry) }
                             catch TransferRestriction.sharing { limited = true }
-                            catch { problem = error.localizedDescription }
+                            catch let error as UnconfirmedShare {
+                                uncertain = true
+                                problem = error.localizedDescription
+                            } catch { problem = error.localizedDescription }
                         }
                     }.buttonStyle(BillowButton(primary: true))
+                        .disabled(uncertain || (limited && drive.member == false))
                 }
             }.frame(maxWidth: .infinity, alignment: .leading).padding(18)
                 .background(Color.surface, in: RoundedRectangle(cornerRadius: 18))
-            RuleButton(title: L("My shares")) { desk.push(.myShares) }
+            RuleButton(title: L("My shares")) {
+                // A link can be revoked while its creation screen is underneath the list.
+                link = nil
+                uncertain = false
+                limited = false
+                problem = nil
+                desk.push(.myShares)
+            }
         }
     }
 }
@@ -68,7 +84,8 @@ struct MySharesScreen: View {
             else if let problem { Problem(message: problem) { Task { await refresh() } } }
             else if rows.isEmpty { EmptyShelf("ShareLink", title: L("No active links"), compact: true) }
             else {
-                SectionLine(title: L("My shares") + " · \(rows.count)")
+                let limit = drive.member == false ? " / \(drive.quota.activeLinks)" : ""
+                SectionLine(title: L("My shares") + " · \(rows.count)" + limit)
                 ForEach(rows) { row in
                     VStack(alignment: .leading, spacing: 8) {
                         Text(verbatim: row.title).font(.headline)
@@ -79,7 +96,13 @@ struct MySharesScreen: View {
                             Text(verbatim: L("Expires") + " · " + date.formatted(date: .abbreviated, time: .shortened))
                                 .font(.footnote).foregroundStyle(Color.secondaryInk)
                         }
-                        TextAction(L("Stop sharing")) { confirm(row) }
+                        if let url = Wire.url(row.code) {
+                            TextAction(L("Copy link")) {
+                                UIPasteboard.general.url = url
+                                desk.notice = L("Link copied.")
+                            }
+                        }
+                        TextAction(L("Stop sharing"), color: .ember) { confirm(row) }
                     }.frame(maxWidth: .infinity, alignment: .leading).padding(16)
                         .background(Color.surface, in: RoundedRectangle(cornerRadius: 16))
                 }

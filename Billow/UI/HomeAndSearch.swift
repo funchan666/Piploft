@@ -272,7 +272,7 @@ struct HistoryScreen: View {
                                    actionTitle: L("All videos")) { filter = .all }
                     }
                     ForEach(rows) { row in
-                        Button { desk.history(row) } label: {
+                        Button { desk.history(row, rows: rows) } label: {
                             HStack(spacing: 14) {
                                 FileBadge(item: row.thumbnail)
                                 VStack(alignment: .leading, spacing: 5) {
@@ -313,6 +313,7 @@ struct SearchScreen: View {
     @State private var cloud: [Entry] = []
     @State private var shared: [Entry] = []
     @State private var cursor: String?
+    @State private var usedCursors = Set<String>()
     @State private var feed: String?
     @State private var sharedError: String?
     @State private var loading = false
@@ -391,7 +392,7 @@ struct SearchScreen: View {
                             VStack(alignment: .leading, spacing: 0) {
                                 SectionLine(title: L("Shared files"))
                                 results(shared, problem: sharedError, source: "shared")
-                                if cursor != nil {
+                                if cursor != nil && sharedError == nil {
                                     TextAction(L(paging ? "Loading…" : "Load more")) { page() }.disabled(paging)
                                 }
                             }
@@ -405,21 +406,30 @@ struct SearchScreen: View {
             }
     }
     @ViewBuilder func results(_ items: [Entry], problem: String?, source: String) -> some View {
-        if let problem {
-            Problem(message: problem) { Task { await search(query) } }
-        }
         ForEach(items) { item in
+            let sharedLink = source == "shared" ? item.source : nil
+            let preview = sharedLink != nil && item.kind != .folder && drive.member == true
             EntryRow(
                 item: item,
                 open: {
-                    if source == "shared", let code = item.source {
-                        desk.push(.share(code, nil))
+                    if let sharedLink, !preview {
+                        desk.push(.share(sharedLink, nil))
                     } else if let node = item.node, item.kind == .folder {
                         desk.push(.cloud(node, item.name))
                     } else {
                         desk.open(item, queue: items.filter { $0.kind != .folder })
                     }
-                })
+                },
+                trailing: preview ? {
+                    if let sharedLink { desk.push(.share(sharedLink, nil)) }
+                } : nil,
+                optionsLabel: L("Open share"))
+        }
+        if let problem {
+            Problem(message: problem) {
+                if cursor != nil { page() }
+                else { submit() }
+            }
         }
     }
     func reset() {
@@ -428,6 +438,7 @@ struct SearchScreen: View {
         cloud = []
         shared = []
         cursor = nil
+        usedCursors.removeAll()
         feed = nil
         loading = false
         paging = false
@@ -459,7 +470,8 @@ struct SearchScreen: View {
         } catch { if id == request { sharedError = error.localizedDescription } }
     }
     func page() {
-        guard let cursor, !paging else { return }
+        guard let cursor, !paging, query == submitted else { return }
+        sharedError = nil
         let text = submitted
         let id = request
         paging = true
@@ -470,7 +482,8 @@ struct SearchScreen: View {
                 guard id == request, query == text else { return }
                 var seen = Set(shared.map(\.id))
                 shared += result.hits.filter { seen.insert($0.id).inserted }
-                self.cursor = result.cursor
+                usedCursors.insert(cursor)
+                self.cursor = result.cursor.flatMap { usedCursors.contains($0) ? nil : $0 }
                 feed = result.feed
             } catch { if id == request { sharedError = error.localizedDescription } }
         }

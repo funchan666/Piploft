@@ -161,7 +161,9 @@ final class API {
     private(set) var session: Credentials?
     var renew: ((Credentials) async throws -> Credentials)?
     private var renewing: Task<Void, Error>?
+    private var credentialGeneration = UUID()
     private var needsRenewal = false
+    private var needsPersistence = false
     static let refreshPath = "/app-api/member/auth/refresh-token"
     var active = true
     var unauthorized: (() -> Void)?
@@ -182,18 +184,26 @@ final class API {
     }
 
     // All requests in this workspace share one renewal, including a rotating refresh token.
-    func prepare() async throws {
+    @discardableResult func prepare() async throws -> Bool {
         try check()
-        if let renewing { try await renewing.value; try check(); return }
-        guard let old = session, needsRenewal || (old.expires.map { $0 <= Date() } ?? false) else { return }
+        if let renewing { try await renewing.value; try check(); return true }
+        if needsPersistence, let session {
+            try Vault.put(session, name: "session")
+            needsPersistence = false
+        }
+        guard let old = session, needsRenewal || (old.expires.map { $0 <= Date() } ?? false) else { return false }
         guard let renew else { throw Issue.changed }
         let job = Task { @MainActor in
             let updated = try await renew(old)
             try self.check()
             guard updated.id == old.id, updated.user == old.user else { throw Issue.changed }
-            try Vault.put(updated, name: "session")
+            // Keep a rotated refresh token for retry even if protected storage is temporarily unavailable.
             self.session = updated
+            self.credentialGeneration = UUID()
             self.needsRenewal = false
+            self.needsPersistence = true
+            try Vault.put(updated, name: "session")
+            self.needsPersistence = false
         }
         renewing = job
         defer { renewing = nil }
@@ -205,10 +215,11 @@ final class API {
             throw error
         }
         try check()
+        return true
     }
 
     func call(_ path: String, _ method: String = "GET", query: [String: String] = [:], body: Any? = nil,
-              requiresData: Bool = true, retryRead: Bool = true) async throws -> Any {
+              retryRead: Bool = true) async throws -> Any {
         try await prepare()
         let signing = path.hasPrefix(Settings.cloud("s3/multipart/"))
         let upload = signing || path == Settings.cloud("s3/tvm/complete") || path == Settings.cloud("net-disk/createFile")
@@ -216,6 +227,7 @@ final class API {
             host.range(of: "^[A-Za-z0-9.-]+$", options: .regularExpression) != nil,
             path.hasPrefix("/"), !path.hasPrefix("//")
         else { throw Issue.setup }
+        let generation = credentialGeneration
         let token = signing ? nil : session?.token
         var parts = URLComponents()
         parts.scheme = "https"
@@ -241,16 +253,16 @@ final class API {
         guard let http = response as? HTTPURLResponse else { throw Issue.invalid }
         let envelope = (try? JSONSerialization.jsonObject(with: data)) as? Object
         let code = Wire.string(envelope?["code"]).flatMap(Int.init)
-        if let token, http.statusCode == 401 || code == 401 {
-            if session?.token == token { needsRenewal = true }
+        if token != nil, http.statusCode == 401 || code == 401 {
+            if generation == credentialGeneration { needsRenewal = true }
             if retryRead {
                 try await prepare()
                 // An uncertain write (especially an order or a share) must never be replayed.
                 if method == "GET", !upload {
-                    return try await call(path, method, query: query, body: body, requiresData: requiresData, retryRead: false)
+                    return try await call(path, method, query: query, body: body, retryRead: false)
                 }
             }
-            throw Issue("The request failed. Try again.")
+            throw Rejection(code: 401, message: L("The request failed. Try again."), httpStatus: http.statusCode)
         }
         let apple = path == Self.refreshPath || path == Settings.cloud("auth/apple-login")
         let success = code == 0 || (apple && code == 200)
@@ -264,7 +276,6 @@ final class API {
         }
         guard (200..<300).contains(http.statusCode) else { throw Issue("The request failed. Try again.") }
         guard success else { throw Issue.invalid }
-        if !requiresData { return NSNull() }
         guard let value = envelope?["data"] else { throw Issue.invalid }
         return value
     }
@@ -322,7 +333,11 @@ enum Links {
         return parts.host.map { [$0] } ?? []
     }
     static func externalCode(_ raw: String) -> String {
-        guard let parts = URLComponents(string: raw), let scheme = parts.scheme?.lowercased(),
+        var value = raw
+        if let range = raw.range(of: #"\]\(https?://[^)]+\)"#, options: [.regularExpression, .caseInsensitive]) {
+            value = String(raw[range].dropFirst(2).dropLast())
+        }
+        guard let parts = URLComponents(string: value), let scheme = parts.scheme?.lowercased(),
               ["http", "https", shareScheme].contains(scheme) else { return raw }
         if let item = parts.queryItems?.first(where: { ["link", "shortlink", "externallinks", "code"].contains($0.name.lowercased()) }),
            let value = item.value, !value.isEmpty { return value }

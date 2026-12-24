@@ -373,3 +373,6 @@
 "Swipe left or right to switch files" = "左右にスワイプしてファイルを切り替え";
 "Upload speed" = "アップロード速度";
 "Free downloads: 300 KB/s" = "無料ダウンロードは毎秒 300 KB";
+"Remove account from this device" = "このデバイスからアカウントを削除";
+"Remove from selection" = "選択から外す";
+"Stop sharing an existing link or choose Plus to create another." = "新しいリンクを作成するには、既存のリンクの共有を停止するか、Plus を選択してください。";
