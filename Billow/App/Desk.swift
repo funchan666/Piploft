@@ -303,7 +303,7 @@ final class Desk: ObservableObject {
         let attempt = activation
         let resuming = waitingForForeground
         if resuming { resumeContent() }
-        shop.resumeDeliveries()
+        shop.resumeDeliveries(refreshPlans: returning && currentPage == .plans)
         if returning {
             async let downloads: Void = device.reconnectAfterUnlock()
             await refreshOpeningRights(returning: true)
@@ -436,6 +436,7 @@ final class Desk: ObservableObject {
     }
     func membershipChanged() {
         if drive.member == true { shop.membershipActivated() }
+        else if shop.status == L("Plus is active.") { shop.status = nil }
         uploads.membershipChanged()
         let protected = drive.member == true || (shop.suppressesAds && !shop.checkingAdEligibility)
         if drive.member == nil || protected { ads.discardPreloads() }
@@ -628,8 +629,11 @@ final class Desk: ObservableObject {
             choices.append(
                 Choice(L("See Plus plans"), primary: true) {
                     self.openPlans {
+                        guard current(), self.identity?.incoming == nil else { return }
                         if self.drive.member == true {
                             self.beginSave(entries, parent: plan.parent, completeFolder: plan.completeFolder, completion: completion)
+                        } else if let pending = self.shop.pendingMessage, !plan.fits, !plan.canCheckPrevious {
+                            self.notice = pending
                         } else {
                             self.showSaveOffer(plan, entries: entries, current: current, completion: completion)
                         }
@@ -681,7 +685,7 @@ final class Desk: ObservableObject {
         let title = L(plan.fits ? "Save to your drive" : "More storage needed")
         var detail =
             L("Selected") + " " + formatBytes(plan.total) + " · " + L("Available") + " " + formatBytes(plan.free)
-        if drive.member == false { detail += "\n" + L("Upgrade to Plus for 10 TB of cloud storage.") }
+        if drive.member == false { detail += "\n" + (shop.pendingMessage ?? L("Upgrade to Plus for 10 TB of cloud storage.")) }
         note(title, detail, choices)
     }
     private func write(

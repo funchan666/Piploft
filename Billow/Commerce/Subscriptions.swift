@@ -212,6 +212,7 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
     func resetPresentation() {
         completion = nil
         completionAfterActivation = nil
+        plan = nil
         status = nil
     }
 
@@ -355,7 +356,7 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
                 guard !Task.isCancelled, observing, drive.api.active else { return }
                 guard isPlus(result.unsafePayloadValue) else { continue }
                 guard case .verified(let tx) = result else { unavailable = true; continue }
-                guard isPlus(tx), tx.ownershipType == .purchased, !tx.isUpgraded, tx.revocationDate == nil,
+                guard tx.ownershipType == .purchased, !tx.isUpgraded, tx.revocationDate == nil,
                       var until = tx.expirationDate else { continue }
                 if until <= Date() {
                     guard let status = await tx.subscriptionStatus,
@@ -564,7 +565,6 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
                 try await reportUnsubmitted(order)
                 return
             }
-            try drive.api.check()
             await waitForAccessCheck()
             try drive.api.check()
             guard observing, plan?.original == original, plan?.product == currentPlan?.product,
@@ -823,8 +823,10 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
     }
 
     // Retry only the same transaction against the original order. Never create an order here.
-    func resumeDeliveries() {
+    func resumeDeliveries(refreshPlans: Bool) {
         guard observing else { return }
+        updateApproval()
+        if refreshPlans { catalogRevision += 1 }
         checkAppleAccess()
         retryUnmatchedOrders()
         guard !awaitingConfirmation.isEmpty else { return }
@@ -999,10 +1001,17 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
                 }
                 return false
             }
-            let active = (try? await drive.rights(afterChange: true)) == true
+            _ = try? await drive.rights(afterChange: true)
             try drive.api.check()
-            status = L(active ? "Plus is active." : "Purchase confirmed. Your membership is updating.")
-            if !active && (state == .purchased || hasAppleAccess) { refreshEntitlementAfterPurchase() }
+            let active = drive.member == true
+            if active {
+                status = L("Plus is active.")
+            } else if state == .purchased || hasAppleAccess {
+                status = L("Purchase confirmed. Your membership is updating.")
+                refreshEntitlementAfterPurchase()
+            } else {
+                status = accessProblem ?? L("No active subscription was found.")
+            }
             if state == .purchased && (checkout == order.id || source == .purchase) {
                 // Returning to a gated preview or save now would immediately hit the paywall again.
                 guard active else {

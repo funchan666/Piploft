@@ -353,7 +353,7 @@ struct PlansScreen: View {
                 HStack(spacing: 8) {
                     title.fixedSize()
                     Spacer(minLength: 0)
-                    Image(decorative: "TransferCloud").resizable().scaledToFit().frame(width: 122)
+                    Image(decorative: "TransferCloud").resizable().scaledToFit().frame(width: 122, height: 82)
                 }
                 title
             }
@@ -482,7 +482,7 @@ struct PlansScreen: View {
     private func planRow(_ term: Term, product: Product) -> some View {
         let current = planVerified && shop.plan?.owned == true && shop.plan?.product == product.id
         let scheduled = planVerified && shop.plan?.owned == true && !current && shop.plan?.next == product.id
-        let checked = current && !canChoose || (canChoose && selected == term)
+        let checked = canChoose ? selected == term : current
         let name = VStack(alignment: .leading, spacing: 3) {
             Text(verbatim: product.displayName).font(.headline)
             if current || scheduled || (canChoose && canSwitch(to: product)) {
