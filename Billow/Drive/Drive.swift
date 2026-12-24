@@ -334,7 +334,7 @@ final class Drive: ObservableObject {
         defer { if latestRead?.0 == ticket { latestRead = nil } }
         return try await job.value
     }
-    private func accountSnapshot() async throws -> (member: Bool, inventory: Inventory) {
+    func accountSnapshot() async throws -> (member: Bool, inventory: Inventory) {
         async let membership = rights()
         async let contents = refreshInventory()
         _ = try? await release()
@@ -364,7 +364,8 @@ final class Drive: ObservableObject {
                 let stamp = WatchStamp(
                     id: item.id, name: item.name, seconds: completed && total > 0 ? total : seconds,
                     duration: total, date: Date(), directURL: item.id.hasPrefix("url:") ? item.original : nil,
-                    completed: completed ? true : nil)
+                    completed: completed ? true : nil, cover: item.cover ?? previous?.cover,
+                    shareSource: item.node == nil ? item.source : nil)
                 log.watched.removeAll { $0.id == item.id }
                 log.watched.insert(stamp, at: 0)
                 log.watched = Array(log.watched.prefix(200))
@@ -417,7 +418,20 @@ final class Drive: ObservableObject {
         }
         if matches.isEmpty {
             if request.node != nil { throw Issue("This saved file is no longer available.") }
-            return .saveFirst
+            // This permission applies to preview only. Downloads and mutations require an owned node.
+            guard !download, member == true, request.kind != .folder else { return .saveFirst }
+            var shared = request
+            if shared.previewMedia == nil, let link = request.source ?? request.virtual {
+                if let detail = try await reader.detail(link) { shared = detail }
+                else if let detail = try await reader.fallback(link) { shared = detail }
+            }
+            try api.check()
+            guard member == true, let url = shared.previewMedia else {
+                throw Issue("A preview is unavailable for this file.")
+            }
+            shared.id = request.id
+            shared.cover = shared.cover ?? request.cover
+            return .media(shared, url)
         }
         var permitted = false
         var detailError: Error?
@@ -447,11 +461,12 @@ final class Drive: ObservableObject {
                 ? Entry.preferredOriginal([detail?.original, node.original], stream: node.stream)
                 : node.original ?? detail?.original
             node.preview = node.preview ?? detail?.preview
+            node.cover = node.cover ?? detail?.cover ?? request.cover
             if let kind = detail?.kind, node.kind == .document { node.kind = kind }
             let media =
                 download
                 ? node.original ?? node.stream
-                : (node.kind == .video ? node.stream ?? node.original : node.preview ?? node.original)
+                : node.previewMedia
             if let media { return .media(node, media) }
         }
         if !permitted { throw Issue("This file is locked. Free up space or choose Plus.") }
@@ -764,6 +779,14 @@ final class Drive: ObservableObject {
         case move(Entry, Int64)
         case delete(Entry, expectedCopyDirectory: String? = nil)
     }
+    func exclusiveWrite<T>(_ operation: () async throws -> T) async throws -> T {
+        guard !writing else { throw Issue("Another change is in progress.") }
+        writing = true
+        defer { writing = false }
+        try await finishStorageScan()
+        return try await operation()
+    }
+
     func change(_ change: Change) async throws {
         guard !writing else { throw Issue("Another change is in progress.") }
         writing = true

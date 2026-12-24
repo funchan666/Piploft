@@ -84,6 +84,18 @@ private struct CloudDirectory: View {
                     }
                 }.padding(.bottom, 20).frame(maxWidth: .infinity, alignment: .leading)
             }
+            Button {
+                if Settings.value("uploadHost") == nil {
+                    desk.notice = L("Cloud upload is currently unavailable.")
+                } else {
+                    desk.push(.upload(parent))
+                }
+            } label: {
+                HStack(spacing: 10) {
+                    Glyph(name: "Transfer", size: 18)
+                    Text(verbatim: L("Upload files"))
+                }
+            }.buttonStyle(BillowButton(primary: true)).padding(.bottom, 12)
             if !loading && problem == nil && rows.isEmpty {
                 EmptyShelf(
                     parent == 0 ? "BillowDrive" : "FileStack",
@@ -152,7 +164,7 @@ private struct CloudDirectory: View {
             }
             desk.push(.cloud(id, row.name))
         } else {
-            desk.open(row, queue: rows.filter { $0.kind == .video })
+            desk.open(row, queue: order.arrange(rows).filter { $0.kind != .folder && !locked($0) })
         }
     }
 }
@@ -168,7 +180,7 @@ struct Exporter: UIViewControllerRepresentable {
     }
     func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) {}
 }
-private struct PickedMedia: Transferable {
+struct PickedMedia: Transferable {
     let url: URL
     static var transferRepresentation: some TransferRepresentation {
         FileRepresentation(importedContentType: .data) { file in
@@ -176,7 +188,8 @@ private struct PickedMedia: Transferable {
                 UUID().uuidString, isDirectory: true)
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             let copy = dir.appendingPathComponent(file.file.lastPathComponent)
-            try FileManager.default.copyItem(at: file.file, to: copy)
+            do { try FileManager.default.copyItem(at: file.file, to: copy) }
+            catch { try? FileManager.default.removeItem(at: dir); throw error }
             return PickedMedia(url: copy)
         }
     }
@@ -223,7 +236,7 @@ private struct LocalDirectory: View {
                 ForEach(items) { file in
                     EntryRow(
                         item: file.entry, format: file.package ? "HLS" : nil,
-                        open: { desk.open(file.entry, queue: items.map(\.entry).filter { $0.kind == .video }) },
+                        open: { desk.open(file.entry, queue: items.map(\.entry)) },
                         trailing: { options(file) })
                 }
             }

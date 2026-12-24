@@ -61,6 +61,8 @@
 		<string>$(BILLOW_DELETE_ACCOUNT)</string>
 		<key>forceSandboxReceipts</key>
 		<string>$(BILLOW_FORCE_SANDBOX_RECEIPTS)</string>
+		<key>uploadHost</key>
+		<string>$(BILLOW_UPLOAD_HOST)</string>
 		<key>host</key>
 		<string>$(BILLOW_HOST)</string>
 		<key>monthID</key>

@@ -13,16 +13,38 @@ final class Advertising: NSObject, ObservableObject, FullScreenContentDelegate {
     private var activeAd: AnyObject?
     private var activeType: Int?
     private var finish: (() -> Void)?
-    private let boot = Date()
+    private struct Slot {
+        let unit: String
+        let interval: TimeInterval
+        let hourly: Int64
+    }
+    private var openAd: (unit: String, date: Date, ad: AppOpenAd)?
+    private var loadingUnit: String?
+    private(set) var openImpressions = 0
+    func preloadOpen() {
+        guard ready, drive.member == false, drive.api.active, ConsentInformation.shared.canRequestAds,
+              let config = slot(1), loadingUnit == nil else { return }
+        if let openAd, openAd.unit == config.unit, Date().timeIntervalSince(openAd.date) < 14400 { return }
+        openAd = nil
+        loadingUnit = config.unit
+        Task { [weak self] in
+            let ad = try? await AppOpenAd.load(with: config.unit, request: Request())
+            guard let self else { return }
+            loadingUnit = nil
+            if let ad, drive.api.active, drive.member == false { openAd = (config.unit, Date(), ad) }
+        }
+    }
     var presenter: (() -> UIViewController?)?
     init(drive: Drive) { self.drive = drive }
     private var prefix: String { drive.disk.scope + ".ad." }
-    private func slot(_ type: Int) -> (unit: String, interval: TimeInterval)? {
+    private func slot(_ type: Int) -> Slot? {
         guard let app = Settings.value("adApp"), let publisher = app.split(separator: "~").first else { return nil }
         if app == "ca-app-pub-3940256099942544~1458002511" {
             let demos = [1: "5575463023", 3: "4411468910", 5: "1712485313"]
             guard let unit = demos[type] else { return nil }
-            return (String(publisher) + "/" + unit, type == 5 ? 0 : 300)
+            let row = drive.adList.first { Wire.count($0["adType"]) == Int64(type) }
+            return Slot(unit: String(publisher) + "/" + unit, interval: Double(Wire.count(row?["displayInterval"]) ?? 0),
+                        hourly: Wire.count(row?["maxHourlyImps"]) ?? 0)
         }
         for row in drive.adList {
             guard Wire.count(row["adType"]) == Int64(type), Wire.string(row["advertiser"])?.lowercased() == "google",
@@ -31,11 +53,24 @@ final class Advertising: NSObject, ObservableObject, FullScreenContentDelegate {
                 unit.hasPrefix(String(publisher) + "/"),
                 unit.range(of: "^ca-app-pub-[0-9]+/[0-9]+$", options: .regularExpression) != nil
             else { continue }
-            let minutes = Double(Wire.count(row["displayInterval"]) ?? 0)
-            return (unit, minutes * 60)
+            return Slot(unit: unit, interval: Double(Wire.count(row["displayInterval"]) ?? 0),
+                        hourly: Wire.count(row["maxHourlyImps"]) ?? 0)
         }
         return nil
     }
+    private func historyKey(_ type: Int, _ unit: String) -> String { prefix + String(type) + "." + unit }
+    private func history(_ key: String) -> [Double] {
+        let cutoff = Date().timeIntervalSince1970 - 3600
+        return (UserDefaults.standard.array(forKey: key) as? [Double] ?? []).filter { $0 > cutoff }
+    }
+    private func due(_ type: Int, _ slot: Slot) -> Bool {
+        let key = historyKey(type, slot.unit)
+        let last = UserDefaults.standard.object(forKey: key + ".last") as? Date
+            ?? UserDefaults.standard.object(forKey: prefix + String(type)) as? Date ?? .distantPast
+        return (slot.interval == 0 || Date().timeIntervalSince(last) >= slot.interval)
+            && (slot.hourly == 0 || Int64(history(key).count) < slot.hourly)
+    }
+    private var impressionUnit: String?
     var mayReward: Bool { ready && ConsentInformation.shared.canRequestAds && drive.canReward && slot(5) != nil }
     func consent() async {
         guard !consentStarted, Settings.value("adApp") != nil, let vc = presenter?() else { return }
@@ -90,28 +125,31 @@ final class Advertising: NSObject, ObservableObject, FullScreenContentDelegate {
     var interstitialDue: Bool {
         guard drive.member == false, ready, !busy, let placement = slot(3), ConsentInformation.shared.canRequestAds
         else { return false }
-        let last = UserDefaults.standard.object(forKey: prefix + "3") as? Date ?? .distantPast
-        return Date().timeIntervalSince(last) >= placement.interval
+        return due(3, placement)
     }
     var pending: Bool { UserDefaults.standard.bool(forKey: prefix + "pending") }
     func markPending() { UserDefaults.standard.set(true, forKey: prefix + "pending") }
     func clearPending() { UserDefaults.standard.removeObject(forKey: prefix + "pending") }
-    func automatic(_ type: Int, suitable: @escaping () -> Bool) async {
+    func automatic(_ type: Int, deadline: Date = Date(), suitable: @escaping () -> Bool) async {
         guard !busy, ready, suitable(), drive.member == false, ConsentInformation.shared.canRequestAds,
             let slot = slot(type)
         else { return }
         if type == 1 {
-            guard Date().timeIntervalSince(boot) < 4 else { return }
-            let last = UserDefaults.standard.object(forKey: prefix + "1") as? Date ?? .distantPast
-            guard Date().timeIntervalSince(last) >= slot.interval else { return }
+            guard due(1, slot), Date() < deadline else { return }
+            preloadOpen()
+            while loadingUnit == slot.unit && Date() < deadline && suitable() {
+                do { try await Task.sleep(for: .milliseconds(60)) } catch { return }
+            }
+            guard openAd?.unit == slot.unit, Date() < deadline, suitable(), !busy, due(1, slot) else { return }
         } else if !pending || !interstitialDue {
             return
         }
         busy = true
         do {
             if type == 1 {
-                let ad = try await AppOpenAd.load(with: slot.unit, request: Request())
-                guard suitable(), drive.api.active, drive.member == false, Date().timeIntervalSince(boot) < 4,
+                guard let ad = openAd?.ad else { busy = false; return }
+                openAd = nil
+                guard suitable(), drive.api.active, drive.member == false, Date() < deadline,
                     ConsentInformation.shared.canRequestAds, let vc = presenter?()
                 else {
                     busy = false
@@ -119,6 +157,7 @@ final class Advertising: NSObject, ObservableObject, FullScreenContentDelegate {
                 }
                 try ad.canPresent(from: vc)
                 activeAd = ad
+                impressionUnit = slot.unit
                 activeType = type
                 ad.fullScreenContentDelegate = self
                 ad.present(from: vc)
@@ -132,6 +171,7 @@ final class Advertising: NSObject, ObservableObject, FullScreenContentDelegate {
                 }
                 try ad.canPresent(from: vc)
                 activeAd = ad
+                impressionUnit = slot.unit
                 activeType = type
                 ad.fullScreenContentDelegate = self
                 ad.present(from: vc)
@@ -140,7 +180,13 @@ final class Advertising: NSObject, ObservableObject, FullScreenContentDelegate {
     }
     func adDidRecordImpression(_ ad: FullScreenPresentingAd) {
         guard let type = activeType else { return }
-        UserDefaults.standard.set(Date(), forKey: prefix + String(type))
+        if type == 1 { openImpressions += 1 }
+        if let unit = impressionUnit {
+            let key = historyKey(type, unit)
+            UserDefaults.standard.set(history(key) + [Date().timeIntervalSince1970], forKey: key)
+            UserDefaults.standard.set(Date(), forKey: key + ".last")
+            impressionUnit = nil
+        }
         if type == 3 { clearPending() }
     }
     func adDidDismissFullScreenContent(_ ad: FullScreenPresentingAd) { end() }
@@ -150,6 +196,7 @@ final class Advertising: NSObject, ObservableObject, FullScreenContentDelegate {
         finish = nil
         activeAd = nil
         activeType = nil
+        impressionUnit = nil
         busy = false
         callback?()
     }

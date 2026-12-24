@@ -232,7 +232,7 @@ struct ShareScreen: View {
             }
             desk.push(.share(key, entry))
         } else {
-            desk.open(entry, queue: rows.filter { $0.kind == .video }, parent: target)
+            desk.open(entry, queue: rows.filter { $0.kind != .folder }, parent: target)
         }
     }
 }

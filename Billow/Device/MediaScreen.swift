@@ -190,10 +190,60 @@ final class Playback: ObservableObject {
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 }
+// A directionally constrained gesture leaves native scrubbers, document scrolling and zoom intact.
+@MainActor
+private final class FileSwipe: NSObject, UIGestureRecognizerDelegate {
+    let vertical: Bool
+    let move: (Int) -> Void
+    weak var excluded: UIView?
+    init(vertical: Bool, move: @escaping (Int) -> Void) {
+        self.vertical = vertical
+        self.move = move
+    }
+    func install(on view: UIView) {
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(finish(_:)))
+        pan.maximumNumberOfTouches = 1
+        pan.cancelsTouchesInView = false
+        pan.delegate = self
+        view.addGestureRecognizer(pan)
+    }
+    private func component(_ point: CGPoint) -> CGFloat { vertical ? point.y : point.x }
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard let pan = gestureRecognizer as? UIPanGestureRecognizer else { return false }
+        let v = pan.velocity(in: pan.view)
+        return abs(component(v)) > 1.8 * abs(vertical ? v.x : v.y)
+    }
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        var node = touch.view
+        while let view = node {
+            if view === excluded || view is UIControl { return false }
+            if let scroll = view as? UIScrollView, scroll.isZooming || scroll.zoomScale > scroll.minimumZoomScale + 0.01 {
+                return false
+            }
+            if view === gestureRecognizer.view { break }
+            node = view.superview
+        }
+        return true
+    }
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+        shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool { !vertical }
+    @objc private func finish(_ pan: UIPanGestureRecognizer) {
+        guard pan.state == .ended else { return }
+        let translation = pan.translation(in: pan.view)
+        let distance = component(translation)
+        guard abs(distance) >= 65 || (abs(distance) >= 24 && abs(component(pan.velocity(in: pan.view))) > 600),
+              abs(distance) > abs(vertical ? translation.x : translation.y) * 1.5 else { return }
+        let reverse = !vertical && pan.view?.effectiveUserInterfaceLayoutDirection == .rightToLeft
+        move((distance < 0) != reverse ? 1 : -1)
+    }
+}
+
 struct QuickPreview: UIViewControllerRepresentable {
     let url: URL
+    let step: (Int) -> Void
     class Source: NSObject, QLPreviewControllerDataSource {
         let url: URL
+        fileprivate var swipe: FileSwipe?
         init(_ url: URL) { self.url = url }
         func numberOfPreviewItems(in controller: QLPreviewController) -> Int { 1 }
         func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> QLPreviewItem {
@@ -204,6 +254,9 @@ struct QuickPreview: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> QLPreviewController {
         let vc = QLPreviewController()
         vc.dataSource = context.coordinator
+        let swipe = FileSwipe(vertical: false, move: step)
+        swipe.install(on: vc.view)
+        context.coordinator.swipe = swipe
         return vc
     }
     func updateUIViewController(_ vc: QLPreviewController, context: Context) {}
@@ -212,6 +265,7 @@ struct MediaScreen: View {
     let route: MediaRoute
     @EnvironmentObject var desk: Desk
     @EnvironmentObject var drive: Drive
+    @Environment(\.layoutDirection) private var direction
     @State private var local: URL?
     @State private var problem: String?
     @State private var attempt = 0
@@ -223,9 +277,20 @@ struct MediaScreen: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 TextAction(L("Close")) { desk.media = nil }
             }.padding(.horizontal, 16).padding(.vertical, 5).protectedBar(atTop: true)
+            .contentShape(Rectangle())
+            .simultaneousGesture(DragGesture(minimumDistance: 30).onEnded { gesture in
+                let distance = gesture.translation.width
+                if abs(distance) > 65 && abs(distance) > abs(gesture.translation.height) * 1.8 {
+                    desk.step(route, by: (distance < 0) != (direction == .rightToLeft) ? 1 : -1)
+                }
+            })
             Hairline()
+            if desk.busy { ProgressMessage(line: L("Opening file…")) }
+            if let notice = desk.notice {
+                Text(verbatim: notice).font(.footnote).foregroundStyle(Color.ember).padding(10)
+            }
             if let local {
-                QuickPreview(url: local).ignoresSafeArea(.container, edges: .bottom)
+                QuickPreview(url: local) { desk.step(route, by: $0) }.ignoresSafeArea(.container, edges: .bottom)
             } else if let problem {
                 Problem(message: problem) { attempt += 1 }.padding(20)
                 Spacer()
@@ -238,12 +303,21 @@ struct MediaScreen: View {
             do {
                 let file = try await PreviewCache.fetch(
                     route.url, name: route.item.name, scope: drive.disk.scope)
+                defer { if local != file && !route.url.isFileURL { try? FileManager.default.removeItem(at: file) } }
                 try drive.api.check()
                 guard QLPreviewController.canPreview(file as NSURL) else {
                     throw Issue("This file format cannot be previewed.")
                 }
                 local = file
             } catch is CancellationError {} catch { problem = error.localizedDescription }
+        }
+        .onDisappear {
+            if !route.url.isFileURL, let local { try? FileManager.default.removeItem(at: local) }
+            local = nil
+        }
+        .accessibilityScrollAction { edge in
+            if edge == .trailing { desk.step(route, by: 1) }
+            if edge == .leading { desk.step(route, by: -1) }
         }
     }
 }
@@ -253,15 +327,17 @@ struct MoviePresentation: UIViewControllerRepresentable {
     let desk: Desk
 
     func makeUIViewController(context: Context) -> MoviePresenter { MoviePresenter(route: route, desk: desk) }
-    func updateUIViewController(_ presenter: MoviePresenter, context: Context) {}
+    func updateUIViewController(_ presenter: MoviePresenter, context: Context) { presenter.replace(with: route) }
     static func dismantleUIViewController(_ presenter: MoviePresenter, coordinator: ()) { presenter.close() }
 }
 
 @MainActor
 final class MoviePresenter: UIViewController, @preconcurrency AVPlayerViewControllerDelegate, UIGestureRecognizerDelegate {
-    private let route: MediaRoute
+    private var route: MediaRoute
     private let desk: Desk
-    private let playback: Playback
+    private var playback: Playback
+    private var swipe: FileSwipe?
+    private var accessoryHost: UIHostingController<AnyView>?
     private let movie = AVPlayerViewController()
     private weak var accessoryView: UIView?
     private var closing = false
@@ -283,19 +359,8 @@ final class MoviePresenter: UIViewController, @preconcurrency AVPlayerViewContro
         movie.player = playback.player
         movie.videoGravity = .resizeAspectFill
         movie.allowsPictureInPicturePlayback = true
-        let title = AVMutableMetadataItem()
-        title.identifier = .commonIdentifierTitle
-        title.value = route.item.name as NSString
-        title.extendedLanguageTag = "und"
-        playback.player.currentItem?.externalMetadata = [title]
-
-        let accessories = MovieAccessories(route: route, desk: desk, playback: playback) { [weak movie] fill in
-            movie?.videoGravity = fill ? .resizeAspectFill : .resizeAspect
-        }
-        let language = AppLanguage.selection
-        let host = UIHostingController(rootView: accessories
-            .environment(\.locale, AppLanguage.locale(for: language))
-            .environment(\.layoutDirection, AppLanguage.resolvedCode(language).hasPrefix("ar") ? .rightToLeft : .leftToRight))
+        let host = UIHostingController(rootView: configureMovie())
+        accessoryHost = host
         movie.addChild(host)
         host.sizingOptions = [.intrinsicContentSize]
         host.view.backgroundColor = .clear
@@ -311,6 +376,15 @@ final class MoviePresenter: UIViewController, @preconcurrency AVPlayerViewContro
         ])
         host.didMove(toParent: movie)
         accessoryView = host.view
+        if route.queue.count > 1 {
+            let recognizer = FileSwipe(vertical: route.vertical) { [weak self] offset in
+                guard let self, !self.closing, !self.finished else { return }
+                self.desk.step(self.route, by: offset)
+            }
+            recognizer.excluded = host.view
+            recognizer.install(on: movie.view)
+            swipe = recognizer
+        }
         let tap = UITapGestureRecognizer(target: self, action: #selector(toggleAccessories))
         tap.cancelsTouchesInView = false
         tap.delegate = self
@@ -323,6 +397,33 @@ final class MoviePresenter: UIViewController, @preconcurrency AVPlayerViewContro
         }
     }
 
+    private func configureMovie() -> AnyView {
+        let title = AVMutableMetadataItem()
+        title.identifier = .commonIdentifierTitle
+        title.value = route.item.name as NSString
+        title.extendedLanguageTag = "und"
+        playback.player.currentItem?.externalMetadata = [title]
+
+        let accessories = MovieAccessories(route: route, desk: desk, playback: playback) { [weak movie] fill in
+            movie?.videoGravity = fill ? .resizeAspectFill : .resizeAspect
+        }
+        let language = AppLanguage.selection
+        return AnyView(accessories.id(route.id)
+            .environment(\.locale, AppLanguage.locale(for: language))
+            .environment(\.layoutDirection, AppLanguage.resolvedCode(language).hasPrefix("ar") ? .rightToLeft : .leftToRight))
+    }
+
+    func replace(with next: MediaRoute) {
+        guard next.id != route.id, !finished, !closing else { return }
+        playback.stop()
+        route = next
+        playback = Playback(route: next, drive: desk.drive)
+        guard let accessoryHost else { return }
+        movie.player = playback.player
+        movie.videoGravity = .resizeAspectFill
+        accessoryHost.rootView = configureMovie()
+        playback.start()
+    }
     @objc private func toggleAccessories() { playback.toggleTools() }
     @objc private func checkpoint() { playback.checkpoint() }
 
@@ -394,7 +495,7 @@ private struct MovieAccessories: View {
     @ScaledMetric(relativeTo: .body) private var rowHeight: CGFloat = 50
 
     var body: some View {
-        if playback.toolsVisible || queueVisible || playback.problem != nil || desk.notice != nil {
+        if desk.busy || playback.toolsVisible || queueVisible || playback.problem != nil || desk.notice != nil {
             VStack(alignment: .trailing, spacing: 0) {
                 HStack(spacing: 6) {
                     TextAction(L(fillsScreen ? "Fit video" : "Fill screen"), color: .white) {
@@ -407,6 +508,7 @@ private struct MovieAccessories: View {
                             .accessibilityAddTraits(queueVisible ? .isSelected : [])
                     }
                 }
+                if desk.busy { ProgressMessage(line: L("Opening file…")) }
                 if let problem = playback.problem { Text(verbatim: problem).font(.subheadline).padding(8) }
                 if let notice = desk.notice {
                     HStack {
@@ -422,7 +524,7 @@ private struct MovieAccessories: View {
                             ForEach(route.queue) { row in
                                 Button {
                                     queueVisible = false
-                                    if row.id != route.originID { desk.open(row, queue: route.queue) }
+                                    if row.id != route.originID { desk.open(row, queue: route.queue, parent: route.parent) }
                                 } label: {
                                     HStack {
                                         Text(verbatim: row.name).lineLimit(2).multilineTextAlignment(.leading)

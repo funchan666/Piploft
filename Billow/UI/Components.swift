@@ -1,4 +1,6 @@
 import SwiftUI
+import ImageIO
+import QuickLookThumbnailing
 
 extension Color {
     static let paper = Color("Paper"), surface = Color("Surface"), ink = Color("Ink")
@@ -338,7 +340,47 @@ struct EmptyShelf: View {
     }
 }
 
+private actor CoverImages {
+    static let shared = CoverImages()
+    private let cache = NSCache<NSString, UIImage>()
+    init() { cache.countLimit = 180 }
+
+    func load(_ url: URL, scope: String) async -> UIImage? {
+        let key = (scope + "|" + url.absoluteString) as NSString
+        if let image = cache.object(forKey: key) { return image }
+        if url.isFileURL {
+            let request = QLThumbnailGenerator.Request(fileAt: url, size: CGSize(width: 144, height: 144),
+                                                       scale: 1, representationTypes: .thumbnail)
+            guard let image = try? await QLThumbnailGenerator.shared.generateBestRepresentation(for: request).uiImage else { return nil }
+            cache.setObject(image, forKey: key)
+            return image
+        }
+        guard Wire.url(url.absoluteString) != nil else { return nil }
+        do {
+            let (bytes, response) = try await URLSession.shared.bytes(from: url)
+            let limit = 12 * 1024 * 1024
+            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+                  response.expectedContentLength <= Int64(limit) else { return nil }
+            var data = Data()
+            for try await byte in bytes {
+                guard data.count < limit else { return nil }
+                data.append(byte)
+            }
+            let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceThumbnailMaxPixelSize: 144]
+            guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+                  let thumb = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+            let image = UIImage(cgImage: thumb)
+            cache.setObject(image, forKey: key)
+            return image
+        } catch { return nil }
+    }
+}
+
 struct FileBadge: View {
+    @EnvironmentObject private var desk: Desk
+    @State private var thumbnail: UIImage?
+
     let item: Entry
     var format: String? = nil
     private var ext: String { format ?? (item.name as NSString).pathExtension.uppercased() }
@@ -357,7 +399,30 @@ struct FileBadge: View {
                 Text(verbatim: ext).font(.system(size: 11, weight: .bold, design: .monospaced)).tracking(-0.25)
             }
         }.frame(width: 46, height: 44).foregroundStyle(colors.ink)
-            .background(colors.fill, in: RoundedRectangle(cornerRadius: 12)).accessibilityHidden(true)
+            .background(colors.fill, in: RoundedRectangle(cornerRadius: 12))
+            .overlay {
+                if let thumbnail {
+                    Image(uiImage: thumbnail).resizable().scaledToFill().frame(width: 46, height: 44)
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                }
+            }
+            .accessibilityHidden(true)
+            .task(id: item) {
+                thumbnail = nil
+                let current = item.node.flatMap { desk.drive.inventory?.nodes[$0] } ?? item
+                let local = desk.device.book.files.first { $0.id == item.id }
+                var url = current.cover ?? item.cover
+                if let local, !local.package, [.video, .image].contains(item.kind) { url = desk.device.url(local) }
+                if url == nil, current.kind == .image { url = current.original }
+                var result: UIImage?
+                if let url { result = await CoverImages.shared.load(url, scope: desk.scope) }
+                if result == nil, !Task.isCancelled, let code = current.source, current.kind != .folder,
+                   let info = try? await desk.drive.reader.detail(code),
+                   let next = info.cover ?? (info.kind == .image ? info.original : nil), next != url {
+                    result = await CoverImages.shared.load(next, scope: desk.scope)
+                }
+                if !Task.isCancelled { thumbnail = result }
+            }
     }
 }
 

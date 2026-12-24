@@ -31,6 +31,24 @@ struct Entry: Hashable, Codable, Identifiable {
     var sort: String?
     var ancestors: [String] = []
 
+    static func coverURL(_ row: Object) -> URL? {
+        let fields = ["thumbnailURL", "thumbnailUrl", "coverURL", "coverUrl", "coverImage", "shortCover", "videoCover", "cover", "previewUrl"]
+        let sources = [row, row["netDiskInfo"] as? Object, row["videoInfo"] as? Object,
+                       row["extraInfo"] as? Object, row["advertisementInfo"] as? Object].compactMap { $0 }
+        for key in fields {
+            for source in sources {
+                guard var raw = Wire.string(source[key]) else { continue }
+                if raw.hasPrefix("//") { raw = "https:" + raw }
+                else if raw.hasPrefix("/"), let host = Settings.value("host") { raw = "https://" + host + raw }
+                else if raw.lowercased().hasPrefix("http://") { raw = "https://" + String(raw.dropFirst(7)) }
+                if let url = Wire.url(raw), !["m3u8", "mp4", "mov", "pdf"].contains(url.pathExtension.lowercased()) {
+                    return url
+                }
+            }
+        }
+        return nil
+    }
+
     static func preferredOriginal(_ candidates: [URL?], stream: URL?) -> URL? {
         let urls = candidates.compactMap { $0 }
         return urls.first { $0 != stream && $0.pathExtension.lowercased() != "m3u8" } ?? urls.first
@@ -48,7 +66,7 @@ struct Entry: Hashable, Codable, Identifiable {
             let name = Wire.string(row["customName"]) ?? Wire.string(row["name"])
         else { throw Issue.invalid }
         let rawSource = Wire.string(row["externalLinks"])
-        let code = Links.code(rawSource)
+        let code = rawSource.map(Links.externalCode)
         if rawSource != nil && code == nil { throw Issue.invalid }
         let (stream, original) = mediaURLs(row)
         return Self(
@@ -60,13 +78,13 @@ struct Entry: Hashable, Codable, Identifiable {
             childrenSyncStatus: Wire.count(row["childrenSyncStatus"]),
             created: Wire.date(row["createTime"]), stream: stream,
             original: original,
-            preview: Wire.url(row["previewUrl"]), cover: Wire.url(row["coverImage"]))
+            preview: Wire.url(row["previewUrl"]), cover: coverURL(row))
     }
     static func sourceCodes(_ row: Object) -> [String] {
         let disk = row["netDiskInfo"] as? Object ?? row
         let ad = row["advertisementInfo"] as? Object
         let own = [disk["landingPage"], ad?["externalLinks"], row["externalLinks"]]
-            .compactMap { Links.code(Wire.string($0)) }
+            .compactMap { Wire.string($0).map(Links.externalCode) }
         if !own.isEmpty { return own }
         guard Wire.bool(disk["isFolder"]) == true, let extra = row["extraInfo"] as? Object,
             let code = Links.code(Wire.string(extra["externalLinks"])) else { return [] }
@@ -78,7 +96,7 @@ struct Entry: Hashable, Codable, Identifiable {
         let extra = row["extraInfo"] as? Object
         if let end = Wire.date(ad?["expireTime"]), end < Date() { throw Issue("This share has expired.") }
         guard let folder = Wire.bool(disk["isFolder"]) else { throw Issue.invalid }
-        let virtual = Links.code(Wire.string(disk["landingPage"]))
+        let virtual = Wire.string(disk["landingPage"]).map(Links.externalCode)
         let aliases = sourceCodes(row)
         if let requested, (requireMatch || !aliases.isEmpty) && !aliases.contains(requested) { throw Issue.invalid }
         guard let key = virtual ?? requested ?? aliases.first ?? Wire.string(disk["id"]) else { throw Issue.invalid }
@@ -93,13 +111,18 @@ struct Entry: Hashable, Codable, Identifiable {
             size: Wire.count(disk["fileSize"]), source: virtual ?? requested ?? aliases.first, virtual: virtual,
             created: Wire.date(disk["createTime"]), stream: stream,
             original: original,
-            preview: Wire.url(disk["previewUrl"]), cover: Wire.url(disk["coverImage"]) ?? Wire.url(row["shortCover"]) ?? Wire.url(row["cover"]),
+            preview: Wire.url(disk["previewUrl"]), cover: coverURL(row),
             sort: Wire.string(extra?["sortOrder"]))
     }
     static func local(name: String, file: URL) -> Self {
         Self(
             id: UUID().uuidString, name: name, kind: .resolve(name),
             size: (try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init), created: Date())
+    }
+    var previewMedia: URL? {
+        if kind == .video { return stream ?? original }
+        if kind == .folder { return nil }
+        return original ?? preview
     }
     var displaySize: String { size.map(formatBytes) ?? L("Size unavailable") }
 }
@@ -221,10 +244,9 @@ struct DriveReader {
         if !share && unique.count != rows.count { throw Issue.invalid }
         return unique
     }
-    func tree(parent: Int64? = nil, keyword: String? = nil) async throws -> [Entry] {
+    func tree(parent: Int64? = nil) async throws -> [Entry] {
         var q: [String: String] = [:]
         if let parent { q["parentId"] = String(parent) }
-        if let keyword { q["keyword"] = keyword }
         return try await all("resource/tree/page", query: q, share: false)
     }
     func children(_ folder: Entry, received: (([Entry]) -> Void)? = nil) async throws -> [Entry] {
@@ -257,16 +279,28 @@ struct DriveReader {
         if raw is NSNull { return HitPage(hits: []) }
         guard let data = raw as? Object, let list = data["list"] as? [Object], let more = Wire.bool(data["hasMore"])
         else { throw Issue.invalid }
-        let hits = try list.map { row -> Entry in
+        var hits = try list.map { row -> Entry in
             if row["isFolder"] != nil || row["netDiskInfo"] != nil { return try Entry.shared(row) }
-            let code = Links.code(Wire.string(row["shortLink"]))
-            let virtual = Links.code(Wire.string(row["landingPage"]))
+            let code = Wire.string(row["shortLink"]).map(Links.externalCode)
+            let virtual = Wire.string(row["landingPage"]).map(Links.externalCode)
             guard let key = Wire.string(row["videoId"]) ?? code ?? virtual else { throw Issue.invalid }
             return Entry(
                 id: "hit:" + key, name: Wire.string(row["videoName"]) ?? L("Shared files"), kind: .video,
                 size: Wire.count(row["fileSize"]), source: code ?? virtual, virtual: virtual,
-                stream: Wire.url(row["m3u8Url"]), cover: Wire.url(row["coverUrl"]))
+                stream: Wire.url(row["m3u8Url"]), cover: Entry.coverURL(row))
         }
+        let unresolved = hits.filter { $0.cover == nil || $0.virtual == nil || $0.size == nil }.compactMap(\.source)
+        if !unresolved.isEmpty, let details = try? await details(for: unresolved) {
+            for i in hits.indices {
+                guard let source = hits[i].source, var detail = details[source] else { continue }
+                detail.cover = detail.cover ?? hits[i].cover
+                detail.stream = detail.stream ?? hits[i].stream
+                hits[i] = detail
+            }
+        }
+        try api.check()
+        var seen = Set<String>()
+        hits = hits.filter { seen.insert($0.id).inserted }
         let next = more ? Wire.string(data["nextCursor"]) : nil
         guard !more || (!hits.isEmpty && next != nil && next != cursor) else { throw Issue.invalid }
         return HitPage(hits: hits, cursor: next, feed: Wire.string(data["feedId"]) ?? feed)

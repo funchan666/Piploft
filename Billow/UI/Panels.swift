@@ -39,7 +39,7 @@ struct PanelHost: View {
     }
     @ViewBuilder private var contents: some View {
         switch panel {
-        case .note(let note), .dailyOffer(let note):
+        case .note(let note):
             VStack(alignment: .leading, spacing: 16) {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(verbatim: note.title).font(.title2.weight(.bold)).tracking(-0.5).accessibilityAddTraits(
@@ -103,6 +103,7 @@ private struct WelcomeScreen: View {
     @EnvironmentObject var desk: Desk
     @EnvironmentObject var drive: Drive
     @ScaledMetric(relativeTo: .largeTitle) private var titleSize: CGFloat = 46
+    @State private var benefits = false
 
     var body: some View {
         GeometryReader { geometry in
@@ -111,20 +112,41 @@ private struct WelcomeScreen: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     VStack(alignment: .leading, spacing: 14) {
-                        Text(verbatim: L("Welcome to Billow"))
+                        HStack(spacing: 14) {
+                            if benefits {
+                                Button { benefits = false } label: {
+                                    Glyph(name: "Back", size: 16).frame(width: 44, height: 44)
+                                }.buttonStyle(.plain).accessibilityLabel(Text(verbatim: L("Back")))
+                            }
+                            Spacer()
+                            Text(verbatim: benefits ? "2 / 2" : "1 / 2").font(.subheadline.monospacedDigit())
+                        }
+                        Glyph(name: benefits ? "Transfer" : "BillowDrive", size: 52)
+                        Text(verbatim: L(benefits ? "Billow Plus" : "Welcome to Billow"))
                             .font(.system(size: titleSize, weight: .semibold, design: .serif)).tracking(-1.3)
                             .fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
-                        Text(verbatim: L("Save shared files, organize them in folders, and resume your videos."))
+                        if benefits {
+                            Text(verbatim: L("Plus includes 10 TB of cloud storage and ad-free browsing."))
+                                .font(.headline).fixedSize(horizontal: false, vertical: true)
+                            Text(verbatim: L("Faster transfers with Plus")).font(.headline)
+                            Text(verbatim: L("Preview shared files before saving")).font(.headline)
+                        }
+                        Text(verbatim: L(benefits ? "Browse without ads and save eligible videos to Photos."
+                                                 : "Save shared files, organize them in folders, and resume your videos."))
                             .font(.body).foregroundStyle(.white.opacity(0.92))
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer(minLength: 36)
                     VStack(spacing: 10) {
+                        if benefits {
+                            choice(L("View paid plans"), detail: L("Faster transfers with Plus"),
+                                   primary: true) { desk.finishWelcome(viewPlans: true) }
+                        } else {
+                            choice(L("Next"), detail: L("Billow Plus"), primary: true) { benefits = true }
+                        }
                         choice(L("Use for free"), detail: drive.quota.base.map {
                             String(format: L("%@ of cloud storage"), locale: appLocale, formatBytes($0))
-                        } ?? L("Save and organize files."), primary: true) { desk.finishWelcome(viewPlans: false) }
-                        choice(L("View paid plans"), detail: L("Plus includes 10 TB of cloud storage and ad-free browsing."),
-                               primary: false) { desk.finishWelcome(viewPlans: true) }
+                        } ?? L("Save and organize files."), primary: false) { desk.finishWelcome(viewPlans: false) }
                     }.protectedBar()
                 }
                 .frame(maxWidth: 504, minHeight: max(0, geometry.size.height - top - 20), alignment: .topLeading)

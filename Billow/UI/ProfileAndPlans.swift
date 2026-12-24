@@ -58,6 +58,9 @@ struct ProfileScreen: View {
                 .padding(18).frame(maxWidth: .infinity, alignment: .leading)
                 .background(Color.surface, in: RoundedRectangle(cornerRadius: 20))
             }
+            ProfileSection(title: L("Shared files")) {
+                RuleButton(title: L("My shares"), showsDivider: false) { desk.push(.myShares) }
+            }
             ProfileSection(title: L("Preferences")) {
                 RuleButton(title: L("Language"), value: language.isEmpty ? L("System language") :
                             (appLocale.localizedString(forIdentifier: language) ?? language)) { desk.panel = .language }
@@ -218,6 +221,14 @@ struct PlansScreen: View {
                     Text(verbatim: formatBytes(10_000_000_000_000))
                         .font(.system(size: capacitySize, weight: .medium, design: .serif)).tracking(-2)
                     Text(verbatim: L("Cloud storage")).font(.title3.weight(.semibold))
+                    HStack(spacing: 10) {
+                        Glyph(name: "Transfer", size: 20).foregroundStyle(Color.brand)
+                        Text(verbatim: L("Faster transfers with Plus")).font(.headline)
+                    }
+                    HStack(spacing: 10) {
+                        Glyph(name: "ShareLink", size: 20).foregroundStyle(Color.brand)
+                        Text(verbatim: L("Preview shared files before saving")).font(.headline)
+                    }
                     Text(verbatim: L("Browse without ads and save eligible videos to Photos."))
                         .font(.body).foregroundStyle(Color.secondaryInk)
                         .fixedSize(horizontal: false, vertical: true)

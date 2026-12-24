@@ -16,6 +16,12 @@ struct WatchStamp: Codable, Identifiable {
     var date: Date
     var directURL: URL?
     var completed: Bool? = nil
+    var cover: URL?
+    var shareSource: String?
+    var thumbnail: Entry {
+        Entry(id: id, name: name, kind: .video, node: id.hasPrefix("c") ? Int64(id.dropFirst()) : nil,
+              source: shareSource, cover: cover)
+    }
     var isFinished: Bool {
         completed == true || (duration > 0 && seconds > 0 && seconds >= duration - min(2, duration * 0.05))
     }
@@ -178,12 +184,18 @@ struct Quota {
     let base: Int64?
     let reward: Int64
     let times: Int64
+    let uploadRate: Int64
+    let uploadMaximum: Int64
+    let activeLinks: Int64
     init(_ config: Object = [:]) {
         func count(_ value: Any?, fallback: Int64, bytes: Bool) -> Int64? {
             if value == nil || value is NSNull { return bytes ? fallback * Self.gb : fallback }
             guard let n = Wire.count(value), !bytes || n <= Int64.max / Self.gb else { return nil }
             return bytes ? n * Self.gb : n
         }
+        uploadRate = Wire.count(config["uploadBytesPerSecond"]) ?? 37_500
+        uploadMaximum = Wire.count(config["uploadMaxBytes"]) ?? 100_000_000
+        activeLinks = Wire.count(config["activeLinkLimit"]) ?? 3
         let main = config["favoriteBaseLimit"]
         base = count(main == nil || main is NSNull ? config["unlimitedAfterAdCount"] : main, fallback: 5, bytes: true)
         reward = count(config["firstAdRewardWatchCount"], fallback: 2, bytes: true) ?? 0

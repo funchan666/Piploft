@@ -23,7 +23,7 @@ enum Settings {
         return s
     }
     static var appVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.0"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.2.1"
     }
     static var namespace: String {
         digest(
@@ -158,7 +158,11 @@ final class API {
         configuration.urlCredentialStorage = nil
         return URLSession(configuration: configuration, delegate: NoRedirect(), delegateQueue: nil)
     }()
-    let session: Credentials?
+    private(set) var session: Credentials?
+    var renew: ((Credentials) async throws -> Credentials)?
+    private var renewing: Task<Void, Error>?
+    private var needsRenewal = false
+    static let refreshPath = "/app-api/member/auth/refresh-token"
     var active = true
     var unauthorized: (() -> Void)?
     var ended: (() -> Void)?
@@ -167,31 +171,59 @@ final class API {
     func end() {
         guard active else { return }
         active = false
+        renewing?.cancel()
+        renew = nil
         ended?()
         ended = nil
     }
     func check() throws {
         guard active else { throw Issue.changed }
-        if let expires = session?.expires, expires <= Date() {
-            unauthorized?()
-            throw Issue("Please sign in again.")
-        }
         try Task.checkCancellation()
     }
-    func call(_ path: String, _ method: String = "GET", query: [String: String] = [:], body: Any? = nil,
-              requiresData: Bool = true) async throws
-        -> Any
-    {
+
+    // All requests in this workspace share one renewal, including a rotating refresh token.
+    func prepare() async throws {
         try check()
-        guard let host = Settings.value("host"), !host.contains("/"), !host.contains("@"),
+        if let renewing { try await renewing.value; try check(); return }
+        guard let old = session, needsRenewal || (old.expires.map { $0 <= Date() } ?? false) else { return }
+        guard let renew else { throw Issue.changed }
+        let job = Task { @MainActor in
+            let updated = try await renew(old)
+            try self.check()
+            guard updated.id == old.id, updated.user == old.user else { throw Issue.changed }
+            try Vault.put(updated, name: "session")
+            self.session = updated
+            self.needsRenewal = false
+        }
+        renewing = job
+        defer { renewing = nil }
+        do { try await job.value }
+        catch {
+            if active && (error is ReauthorizationRequired || (error as? Rejection)?.deniedAccess == true) {
+                unauthorized?()
+            }
+            throw error
+        }
+        try check()
+    }
+
+    func call(_ path: String, _ method: String = "GET", query: [String: String] = [:], body: Any? = nil,
+              requiresData: Bool = true, retryRead: Bool = true) async throws -> Any {
+        try await prepare()
+        let signing = path.hasPrefix(Settings.cloud("s3/multipart/"))
+        let upload = signing || path == Settings.cloud("s3/tvm/complete") || path == Settings.cloud("net-disk/createFile")
+        guard let host = Settings.value(upload ? "uploadHost" : "host"),
+            host.range(of: "^[A-Za-z0-9.-]+$", options: .regularExpression) != nil,
             path.hasPrefix("/"), !path.hasPrefix("//")
         else { throw Issue.setup }
+        let token = signing ? nil : session?.token
         var parts = URLComponents()
         parts.scheme = "https"
         parts.host = host
         parts.path = path
         if !query.isEmpty {
             parts.queryItems = query.sorted { $0.key < $1.key }.map { URLQueryItem(name: $0.key, value: $0.value) }
+            parts.percentEncodedQuery = parts.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
         }
         guard let url = parts.url else { throw Issue.setup }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 25)
@@ -199,7 +231,7 @@ final class API {
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue(AppLanguage.resolvedCode(AppLanguage.selection),
             forHTTPHeaderField: "Accept-Language")
-        if let token = session?.token { request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization") }
+        if let token { request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization") }
         if let body {
             request.httpBody = try JSONSerialization.data(withJSONObject: body)
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -209,11 +241,20 @@ final class API {
         guard let http = response as? HTTPURLResponse else { throw Issue.invalid }
         let envelope = (try? JSONSerialization.jsonObject(with: data)) as? Object
         let code = Wire.string(envelope?["code"]).flatMap(Int.init)
-        if session != nil && (http.statusCode == 401 || code == 401) {
-            unauthorized?()
-            throw Issue("Please sign in again.")
+        if let token, http.statusCode == 401 || code == 401 {
+            if session?.token == token { needsRenewal = true }
+            if retryRead {
+                try await prepare()
+                // An uncertain write (especially an order or a share) must never be replayed.
+                if method == "GET", !upload {
+                    return try await call(path, method, query: query, body: body, requiresData: requiresData, retryRead: false)
+                }
+            }
+            throw Issue("The request failed. Try again.")
         }
-        if let code, code != 0 {
+        let apple = path == Self.refreshPath || path == Settings.cloud("auth/apple-login")
+        let success = code == 0 || (apple && code == 200)
+        if let code, !success {
             throw Rejection(
                 code: code,
                 message: Wire.string(envelope?["msg"]) ?? L("The request failed. Try again."), httpStatus: http.statusCode)
@@ -222,7 +263,7 @@ final class API {
             throw Rejection(code: http.statusCode, message: L("Please sign in again."), httpStatus: http.statusCode)
         }
         guard (200..<300).contains(http.statusCode) else { throw Issue("The request failed. Try again.") }
-        guard code == 0 else { throw Issue.invalid }
+        guard success else { throw Issue.invalid }
         if !requiresData { return NSNull() }
         guard let value = envelope?["data"] else { throw Issue.invalid }
         return value
@@ -267,10 +308,24 @@ enum Links {
         }
         return nil
     }
-    static func incoming(_ url: URL) -> String? {
-        guard url.scheme?.lowercased() == shareScheme, url.host?.lowercased() == "open" else {
-            return nil
+    // External launches are events. Never use the inbox validator or de-duplicate them.
+    static func incoming(_ url: URL) -> [String] {
+        guard url.scheme?.lowercased() == shareScheme,
+              let parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return [] }
+        let keys = ["link", "shortlink", "externallinks", "code", "url"]
+        let links = (parts.queryItems ?? []).compactMap { item -> String? in
+            guard keys.contains(item.name.lowercased()), let value = item.value, !value.isEmpty else { return nil }
+            return externalCode(value)
         }
-        return code(url.absoluteString)
+        if !links.isEmpty { return links }
+        if let segment = parts.path.split(separator: "/").last { return [String(segment)] }
+        return parts.host.map { [$0] } ?? []
+    }
+    static func externalCode(_ raw: String) -> String {
+        guard let parts = URLComponents(string: raw), let scheme = parts.scheme?.lowercased(),
+              ["http", "https", shareScheme].contains(scheme) else { return raw }
+        if let item = parts.queryItems?.first(where: { ["link", "shortlink", "externallinks", "code"].contains($0.name.lowercased()) }),
+           let value = item.value, !value.isEmpty { return value }
+        return parts.path.split(separator: "/").last.map(String.init) ?? raw
     }
 }

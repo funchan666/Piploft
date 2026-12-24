@@ -193,6 +193,49 @@ final class DeviceLibrary: ObservableObject {
     private var readable = true
     private var detached = false
     private var preparingStreams: Set<UUID> = []
+    private var meters: [UUID: Task<Void, Never>] = [:]
+    private var held: [UUID: URLSessionTask] = [:]
+
+    // Keep the original background sessions. Only balance suspensions that this meter owns.
+    func releaseBandwidthHolds() {
+        let tasks = Array(held.values)
+        held.removeAll()
+        for task in tasks where task.state == .suspended { task.resume() }
+    }
+
+    private func meter(_ task: URLSessionTask, attempt: UUID) {
+        guard meters[attempt] == nil else { return }
+        let rate = Double(TransferLimits.freeDownloadRate)
+        let initial = max(0, task.countOfBytesReceived)
+        meters[attempt] = Task { [weak self, weak task] in
+            var previous = initial
+            var deadline = ContinuousClock.now
+            defer {
+                if let paused = self?.held.removeValue(forKey: attempt), paused.state == .suspended { paused.resume() }
+                self?.meters.removeValue(forKey: attempt)
+            }
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
+                guard let self, !self.detached, let task, task.state == .running || task.state == .suspended else { return }
+                let bytes = max(0, task.countOfBytesReceived)
+                let delta = max(0, bytes - previous)
+                previous = bytes
+                let now = ContinuousClock.now
+                if self.drive.member == true || UIApplication.shared.applicationState != .active {
+                    deadline = now
+                } else {
+                    deadline = max(now.advanced(by: .milliseconds(-50)), deadline)
+                        .advanced(by: .seconds(Double(delta) / rate))
+                }
+                if deadline > now, task.state == .running, self.held[attempt] == nil {
+                    self.held[attempt] = task
+                    task.suspend()
+                } else if deadline <= now, let paused = self.held.removeValue(forKey: attempt), paused.state == .suspended {
+                    paused.resume()
+                }
+            }
+        }
+    }
     private var directory: URL { drive.disk.root.appendingPathComponent("Files", isDirectory: true) }
     private lazy var sink = TransferDelegate(directory: directory) { [weak self] event in self?.handle(event) }
     private lazy var filesSession: URLSession = URLSession(
@@ -236,6 +279,11 @@ final class DeviceLibrary: ObservableObject {
         let b = await hlsSession.allTasks
         let ids = Set((a + b).compactMap(\.taskDescription))
         guard !detached, drive.api.active else { return }
+        for task in a + b {
+            guard let id = task.taskDescription.flatMap(UUID.init(uuidString:)), previouslyActive.contains(id) else { continue }
+            if task.state == .suspended && held[id] == nil { task.resume() }
+            meter(task, attempt: id)
+        }
         for i in book.transfers.indices
         where book.transfers[i].state == .active && previouslyActive.contains(book.transfers[i].attempt)
             && !preparingStreams.contains(book.transfers[i].attempt) && !ids.contains(book.transfers[i].attempt.uuidString) {
@@ -259,6 +307,8 @@ final class DeviceLibrary: ObservableObject {
     func detach() {
         Self.attached.removeValue(forKey: drive.disk.scope)
         detached = true
+        for timer in meters.values { timer.cancel() }
+        held.removeAll()
         for i in book.transfers.indices where book.transfers[i].state == .active {
             book.transfers[i].state = .failed
             book.transfers[i].problem = L("Download interrupted. Retry to continue.")
@@ -342,6 +392,7 @@ final class DeviceLibrary: ObservableObject {
             try drive.disk.write(next, "device.json")
             book = next
             task.taskDescription = attempt.uuidString
+            meter(task, attempt: attempt)
             task.resume()
         } catch {
             task.cancel()
@@ -387,6 +438,7 @@ final class DeviceLibrary: ObservableObject {
                 }
                 book = next
                 task.taskDescription = streamAttempt.uuidString
+                meter(task, attempt: streamAttempt)
                 task.resume()
             } catch { handle(.failure(attempt, error.localizedDescription)) }
         }
@@ -457,7 +509,7 @@ final class DeviceLibrary: ObservableObject {
     private func finish(_ index: Int, path: String, package: Bool) {
         let origin = book.transfers[index].source
         var entry = Entry(
-            id: UUID().uuidString, name: origin.name, kind: origin.kind, size: origin.size, created: Date())
+            id: UUID().uuidString, name: origin.name, kind: origin.kind, size: origin.size, created: Date(), cover: origin.cover)
         if !package {
             entry.size = (try? directory.appendingPathComponent(path).resourceValues(forKeys: [.fileSizeKey]).fileSize)
                 .map(Int64.init)

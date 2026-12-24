@@ -161,8 +161,11 @@ private struct ResumePanel: View {
     var body: some View {
         Button(action: open) {
             VStack(alignment: .leading, spacing: 20) {
-                Text(verbatim: stamp.name).font(.title2.weight(.semibold)).tracking(-0.5)
+                HStack(spacing: 12) {
+                    FileBadge(item: stamp.thumbnail)
+                    Text(verbatim: stamp.name).font(.title2.weight(.semibold)).tracking(-0.5)
                     .lineLimit(type.isAccessibilitySize ? nil : 2).multilineTextAlignment(.leading)
+                }
                 HStack(alignment: .bottom, spacing: 12) {
                     ViewThatFits(in: .horizontal) {
                         HStack(alignment: .lastTextBaseline, spacing: 6) { timing }
@@ -271,8 +274,7 @@ struct HistoryScreen: View {
                     ForEach(rows) { row in
                         Button { desk.history(row) } label: {
                             HStack(spacing: 14) {
-                                Glyph(name: "Play", size: 15).foregroundStyle(Color.brand)
-                                    .frame(width: 40, height: 40).background(Color.tintPaper, in: Circle())
+                                FileBadge(item: row.thumbnail)
                                 VStack(alignment: .leading, spacing: 5) {
                                     Text(verbatim: row.name).font(.headline).fixedSize(horizontal: false, vertical: true)
                                     Text(verbatim: progressLabel(row)).font(.subheadline).foregroundStyle(Color.secondaryInk)
@@ -312,16 +314,11 @@ struct SearchScreen: View {
     @State private var shared: [Entry] = []
     @State private var cursor: String?
     @State private var feed: String?
-    @State private var cloudError: String?
     @State private var sharedError: String?
     @State private var loading = false
     @State private var paging = false
     @State private var request = UUID()
     private var trim: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var directURL: URL? {
-        guard let url = Wire.url(trim), FileKind.resolve(url.lastPathComponent) == .video else { return nil }
-        return url
-    }
     var body: some View {
         Column(dismissKeyboard: { focus = false }) {
             PageHead()
@@ -334,17 +331,7 @@ struct SearchScreen: View {
                 TextAction(L("Paste")) {
                     if let text = UIPasteboard.general.string {
                         query = text
-                        if let url = Wire.url(text), FileKind.resolve(url.lastPathComponent) == .video {
-                            try? drive.recordSearch(text)
-                            focus = false
-                            desk.direct(url)
-                        } else if let code = Links.code(text) {
-                            try? drive.recordSearch(text)
-                            focus = false
-                            desk.push(.share(code, nil))
-                        } else {
-                            submit()
-                        }
+                        submit(text)
                     }
                 }
             }.fieldSurface(focused: focus)
@@ -363,29 +350,18 @@ struct SearchScreen: View {
                     ForEach(drive.index.searches, id: \.self) { value in
                         RuleButton(title: value) {
                             query = value
-                            submit()
+                            submit(value)
                         }
                     }
                 }
             } else {
-                if let directURL {
-                    RuleButton(title: L("Play video"), value: directURL.lastPathComponent) {
-                        try? drive.recordSearch(trim)
-                        focus = false
-                        desk.direct(directURL)
-                    }
-                } else if let code = Links.code(trim) {
-                    RuleButton(title: L("Open share"), value: code) {
-                        try? drive.recordSearch(trim)
-                        focus = false
-                        desk.push(.share(code, nil))
-                    }
-                }
-                if submitted == trim {
+                if submitted != query {
+                    TextAction(L("Search files")) { submit() }
+                } else {
                     let local = device.book.files.map(\.entry).filter { $0.name.localizedCaseInsensitiveContains(trim) }
                     if loading { ProgressMessage(line: L("Searching…")) }
                     if !loading, cloud.isEmpty, local.isEmpty, shared.isEmpty, cursor == nil,
-                        cloudError == nil, sharedError == nil, device.error == nil
+                        sharedError == nil, device.error == nil
                     {
                         EmptyShelf(
                             "Search", title: L("No matches"), detail: L("Try another file name or a shorter keyword."),
@@ -396,10 +372,10 @@ struct SearchScreen: View {
                             focus = true
                         }
                     } else {
-                        if !cloud.isEmpty || cloudError != nil {
+                        if !cloud.isEmpty {
                             VStack(alignment: .leading, spacing: 0) {
                                 SectionLine(title: L("My drive"))
-                                results(cloud, problem: cloudError, source: "cloud")
+                                results(cloud, problem: nil, source: "cloud")
                             }
                         }
                         if !local.isEmpty || device.error != nil {
@@ -424,22 +400,13 @@ struct SearchScreen: View {
                 }
             }
         }.onAppear { focus = true }
-            .task(id: trim) {
-                let text = trim
-                guard !text.isEmpty else {
-                    reset()
-                    return
-                }
-                do {
-                    try await Task.sleep(for: .milliseconds(350))
-                    try Task.checkCancellation()
-                } catch { return }
-                if submitted != text, directURL == nil, !text.contains("://") { await search(text) }
+            .onChange(of: query) { _, next in
+                if next != submitted { reset() }
             }
     }
     @ViewBuilder func results(_ items: [Entry], problem: String?, source: String) -> some View {
         if let problem {
-            Problem(message: problem) { Task { await search(trim) } }
+            Problem(message: problem) { Task { await search(query) } }
         }
         ForEach(items) { item in
             EntryRow(
@@ -450,7 +417,7 @@ struct SearchScreen: View {
                     } else if let node = item.node, item.kind == .folder {
                         desk.push(.cloud(node, item.name))
                     } else {
-                        desk.open(item, queue: items.filter { $0.kind == .video })
+                        desk.open(item, queue: items.filter { $0.kind != .folder })
                     }
                 })
         }
@@ -464,52 +431,32 @@ struct SearchScreen: View {
         feed = nil
         loading = false
         paging = false
-        cloudError = nil
         sharedError = nil
     }
-    func submit() {
-        guard !trim.isEmpty else { return }
-        let text = trim
+    func submit(_ input: String? = nil) {
+        let text = input ?? query
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         focus = false
         do { try drive.recordSearch(text) } catch { desk.notice = error.localizedDescription }
-        if let directURL {
-            desk.direct(directURL)
-            return
-        }
-        if text.contains("://"), let code = Links.code(text) {
-            desk.push(.share(code, nil))
-            return
-        }
         Task { await search(text) }
     }
     func search(_ text: String) async {
+        guard query == text else { return }
         reset()
         let id = request
         submitted = text
         loading = true
-        async let cloudResult = captured { try await drive.reader.tree(keyword: text) }
-        async let shareResult = captured { try await drive.reader.search(text) }
-        let result = await (cloudResult, shareResult)
-        guard id == request else { return }
-        guard !Task.isCancelled, trim == text else {
-            reset()
-            return
-        }
-        loading = false
-        switch result.0 {
-        case .success(let list): cloud = list
-        case .failure(let err): cloudError = err.localizedDescription
-        }
-        switch result.1 {
-        case .success(let hits):
+        // Local matches use the current inventory. The only remote search is search-check.
+        cloud = (drive.inventory?.nodes.values.filter { $0.name.localizedCaseInsensitiveContains(trim) } ?? [])
+            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        defer { if id == request { loading = false } }
+        do {
+            let hits = try await drive.reader.search(text)
+            guard id == request, query == text else { return }
             shared = hits.hits
             cursor = hits.cursor
             feed = hits.feed
-        case .failure(let err): sharedError = err.localizedDescription
-        }
-    }
-    @MainActor func captured<T>(_ work: () async throws -> T) async -> Result<T, Error> {
-        do { return .success(try await work()) } catch { return .failure(error) }
+        } catch { if id == request { sharedError = error.localizedDescription } }
     }
     func page() {
         guard let cursor, !paging else { return }
@@ -520,7 +467,7 @@ struct SearchScreen: View {
             defer { if id == request { paging = false } }
             do {
                 let result = try await drive.reader.search(text, cursor: cursor, feed: feed)
-                guard id == request, trim == text else { return }
+                guard id == request, query == text else { return }
                 var seen = Set(shared.map(\.id))
                 shared += result.hits.filter { seen.insert($0.id).inserted }
                 self.cursor = result.cursor

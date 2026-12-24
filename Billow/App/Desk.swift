@@ -32,8 +32,12 @@ enum Page: Hashable {
     case search
     case plans
     case share(String, Entry?)
+    case launch(UUID, String)
     case cloud(Int64, String)
     case local
+    case upload(Int64)
+    case myShares
+    case shareFile(Entry)
     case history(Bool)
     case storage(StorageList)
     case addInboxLink
@@ -65,7 +69,6 @@ struct FolderPickerRequest {
 enum Panel {
     case welcome
     case note(Note)
-    case dailyOffer(Note)
     case destination(FolderPickerRequest)
     case name(String, String, prompt: String? = nil, allowsEmpty: Bool = false, (String) -> Void)
     case language
@@ -77,6 +80,8 @@ struct MediaRoute: Identifiable {
     let url: URL
     let queue: [Entry]
     let originID: String
+    var parent: Int64 = 0
+    var vertical: Bool { queue.allSatisfy { $0.kind == .video } }
 }
 
 @MainActor
@@ -109,7 +114,10 @@ final class Desk: ObservableObject {
     private var openID = UUID()
     private var starting = false
     private var started = false
-    private var openingGuideRequested = false
+    private var launchID = UUID()
+    private var backgrounded = false
+    private var awaitingWelcome = true
+    @Published var transferBusy = false
     private var refreshingOpeningRights = false
     private var nextMedia: MediaRoute?
     private var wasPlaying = false
@@ -219,38 +227,55 @@ final class Desk: ObservableObject {
         ads.presenter = { [weak identity] in identity?.presenter }
         shop.start()
         started = true
-        let hasLink = identity.incoming != nil
+        let deadline = Date().addingTimeInterval(5)
+        let generation = launchID
         if let incoming = identity.incoming { receive(incoming, identity: identity) }
-        checkGuide(duringOpen: true)
         async let sync: Void = drive.refresh()
         async let deviceSync: Void = device.reconnect()
         _ = await (sync, deviceSync)
         guard drive.api.active else { return }
-        starting = false
         await ads.consent()
-        checkGuide(duringOpen: true)
-        if !hasLink {
-            if panel == nil {
-                await ads.automatic(1, suitable: suitableForAd)
-                await presentPendingAd()
-            }
-        }
+        starting = false
+        await launch(cold: true, deadline: deadline, generation: generation)
+    }
+    func background() {
+        device.releaseBandwidthHolds()
+        backgrounded = started && !starting && !ads.busy && !shop.busy && !transferBusy && currentPage == nil && panel == nil && media == nil
+        launchID = UUID()
     }
     func foreground() async {
         guard started, drive.api.active else { return }
         shop.retryUnmatchedOrders()
-        openingGuideRequested = true
-        guard !starting, !refreshingOpeningRights else { return }
+        guard backgrounded, !starting, !refreshingOpeningRights else { return }
+        backgrounded = false
+        let deadline = Date().addingTimeInterval(2.5)
+        let generation = launchID
         refreshingOpeningRights = true
         _ = try? await drive.rights()
-        refreshingOpeningRights = false
-        checkGuide()
         if drive.api.active { _ = try? await drive.release() }
+        refreshingOpeningRights = false
+        await launch(cold: false, deadline: deadline, generation: generation)
+    }
+    private func launch(cold: Bool, deadline: Date, generation: UUID) async {
+        guard generation == launchID, drive.api.active else { return }
+        ads.preloadOpen()
+        checkGuide()
+        guard suitableForAd(), !ads.busy, !transferBusy else { return }
+        let before = ads.openImpressions
+        await ads.automatic(1, deadline: deadline) {
+            self.launchID == generation && self.suitableForAd() && !self.transferBusy
+        }
+        guard launchID == generation, before == ads.openImpressions, suitableForAd(), !ads.busy,
+              !transferBusy, Date().timeIntervalSince(deadline) < 0.25 else { return }
+        let key = scope + ".offerDay"
+        guard cold || UserDefaults.standard.string(forKey: key) != today else { return }
+        UserDefaults.standard.set(today, forKey: key)
+        openPlans()
     }
     func stop() {
         noticeTimer?.cancel()
         started = false
-        openingGuideRequested = false
+        launchID = UUID()
         task?.cancel()
         drive.cancelStorageScan()
         shop.stop()
@@ -260,22 +285,25 @@ final class Desk: ObservableObject {
         returnFromPlans = nil
     }
     func receive(_ incoming: Identity.ShareIntent, identity: Identity) {
-        guard drive.api.active, !shop.busy, !drive.writing else { return }
+        guard identity.incoming?.id == incoming.id else { return }
+        launchID = UUID()
+        guard drive.api.active, !shop.busy, !drive.writing, !transferBusy, !busy, !ads.busy else { return }
         identity.consume(incoming)
         openID = UUID()
-        switch panel {
-        case .welcome?, .dailyOffer?: break
-        default: panel = nil
-        }
+        panel = nil
+        notice = nil
         returnFromPlans = nil
         if currentPage == .plans { pop() }
+        wasPlaying = false
         media = nil
         nextMedia = nil
+        let event = Page.launch(incoming.id, incoming.code)
+        if tab == .home, case .launch? = home.last { home.append(event) }
+        else { home = [event] }
         tab = .home
-        home = [.share(incoming.code, nil)]
     }
     private func suitableForAd() -> Bool {
-        drive.api.active && panel == nil && media == nil && !busy && !shop.busy && currentPage == nil
+        UIApplication.shared.applicationState == .active && drive.api.active && panel == nil && media == nil && !busy && !shop.busy && currentPage == nil
             && drive.member == false
     }
     private func presentPendingAd() async { await ads.automatic(3, suitable: suitableForAd) }
@@ -304,57 +332,47 @@ final class Desk: ObservableObject {
         let d = Calendar.current.dateComponents([.year, .month, .day], from: Date())
         return "\(d.year ?? 0)-\(d.month ?? 0)-\(d.day ?? 0)"
     }
-    func checkGuide(duringOpen: Bool = false) {
-        guard started, drive.api.active else { return }
-        if duringOpen { openingGuideRequested = true }
-        guard !refreshingOpeningRights, panel == nil, currentPage != .plans, media == nil, !busy, !ads.busy, !shop.busy else { return }
-        let defaults = UserDefaults.standard
-        let seen = scope + ".guide"
-        let day = scope + ".offerDay"
-        let classification = defaults.string(forKey: seen)
-        if classification == "classify" { return }
+    func checkGuide() {
+        guard started, !starting, awaitingWelcome, drive.api.active, !refreshingOpeningRights,
+              panel == nil, currentPage == nil, media == nil, !busy, !transferBusy, !ads.busy, !shop.busy else { return }
+        let key = scope + ".guide"
+        guard let classification = UserDefaults.standard.string(forKey: key), classification != "classify" else { return }
+        awaitingWelcome = false
         if classification == "welcome" {
-            openingGuideRequested = false
-            panel = .welcome
-        } else if drive.member == false, openingGuideRequested {
-            openingGuideRequested = false
-            guard defaults.string(forKey: day) != today else { return }
-            defaults.set(today, forKey: day)
-            panel = .dailyOffer(Note(
-                title: L("More room in your drive"), detail: L("Plus includes 10 TB of cloud storage and ad-free browsing."),
-                actions: [
-                    Choice(L("See Plus plans"), primary: true) { self.openPlans() },
-                    Choice(L("Continue for free")) { self.panel = nil },
-                ]))
-        } else if drive.member == true {
-            openingGuideRequested = false
-            ads.clearPending()
+            if drive.member == true { finishWelcome(viewPlans: false) }
+            else { panel = .welcome }
         }
     }
     func finishWelcome(viewPlans: Bool) {
-        openingGuideRequested = false
         UserDefaults.standard.set("seen", forKey: scope + ".guide")
         UserDefaults.standard.set(today, forKey: scope + ".offerDay")
         panel = nil
         if viewPlans { openPlans() }
     }
 
+    func step(_ route: MediaRoute, by offset: Int) {
+        guard media?.id == route.id, !busy, let current = route.queue.firstIndex(where: { $0.id == route.originID }),
+              route.queue.indices.contains(current + offset) else { return }
+        open(route.queue[current + offset], queue: route.queue, parent: route.parent)
+    }
     func open(_ entry: Entry, queue: [Entry] = [], parent: Int64 = 0) {
+        guard !busy else { return }
         let token = UUID()
         openID = token
         activity { try await self.resolve(entry, queue: queue, token: token, parent: parent) }
     }
     private func resolve(_ entry: Entry, queue: [Entry], token: UUID, parent: Int64 = 0) async throws {
         let route: MediaRoute
+        let previous = media?.id
         if let file = device.book.files.first(where: { $0.id == entry.id }) {
             let url = device.url(file)
             guard FileManager.default.fileExists(atPath: url.path) else {
                 throw Issue("Offline file is unavailable. Download it again.")
             }
-            route = MediaRoute(item: entry, url: url, queue: queue, originID: entry.id)
+            route = MediaRoute(item: entry, url: url, queue: queue, originID: entry.id, parent: parent)
         } else {
             let result = try await drive.access(entry)
-            guard token == openID else { return }
+            guard token == openID, media?.id == previous else { return }
             switch result {
             case .saveFirst:
                 if media != nil {
@@ -377,17 +395,20 @@ final class Desk: ObservableObject {
                                     }
                                 }
                             }
+                        },
+                        Choice(L("Preview shared files before saving") + " · " + L("Billow Plus")) {
+                            self.openPlans()
                         }, cancel,
                     ])
                 return
-            case .media(let saved, let url): route = MediaRoute(item: saved, url: url, queue: queue, originID: entry.id)
+            case .media(let saved, let url): route = MediaRoute(item: saved, url: url, queue: queue, originID: entry.id, parent: parent)
             }
         }
         try drive.api.check()
         guard openID == token else { return }
-        if media != nil {
+        if let media, (media.item.kind == .video) != (route.item.kind == .video) {
             nextMedia = route
-            media = nil
+            self.media = nil
         } else {
             wasPlaying = route.item.kind == .video
             media = route
@@ -410,6 +431,10 @@ final class Desk: ObservableObject {
         }
         if let file = device.book.files.first(where: { $0.id == stamp.id }) {
             open(file.entry)
+            return
+        }
+        if stamp.shareSource != nil {
+            open(stamp.thumbnail)
             return
         }
         guard stamp.id.hasPrefix("c"), let id = Int64(stamp.id.dropFirst()) else {
@@ -553,6 +578,10 @@ final class Desk: ObservableObject {
                 })
         }
         choices += [
+            Choice(L("Create share link")) {
+                self.panel = nil
+                self.push(.shareFile(row))
+            },
             Choice(L("Rename")) {
                 self.panel = .name(L("Rename"), row.name) { value in
                     self.panel = nil

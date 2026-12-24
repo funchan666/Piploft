@@ -330,7 +330,10 @@ struct WorkspaceRoot: View {
         DeskSurface().id(language).environmentObject(desk).environmentObject(desk.drive).environmentObject(desk.device)
             .environmentObject(desk.shop).environmentObject(desk.ads)
             .task { await desk.start(identity) }
-            .onChange(of: phase) { _, p in if p == .active { Task { await desk.foreground() } } }
+            .onChange(of: phase) { _, p in
+                if p == .background { desk.background() }
+                if p == .active { Task { await desk.foreground() } }
+            }
             .onChange(of: identity.incoming) { _, v in if let v { desk.receive(v, identity: identity) } }
             .onChange(of: desk.busy) { _, b in if !b, let v = identity.incoming { desk.receive(v, identity: identity) }
             }
@@ -398,21 +401,26 @@ struct DeskSurface: View {
                 if member == true { ads.clearPending() }
                 desk.checkGuide()
             }
-            .onChange(of: ads.busy) { _, busy in if !busy { desk.checkGuide() } }
+            .onChange(of: ads.busy || drive.writing || desk.transferBusy) { _, busy in
+                if !busy, let value = identity.incoming { desk.receive(value, identity: identity) }
+                if !busy { desk.checkGuide() }
+            }
             .onChange(of: shop.busy) { _, busy in
                 if !busy, let value = identity.incoming { desk.receive(value, identity: identity) }
                 if !busy { desk.checkGuide() }
             }
             .background {
                 if let route = desk.media, route.item.kind == .video {
-                    MoviePresentation(route: route, desk: desk).id(route.id)
+                    MoviePresentation(route: route, desk: desk)
                 }
             }
-            .fullScreenCover(item: Binding(
-                get: { desk.media.flatMap { $0.item.kind == .video ? nil : $0 } },
-                set: { if desk.media?.item.kind != .video { desk.media = $0 } }
-            ), onDismiss: { desk.mediaClosed(); desk.checkGuide() }) { route in
-                MediaScreen(route: route).environmentObject(desk).environmentObject(desk.drive)
+            .fullScreenCover(isPresented: Binding(
+                get: { desk.media.map { $0.item.kind != .video } ?? false },
+                set: { if !$0 && desk.media?.item.kind != .video { desk.media = nil } }
+            ), onDismiss: { desk.mediaClosed(); desk.checkGuide() }) {
+                if let route = desk.media, route.item.kind != .video {
+                    MediaScreen(route: route).id(route.id).environmentObject(desk).environmentObject(desk.drive)
+                }
             }
     }
     private func noticeBar(_ text: String) -> some View {
@@ -442,9 +450,13 @@ struct DeskSurface: View {
                     switch page {
                     case .search: SearchScreen()
                     case .plans: PlansScreen()
+                    case .launch(let id, let code): ShareScreen(code: code, folder: nil).id(id)
                     case .share(let code, let folder): ShareScreen(code: code, folder: folder)
                     case .cloud(let parent, let name): CloudScreen(parent: parent, title: name)
                     case .local: LocalScreen()
+                    case .upload(let parent): UploadScreen(parent: parent)
+                    case .myShares: MySharesScreen()
+                    case .shareFile(let entry): CreateShareScreen(entry: entry)
                     case .history(let watch): HistoryScreen(watch: watch)
                     case .storage(let list): StorageListScreen(list: list)
                     case .addInboxLink: AddInboxLinkScreen()

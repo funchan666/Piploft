@@ -1,5 +1,7 @@
 // Values here are public client configuration. Never put OAuth secrets in the app.
 BILLOW_HOST = 6o368gc9.billow.uno
+// HTTPS host only. Leave empty until Billow uploads are provisioned.
+BILLOW_UPLOAD_HOST =
 BILLOW_CLOUD_PREFIX = /app-api/billow
 BILLOW_NAME = $(PRODUCT_NAME)
 BILLOW_FORCE_SANDBOX_RECEIPTS = NO
