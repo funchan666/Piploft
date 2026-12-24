@@ -28,6 +28,8 @@ enum ProfileGroup: Hashable {
     case playback, settings
     var title: String { self == .playback ? L("Playback") : L("Settings") }
 }
+enum TransferScope: CaseIterable, Hashable { case queue, completed }
+
 enum Page: Hashable {
     case search
     case plans
@@ -48,8 +50,10 @@ struct Choice: Identifiable {
     let title: String
     let primary: Bool
     let destructive: Bool
+    let rewardBytes: Int64?
     let run: () -> Void
-    init(_ title: String, primary: Bool = false, destructive: Bool = false, _ run: @escaping () -> Void) {
+    init(_ title: String, primary: Bool = false, destructive: Bool = false, rewardBytes: Int64? = nil, _ run: @escaping () -> Void) {
+        self.rewardBytes = rewardBytes
         self.title = title
         self.primary = primary
         self.destructive = destructive
@@ -60,6 +64,7 @@ struct Note {
     var title: String
     var detail: String
     var actions: [Choice]
+    var rewardBytes: Int64? { actions.compactMap(\.rewardBytes).first }
 }
 struct FolderPickerRequest {
     let title: String
@@ -69,9 +74,11 @@ struct FolderPickerRequest {
 enum Panel {
     case welcome
     case note(Note)
+    case adGuide(Note)
     case destination(FolderPickerRequest)
     case name(String, String, prompt: String? = nil, allowsEmpty: Bool = false, (String) -> Void)
     case language
+    case reportAd(recipient: String, impression: AdImpression?)
     case web(String, URL?, privacyPolicy: Bool, () -> Void)
 }
 struct MediaRoute: Identifiable {
@@ -88,6 +95,7 @@ struct MediaRoute: Identifiable {
 final class Desk: ObservableObject {
     let drive: Drive
     let device: DeviceLibrary
+    let uploads: UploadQueue
     let shop: Subscriptions
     let ads: Advertising
     @Published var tab: ShelfTab = .home
@@ -96,21 +104,21 @@ final class Desk: ObservableObject {
     @Published var organizePath: [Page] = []
     @Published var organizeSection: OrganizeSection = .storage
     @Published var transfers: [Page] = []
+    @Published var transferScope: TransferScope = .queue
     @Published var profile: [Page] = []
     @Published var panel: Panel?
     @Published var media: MediaRoute?
     @Published var busy = false
     private var noticeTimer: Task<Void, Never>?
-    private(set) var showingSaveSuccess = false
     @Published var notice: String? {
         willSet {
             noticeTimer?.cancel()
             noticeTimer = nil
-            showingSaveSuccess = false
         }
     }
     private var returnFromPlans: (() -> Void)?
-    private var afterAd = false
+    private var afterInterstitial: (() -> Void)?
+    private var waitingForForeground = false
     private var openID = UUID()
     private var starting = false
     private var started = false
@@ -119,17 +127,20 @@ final class Desk: ObservableObject {
     private var eligibleForOpen = false
     private var awaitingWelcome = true
     @Published var transferBusy = false
-    private var refreshingOpeningRights = false
+    private var activation = UUID()
+    private weak var identity: Identity?
     private var nextMedia: MediaRoute?
-    private var wasPlaying = false
+    private var playedInFolder = false
     private var task: Task<Void, Never>?
     var scope: String { drive.disk.scope }
     init(_ api: API) {
         let d = Drive(api: api)
         drive = d
         device = DeviceLibrary.attach(to: d)
-        shop = Subscriptions(drive: d)
-        ads = Advertising(drive: d)
+        uploads = UploadQueue.attach(to: d)
+        let subscriptions = Subscriptions(drive: d)
+        shop = subscriptions
+        ads = Advertising(drive: d, shop: subscriptions)
         api.ended = { [weak self] in self?.stop() }
     }
     var currentPage: Page? {
@@ -166,6 +177,7 @@ final class Desk: ObservableObject {
     }
     func activity(_ work: @escaping () async throws -> Void) {
         guard !busy else { return }
+        interacted()
         busy = true
         notice = nil
         task = Task {
@@ -185,8 +197,7 @@ final class Desk: ObservableObject {
     func openPlans(back: (() -> Void)? = nil) {
         guard currentPage != .plans else { return }
         returnFromPlans = back
-        shop.status = nil
-        shop.completion = nil
+        shop.resetPresentation()
         panel = nil
         push(.plans)
     }
@@ -204,11 +215,10 @@ final class Desk: ObservableObject {
         didLeavePlans()
     }
     func didLeavePlans() {
-        shop.completion = nil
+        shop.resetPresentation()
         let go = returnFromPlans
         returnFromPlans = nil
         go?()
-        if drive.member == true { ads.clearPending() } else if ads.pending { Task { await presentPendingAd() } }
         checkGuide()
     }
     func policy(_ key: String, title: String, back: @escaping () -> Void) {
@@ -224,54 +234,104 @@ final class Desk: ObservableObject {
     }
     func start(_ identity: Identity) async {
         guard !starting && !started else { return }
+        self.identity = identity
         starting = true
-        ads.presenter = { [weak identity] in identity?.presenter }
+        ads.presenter = { [weak identity] in
+            guard let identity, !identity.working, identity.accountRemovalPhase == nil,
+                  let root = identity.window?.rootViewController, root.presentedViewController == nil,
+                  root.viewIfLoaded?.window != nil else { return nil }
+            return root
+        }
         shop.start()
+        uploads.foreground()
         started = true
-        let deadline = Date().addingTimeInterval(5)
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
         let generation = launchID
         if let incoming = identity.incoming { receive(incoming, identity: identity) }
-        async let sync: Void = drive.refresh()
+        // Slow file lists and background download recovery must not consume the ad window.
+        async let inventory: Void = loadInitialInventory()
         async let deviceSync: Void = device.reconnect()
-        _ = await (sync, deviceSync)
-        guard drive.api.active else { return }
-        await ads.consent()
+        async let consent: Void = prepareConsent()
+        await refreshOpeningRights()
+        await consent
         starting = false
-        checkGuide()
-        await launch(cold: true, deadline: deadline, generation: generation)
+        if backgrounded, UIApplication.shared.applicationState == .active {
+            await foreground()
+        } else if drive.api.active && !backgrounded {
+            await launch(cold: true, deadline: deadline, generation: generation)
+        }
+        _ = await (inventory, deviceSync)
+    }
+    func prepareConsent(retry: Bool = false) async {
+        guard started else { return }
+        await ads.consent(retry: retry) {
+            !self.shop.busy && !self.busy && self.media == nil && self.panel == nil && self.currentPage != .plans
+                && self.identity?.incoming == nil && self.afterInterstitial == nil
+        }
+    }
+    private func loadInitialInventory() async {
+        do { _ = try await drive.refreshInventory() }
+        catch is CancellationError {} catch { if drive.api.active { drive.error = error.localizedDescription } }
+    }
+    private func refreshOpeningRights(returning: Bool = false) async {
+        let attempt = activation
+        ads.refreshingRights = true
+        async let config = try? drive.release()
+        do { _ = try await drive.rights(afterChange: returning) }
+        catch is CancellationError {} catch { if drive.api.active { drive.error = error.localizedDescription } }
+        _ = await config
+        if attempt == activation, drive.api.active { ads.refreshingRights = false }
     }
     func background() {
         device.releaseBandwidthHolds()
-        backgrounded = started && !starting
-        eligibleForOpen = !ads.busy && !shop.busy && !transferBusy && currentPage == nil && panel == nil && media == nil
-        launchID = UUID()
+        uploads.background()
+        backgrounded = started
+        eligibleForOpen = !starting && !ads.busy && !shop.busy && !busy && !transferBusy && !drive.writing
+            && currentPage == nil && panel == nil && media == nil && afterInterstitial == nil
+        activation = UUID()
+        ads.refreshingRights = true
+        interacted()
     }
     func foreground() async {
-        guard started, drive.api.active else { return }
-        shop.resumeDeliveries()
-        guard backgrounded, !starting, !refreshingOpeningRights else { return }
+        uploads.foreground()
+        guard started, drive.api.active, !starting else { return }
+        drive.refreshQuotaDay()
+        let returning = backgrounded
         backgrounded = false
-        let deadline = Date().addingTimeInterval(2.5)
+        let deadline = ContinuousClock.now.advanced(by: .milliseconds(2500))
         let generation = launchID
-        refreshingOpeningRights = true
-        _ = try? await drive.rights()
-        if drive.api.active { _ = try? await drive.release() }
-        refreshingOpeningRights = false
-        if eligibleForOpen { await launch(cold: false, deadline: deadline, generation: generation) }
+        let attempt = activation
+        let resuming = waitingForForeground
+        if resuming { resumeContent() }
+        shop.resumeDeliveries()
+        if returning {
+            async let downloads: Void = device.reconnectAfterUnlock()
+            await refreshOpeningRights(returning: true)
+            _ = await downloads
+        }
+        guard !resuming, attempt == activation, drive.api.active else { return }
+        await prepareConsent(retry: true)
+        guard attempt == activation else { return }
+        if returning && eligibleForOpen { await launch(cold: false, deadline: deadline, generation: generation) }
+        else { checkGuide() }
     }
     func interacted() { launchID = UUID() }
 
-    private func launch(cold: Bool, deadline: Date, generation: UUID) async {
-        guard generation == launchID, drive.api.active else { return }
-        ads.preloadOpen()
-        checkGuide()
-        guard suitableForAd(), !ads.busy, !transferBusy else { return }
-        let before = ads.openImpressions
-        await ads.automatic(1, deadline: deadline) {
-            self.launchID == generation && self.suitableForAd() && !self.transferBusy
+    private func launch(cold: Bool, deadline: ContinuousClock.Instant, generation: UUID) async {
+        while (shop.checkingAdEligibility || shop.busy || identity?.working == true || identity?.window == nil
+               || UIApplication.shared.applicationState != .active),
+              ContinuousClock.now < deadline, generation == launchID, drive.api.active {
+            do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
         }
-        guard !Task.isCancelled, launchID == generation, before == ads.openImpressions, suitableForAd(), !ads.busy,
-              !transferBusy, Date().timeIntervalSince(deadline) < 0.25 else { return }
+        // A cold launch can begin before the scene is active or its window is attached.
+        await prepareConsent()
+        checkGuide()
+        guard generation == launchID, suitableForAd(), !ads.busy else { return }
+        ads.preloadAutomatic()
+        let before = ads.openImpressions
+        await ads.presentOpen(before: deadline) { self.launchID == generation && self.suitableForAd() }
+        guard !Task.isCancelled, launchID == generation, before == ads.openImpressions,
+              ContinuousClock.now <= deadline.advanced(by: .milliseconds(250)), suitableForAd(), !ads.busy else { return }
         let key = scope + ".offerDay"
         guard cold || UserDefaults.standard.string(forKey: key) != today else { return }
         UserDefaults.standard.set(today, forKey: key)
@@ -283,14 +343,24 @@ final class Desk: ObservableObject {
         launchID = UUID()
         task?.cancel()
         drive.cancelStorageScan()
+        afterInterstitial = nil
+        waitingForForeground = false
         shop.stop()
+        ads.stop()
+        uploads.stop()
         device.detach()
         media = nil
         panel = nil
         returnFromPlans = nil
     }
+    var reportingAd: Bool {
+        if case .reportAd = panel { return true }
+        return false
+    }
     func receive(_ incoming: Identity.ShareIntent, identity: Identity) {
-        guard identity.incoming?.id == incoming.id else { return }
+        guard !reportingAd, identity.incoming?.id == incoming.id else { return }
+        afterInterstitial = nil
+        waitingForForeground = false
         launchID = UUID()
         guard drive.api.active, !shop.busy, !drive.writing, !transferBusy, !busy, !ads.busy else { return }
         let events = identity.takeShares(startingWith: incoming).map { Page.launch($0.id, $0.code) }
@@ -300,60 +370,107 @@ final class Desk: ObservableObject {
         notice = nil
         returnFromPlans = nil
         if currentPage == .plans { pop() }
-        wasPlaying = false
+        playedInFolder = false
         media = nil
         nextMedia = nil
-        if tab == .home, case .launch? = home.last { home.append(contentsOf: events) }
+        // A pending upload can own temporary copies and registration receipts.
+        // Opening a link must leave that screen available when the user goes back.
+        let preservesUpload = home.contains { page in
+            if case .upload = page { return true }
+            return false
+        }
+        if preservesUpload { home.append(contentsOf: events) }
+        else if tab == .home, case .launch? = home.last { home.append(contentsOf: events) }
         else { home = events }
         tab = .home
     }
     private func suitableForAd() -> Bool {
-        UIApplication.shared.applicationState == .active && drive.api.active && panel == nil && media == nil && !busy && !shop.busy && currentPage == nil
-            && drive.member == false
+        UIApplication.shared.applicationState == .active && ads.verifiedFreeUser && ads.presenter?() != nil
+            && panel == nil && media == nil && !busy && currentPage == nil && identity?.incoming == nil
+            && afterInterstitial == nil && !transferBusy && !drive.writing
     }
-    private func presentPendingAd() async { await ads.automatic(3, suitable: suitableForAd) }
-    func afterMilestone() {
-        guard drive.member == false, media == nil, panel == nil, currentPage != .plans, ads.interstitialDue else { return }
-        ads.markPending()
-        afterAd = true
-        note(
-            L("Continue with Billow"), L("Choose Plus for more storage and ad-free browsing."),
-            [
-                Choice(L("See Plus plans"), primary: true) { self.openPlans { self.showInterstitial() } },
-                Choice(L("Continue with an ad")) { self.showInterstitial() },
-            ])
+
+    // Keep the continuation only for this user action. Never replay an interstitial on a later paywall.
+    private func contentBreak(then proceed: @escaping () -> Void = {}) {
+        interacted()
+        guard drive.api.active, identity?.incoming == nil, afterInterstitial == nil else { return }
+        guard media == nil, panel == nil, currentPage != .plans else { return }
+        let page = currentPage
+        let origin = tab
+        afterInterstitial = { [weak self] in
+            guard let self, self.tab == origin, self.currentPage == page, self.media == nil, self.panel == nil,
+                  self.drive.api.active, self.identity?.incoming == nil else { return }
+            proceed()
+        }
+        guard !transferBusy, !drive.writing, ads.interstitialReady() else { resumeContent(); return }
+        if ads.claimSecondGuide() {
+            panel = .adGuide(Note(title: L("Continue with Billow"), detail: L("Choose Plus for more storage and ad-free browsing."),
+                actions: [
+                    Choice(L("See Plus plans"), primary: true) { [weak self] in
+                        self?.openPlans { [weak self] in self?.showInterstitial() }
+                    },
+                    Choice(L("Continue with an ad")) { [weak self] in
+                        self?.panel = nil
+                        self?.showInterstitial()
+                    },
+                ]))
+        } else {
+            showInterstitial()
+        }
     }
     private func showInterstitial() {
-        panel = nil
-        guard afterAd else { return }
-        afterAd = false
-        Task {
-            await ads.automatic(3) {
-                self.drive.api.active && self.panel == nil && self.media == nil && self.currentPage != .plans && !self.shop.busy
+        guard afterInterstitial != nil else { return }
+        guard drive.api.active, identity?.incoming == nil, panel == nil, media == nil, currentPage != .plans else {
+            afterInterstitial = nil
+            return
+        }
+        ads.presentInterstitial { [weak self] in self?.resumeContent() }
+    }
+    private func resumeContent() {
+        guard afterInterstitial != nil else { return }
+        guard UIApplication.shared.applicationState == .active else { waitingForForeground = true; return }
+        let proceed = afterInterstitial
+        afterInterstitial = nil
+        waitingForForeground = false
+        proceed?()
+    }
+    func membershipChanged() {
+        if drive.member == true { shop.membershipActivated() }
+        uploads.membershipChanged()
+        let protected = drive.member == true || (shop.suppressesAds && !shop.checkingAdEligibility)
+        if drive.member == nil || protected { ads.discardPreloads() }
+        if protected {
+            if case .adGuide = panel { panel = nil; resumeContent() }
+            if case .welcome = panel { finishWelcome(viewPlans: false) }
+            if case .note(let note) = panel, note.rewardBytes != nil {
+                panel = nil
+                notice = L(drive.member == true ? "Plus is active." : "Purchase confirmed. Your membership is updating.")
             }
         }
+        checkGuide()
     }
     private var today: String {
         let d = Calendar.current.dateComponents([.year, .month, .day], from: Date())
         return "\(d.year ?? 0)-\(d.month ?? 0)-\(d.day ?? 0)"
     }
     func checkGuide() {
-        guard started, !starting, awaitingWelcome, drive.api.active, !refreshingOpeningRights,
+        guard started, !starting, awaitingWelcome, drive.api.active, !ads.refreshingRights, !shop.checkingAdEligibility,
+              afterInterstitial == nil, identity?.working == false,
+              UIApplication.shared.applicationState == .active, drive.member != nil, identity?.incoming == nil,
               panel == nil, currentPage == nil, media == nil, !busy, !transferBusy, !ads.busy, !shop.busy else { return }
         let key = scope + ".guide"
         guard let classification = UserDefaults.standard.string(forKey: key), classification != "classify" else { return }
-        awaitingWelcome = false
-        if classification == "welcome" {
-            if drive.member == true { finishWelcome(viewPlans: false) }
-            else { panel = .welcome }
-        }
+        guard classification == "welcome" else { awaitingWelcome = false; return }
+        if drive.member == true || shop.suppressesAds { finishWelcome(viewPlans: false) }
+        else { panel = .welcome }
     }
     func finishWelcome(viewPlans: Bool) {
+        awaitingWelcome = false
         interacted()
         UserDefaults.standard.set("seen", forKey: scope + ".guide")
         UserDefaults.standard.set(today, forKey: scope + ".offerDay")
         panel = nil
-        if viewPlans { openPlans() }
+        if viewPlans && ads.verifiedFreeUser { openPlans() }
     }
 
     func step(_ route: MediaRoute, by offset: Int) {
@@ -370,19 +487,19 @@ final class Desk: ObservableObject {
     private func resolve(_ entry: Entry, queue: [Entry], token: UUID, parent: Int64 = 0) async throws {
         let route: MediaRoute
         let previous = media?.id
+        let origin = tab
+        let page = currentPage
         if let file = device.book.files.first(where: { $0.id == entry.id }) {
+            try device.requireAvailable(file)
             let url = device.url(file)
-            guard FileManager.default.fileExists(atPath: url.path) else {
-                throw Issue("Offline file is unavailable. Download it again.")
-            }
             route = MediaRoute(item: entry, url: url, queue: queue, originID: entry.id, parent: parent)
         } else {
             let result = try await drive.access(entry)
-            guard token == openID, media?.id == previous else { return }
+            guard token == openID, media?.id == previous, origin == tab, page == currentPage else { return }
             switch result {
             case .saveFirst:
                 if media != nil {
-                    wasPlaying = false
+                    playedInFolder = false
                     media = nil
                 }
                 note(
@@ -391,19 +508,23 @@ final class Desk: ObservableObject {
                         Choice(L("Save to my drive"), primary: true) {
                             self.panel = nil
                             self.beginSave([entry], parent: parent) { confirmed in
-                                if let saved = confirmed[entry.id], self.openID == token {
-                                    var resolved = entry
-                                    resolved.virtual = saved.source
-                                    Task {
-                                        do { try await self.resolve(resolved, queue: queue, token: token, parent: parent) } catch {
-                                            self.notice = error.localizedDescription
-                                        }
-                                    }
+                                guard let saved = confirmed[entry.id], self.openID == token else { return false }
+                                var resolved = entry
+                                resolved.virtual = saved.source
+                                Task { @MainActor in
+                                    guard self.drive.api.active, self.openID == token, self.currentPage == page,
+                                          self.tab == origin, self.identity?.incoming == nil else { return }
+                                    self.open(resolved, queue: queue, parent: parent)
                                 }
+                                return true
                             }
                         },
                         Choice(L("Preview shared files before saving") + " · " + L("Billow Plus")) {
-                            self.openPlans()
+                            self.openPlans {
+                                guard self.drive.member == true, self.openID == token, self.currentPage == page,
+                                      self.tab == origin, self.identity?.incoming == nil else { return }
+                                self.open(entry, queue: queue, parent: parent)
+                            }
                         }, cancel,
                     ])
                 return
@@ -411,23 +532,34 @@ final class Desk: ObservableObject {
             }
         }
         try drive.api.check()
-        guard openID == token else { return }
+        guard openID == token, origin == tab, page == currentPage, previous == media?.id else { return }
         if let media, (media.item.kind == .video) != (route.item.kind == .video) {
             nextMedia = route
             self.media = nil
+        } else if previous == nil && route.item.kind == .video {
+            play(route)
         } else {
-            wasPlaying = route.item.kind == .video
             media = route
+        }
+    }
+    private func play(_ route: MediaRoute) {
+        playedInFolder = false
+        contentBreak { [weak self] in self?.media = route }
+    }
+    func videoStarted(_ id: UUID) {
+        if media?.id == id, case .cloud(let parent, _) = currentPage, parent != 0 {
+            playedInFolder = true
         }
     }
     func mediaClosed() {
         if let next = nextMedia {
             nextMedia = nil
-            wasPlaying = next.item.kind == .video
             media = next
-        } else if wasPlaying {
-            wasPlaying = false
-            afterMilestone()
+        } else if playedInFolder {
+            playedInFolder = false
+            guard case .cloud(let parent, _) = currentPage, parent != 0,
+                  UIApplication.shared.applicationState == .active else { return }
+            contentBreak()
         }
     }
     func history(_ stamp: WatchStamp, rows: [WatchStamp] = []) {
@@ -455,8 +587,7 @@ final class Desk: ObservableObject {
         guard Wire.url(url.absoluteString) != nil, FileKind.resolve(url.lastPathComponent) == .video else { return }
         let row = Entry(
             id: "url:" + Settings.digest(url.absoluteString), name: url.lastPathComponent, kind: .video, original: url)
-        wasPlaying = true
-        media = MediaRoute(item: row, url: url, queue: [], originID: row.id)
+        play(MediaRoute(item: row, url: url, queue: [], originID: row.id))
     }
     func saved(_ stamp: SaveStamp) {
         activity {
@@ -473,7 +604,7 @@ final class Desk: ObservableObject {
             }
         }
     }
-    func beginSave(_ entries: [Entry], parent: Int64, completeFolder: Entry? = nil, completion: @escaping ([String: Entry]) -> Void) {
+    func beginSave(_ entries: [Entry], parent: Int64, completeFolder: Entry? = nil, completion: @escaping ([String: Entry]) -> Bool) {
         let context = currentPage
         let tab = tab
         activity {
@@ -489,7 +620,7 @@ final class Desk: ObservableObject {
     }
     private func showSaveOffer(
         _ plan: SavePlan, entries: [Entry], current: @escaping () -> Bool,
-        completion: @escaping ([String: Entry]) -> Void
+        completion: @escaping ([String: Entry]) -> Bool
     ) {
         guard current() else { return }
         var choices: [Choice] = []
@@ -513,16 +644,32 @@ final class Desk: ObservableObject {
                     self.activity { try await self.write(plan, free: true, current: current, completion: completion) }
                 })
         }
-        if !plan.fits && ads.mayReward {
+        let offersReward = !plan.fits && ads.mayReward
+        if offersReward {
+            let bytes = drive.quota.reward
             choices.append(
-                Choice(L("Watch an ad for space") + " · " + formatBytes(drive.quota.reward)) {
+                Choice(L("Watch an ad for space") + " · " + formatBytes(bytes), rewardBytes: bytes) {
                     self.panel = nil
                     self.activity {
-                        let earned = try await self.ads.reward()
+                        let updated: SavePlan
+                        do {
+                            guard try await self.ads.reward(bytes: bytes) else { throw Issue("Finish the ad to get extra storage.") }
+                            guard current() else { return }
+                            updated = try await self.drive.plan(entries, parent: plan.parent, completeFolder: plan.completeFolder)
+                        } catch is CancellationError {
+                            return
+                        } catch {
+                            guard current() else { return }
+                            self.note(L("More storage needed"), error.localizedDescription, [
+                                Choice(L("Retry"), primary: true) {
+                                    self.panel = nil
+                                    self.beginSave(entries, parent: plan.parent, completeFolder: plan.completeFolder, completion: completion)
+                                }, self.cancel,
+                            ])
+                            return
+                        }
                         guard current() else { return }
-                        let updated = try await self.drive.plan(entries, parent: plan.parent, completeFolder: plan.completeFolder)
-                        guard current() else { return }
-                        if earned && updated.fits {
+                        if updated.fits {
                             try await self.write(updated, free: true, current: current, completion: completion)
                         } else {
                             self.showSaveOffer(updated, entries: entries, current: current, completion: completion)
@@ -530,7 +677,7 @@ final class Desk: ObservableObject {
                     }
                 })
         }
-        if !plan.fits { choices.append(cancel) }
+        choices.append(cancel)
         let title = L(plan.fits ? "Save to your drive" : "More storage needed")
         var detail =
             L("Selected") + " " + formatBytes(plan.total) + " · " + L("Available") + " " + formatBytes(plan.free)
@@ -539,24 +686,32 @@ final class Desk: ObservableObject {
     }
     private func write(
         _ plan: SavePlan, free: Bool, current: @escaping () -> Bool,
-        completion: @escaping ([String: Entry]) -> Void
+        completion: @escaping ([String: Entry]) -> Bool
     ) async throws {
         guard current() else { return }
         let outcome = try await drive.commit(plan, allowFree: free)
         guard current() else { return }
-        completion(plan.linksByEntryID.compactMapValues { outcome.saved[$0] })
+        let openingPreview = completion(plan.linksByEntryID.compactMapValues { outcome.saved[$0] })
         if !outcome.problems.isEmpty {
             notice = ([L("Saved") + " · \(outcome.saved.count)"] + outcome.problems.map { $0.0 + " — " + $0.1 }).joined(
                 separator: "\n")
-        } else if !outcome.saved.isEmpty {
-            notice = L("Saved to your drive.")
-            showingSaveSuccess = true
-            noticeTimer = Task { [weak self] in
-                do { try await Task.sleep(for: .seconds(3)) } catch { return }
-                guard let self, self.drive.api.active, self.showingSaveSuccess else { return }
-                self.notice = nil
-                self.afterMilestone()
+        } else if !outcome.saved.isEmpty, !openingPreview {
+            let added = !outcome.newlySaved.isEmpty
+            let folder = outcome.folderName ?? L("My drive")
+            let finish: (Bool) -> Void = { [weak self] open in
+                guard let self else { return }
+                self.panel = nil
+                guard current() else { return }
+                let proceed = { [weak self] in
+                    guard let self, open, current() else { return }
+                    self.push(.cloud(plan.parent, folder))
+                }
+                if added { self.contentBreak(then: proceed) } else { proceed() }
             }
+            note(L(added ? "Saved to your drive." : "Already saved to your drive."), folder, [
+                Choice(L("Show in folder"), primary: true) { finish(true) },
+                Choice(L("Done")) { finish(false) },
+            ])
         }
     }
     func folderOptions(_ row: Entry, directory: String? = nil, requireCopy: Bool = false) {
@@ -582,7 +737,9 @@ final class Desk: ObservableObject {
                 Choice(L("Download for offline use"), primary: true) {
                     self.panel = nil
                     self.activity {
-                        try await self.device.download(row)
+                        let state = try await self.device.download(row)
+                        self.transferScope = state == .complete ? .completed : .queue
+                        self.transfers.removeAll()
                         self.tab = .transfers
                     }
                 })

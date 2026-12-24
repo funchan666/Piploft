@@ -125,7 +125,9 @@ final class Identity: NSObject, ObservableObject {
     private var pendingRestore: Credentials?
     private var pendingClearKey: String { Settings.namespace + ".clearSession" }
     private func clearCredentials() throws {
+        let previous = api?.session ?? (try? Vault.read(Credentials.self, name: "session"))
         try Vault.remove("session")
+        BackgroundSessions.endLogin(previous)
         pendingRestore = nil
         UserDefaults.standard.removeObject(forKey: pendingClearKey)
     }
@@ -232,18 +234,21 @@ final class Identity: NSObject, ObservableObject {
                 if let expiry = restored.expires, expiry <= Date() {
                     throw Issue("We couldn’t reconnect to your account. Try again in a moment.")
                 }
+                UploadQueue.loginRestored(restored)
                 install(restored)
             } catch is ReauthorizationRequired {
+                BackgroundSessions.endLogin(saved)
                 recovery = .authorizationRequired
                 message = L("Please sign in again.")
             } catch let error as Rejection where error.deniedAccess {
+                BackgroundSessions.endLogin(saved)
                 recovery = .accessDenied
                 message = L("Please sign in again.")
             } catch {
                 if let error = error as? URLError,
                    [.notConnectedToInternet, .networkConnectionLost, .timedOut, .cannotFindHost, .cannotConnectToHost]
                     .contains(error.code) {
-                    offlineSession = saved
+                    if let saved, !UploadQueue.revoked(saved) { offlineSession = saved }
                 }
                 recovery = .retryable
                 message = saved == nil ? error.localizedDescription : L("We couldn’t reconnect to your account. Try again in a moment.")
@@ -323,6 +328,7 @@ final class Identity: NSObject, ObservableObject {
                 return
             }
             UserDefaults.standard.set(true, forKey: pendingClearKey)
+            BackgroundSessions.endLogin(api?.session)
         }
         endSession(expired: expired)
     }
@@ -333,10 +339,13 @@ final class Identity: NSObject, ObservableObject {
         try await Task.sleep(for: .milliseconds(500))
         guard api === client else { return }
         try clearCredentials()
+        // Shut down refresh and payment work before it can re-persist the cleared session.
+        client.end()
         accountRemovalPhase = .complete
         UIAccessibility.post(notification: .announcement, argument: L("Account removed from this device."))
         // Once local credentials have been removed, always finish exiting this session.
-        try? await Task.sleep(for: .milliseconds(1200))
+        // Ending the Desk cancels its own action. Keep only the success message alive.
+        _ = await Task { try? await Task.sleep(for: .milliseconds(1200)) }.value
         if api === client { endSession(expired: false) }
     }
     private func endSession(expired: Bool) {
@@ -494,7 +503,7 @@ final class Identity: NSObject, ObservableObject {
         try Vault.put(session, name: "session")
         let guideKey = session.scope + ".guide"
         if UserDefaults.standard.string(forKey: guideKey) == nil {
-            let flag = Wire.bool(row["isNewUser"] ?? row["newUser"] ?? row["isNew"])
+            let flag = Wire.newUserFlag(row)
             let classification = flag == true ? "welcome" : (flag == false ? "seen" : "classify")
             UserDefaults.standard.set(classification, forKey: guideKey)
             UserDefaults.standard.set(loginStarted, forKey: session.scope + ".firstAuth")

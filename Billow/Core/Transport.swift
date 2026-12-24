@@ -87,6 +87,14 @@ enum Wire {
         return s
     }
     static func count(_ v: Any?) -> Int64? { string(v).flatMap(Int64.init).flatMap { $0 >= 0 ? $0 : nil } }
+    // File sizes may arrive as decimal strings. Accept only whole bytes without rounding.
+    static func fileBytes(_ value: Any?) -> Int64? {
+        guard let text = string(value) else { return nil }
+        let parts = text.split(separator: ".", maxSplits: 1, omittingEmptySubsequences: false)
+        guard let whole = parts.first, let bytes = Int64(whole), bytes >= 0,
+              parts.count == 1 || (!parts[1].isEmpty && parts[1].allSatisfy({ $0 == "0" })) else { return nil }
+        return bytes
+    }
     static func bool(_ v: Any?) -> Bool? {
         if let n = v as? NSNumber, CFGetTypeID(n) == CFBooleanGetTypeID() { return n.boolValue }
         switch string(v)?.lowercased() {
@@ -94,6 +102,18 @@ enum Wire {
         case "0", "false": return false
         default: return nil
         }
+    }
+    static func newUserFlag(_ object: Object) -> Bool? {
+        bool(object["isNewUser"]) ?? bool(object["newUser"]) ?? bool(object["isNew"])
+    }
+    static func releaseField(_ value: Any?) -> Any? {
+        guard let text = value as? String else { return value }
+        return try? JSONSerialization.jsonObject(with: Data(text.utf8))
+    }
+    static func quotaCount(_ value: Any?) -> Int64? {
+        if let count = count(value) { return count }
+        guard let raw = string(value), let n = Double(raw), n.isFinite, n >= 0 else { return nil }
+        return Int64(exactly: n)
     }
     static func strictBool(_ v: Any?) -> Bool? {
         guard let n = v as? NSNumber, CFGetTypeID(n) == CFBooleanGetTypeID() else { return nil }
@@ -263,6 +283,9 @@ final class API {
                 }
             }
             throw Rejection(code: 401, message: L("The request failed. Try again."), httpStatus: http.statusCode)
+        }
+        if upload, (200..<500).contains(http.statusCode), Wire.string(envelope?["reason"]) == "UPLOAD_LIMIT" {
+            throw TransferRestriction.upload
         }
         let apple = path == Self.refreshPath || path == Settings.cloud("auth/apple-login")
         let success = code == 0 || (apple && code == 200)

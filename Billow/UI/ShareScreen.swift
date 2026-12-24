@@ -221,6 +221,7 @@ struct ShareScreen: View {
             let whole = loaded && captured.count == rows.count && root?.kind == .folder ? root : nil
             desk.beginSave(captured, parent: target, completeFolder: whole) { confirmed in
                 for row in captured where confirmed[row.id] != nil { unchecked.insert(row.id) }
+                return false
             }
         }.buttonStyle(BillowButton(primary: true)).disabled(choices.isEmpty || problem != nil || loading)
     }

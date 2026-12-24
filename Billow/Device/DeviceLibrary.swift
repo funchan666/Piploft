@@ -3,16 +3,74 @@ import Foundation
 import Photos
 import SwiftUI
 
+// Coordinate Files/iCloud reads away from the main actor. Each importer owns only
+// the temporary directory returned here, never the provider's original URL.
+enum FileImport {
+    static func stage(_ original: URL, forUpload: Bool) async throws -> URL {
+        try Task.checkCancellation()
+        let scoped = original.startAccessingSecurityScopedResource()
+        defer { if scoped { original.stopAccessingSecurityScopedResource() } }
+        guard original.isFileURL, !["", ".", "..", "/"].contains(original.lastPathComponent) else {
+            throw Issue("Select a file to import.")
+        }
+        let fm = FileManager.default
+        let directory = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        do {
+            let copy = directory.appendingPathComponent(original.lastPathComponent)
+            var coordinationError: NSError?
+            var copyError: Error?
+            NSFileCoordinator().coordinate(readingItemAt: original, options: [], error: &coordinationError) { local in
+                do {
+                    let values = try local.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+                    guard values.isRegularFile == true else { throw Issue("Select a file to import.") }
+                    if forUpload, let size = values.fileSize, size <= 0 || size > TransferLimits.partSize * TransferLimits.maxParts {
+                        throw UploadFailure.invalidFile
+                    }
+                    try fm.copyItem(at: local, to: copy)
+                } catch { copyError = error }
+            }
+            if let failure = coordinationError { throw failure }
+            if let failure = copyError { throw failure }
+            try Task.checkCancellation()
+            return copy
+        } catch {
+            try? fm.removeItem(at: directory)
+            throw error
+        }
+    }
+}
+
+// Clearing transfer history does not delete an offline file. Keep just enough
+// identity to find that same copy again, without retaining a signed URL.
+struct DownloadOrigin: Codable, Equatable {
+    let node: Int64
+    let source: String?
+    let name: String
+    let created: Date?
+    let size: Int64?
+
+    init?(_ entry: Entry) {
+        guard let node = entry.node else { return nil }
+        self.node = node
+        source = entry.source
+        name = entry.name
+        created = entry.created
+        size = entry.size
+    }
+}
+
 struct DeviceFile: Codable, Identifiable {
     var entry: Entry
     let path: String
     let package: Bool
     var favorite = false
+    var origin: DownloadOrigin?
     var id: String { entry.id }
 }
 
 struct Transfer: Codable, Identifiable {
-    enum State: String, Codable { case active, failed, complete }
+    enum State: String, Codable { case active, paused, failed, complete }
     let id: UUID
     let source: Entry
     var attempt: UUID
@@ -24,11 +82,36 @@ struct Transfer: Codable, Identifiable {
     var problem: String?
     var packagePath: String?
     var streamFinished: Bool?
+
+    // Optional so queues written by earlier versions still decode.
+    enum FollowUp: String, Codable { case refresh, playlist, resume, remoteStream }
+    var login: UUID?
+    var checkpoint: DownloadCheckpoint?
+    var whole: Bool?
+    var resumedPackage: Bool?
+    var restarted: Bool?
+    var retryWhenConnected: Bool?
+    var requestedAt: Date?
+    var plusUntil: Date?
+    var followUp: FollowUp?
+    var rejected: Set<URL>?
+    var address: URL? { fraction != nil ? source.stream ?? source.original : source.original ?? source.stream }
+    var filename: String {
+        let ext = (source.name as NSString).pathExtension
+        return ext.isEmpty || ext.utf8.count > 200 ? attempt.uuidString : attempt.uuidString + "." + ext
+    }
+    func acceptsFileSize(_ count: Int64) -> Bool {
+        guard count > 0 else { return false }
+        // A transcoded stream need not have the original object's byte count.
+        guard let size = source.size, size > 0, address != source.stream else { return true }
+        return size == count
+    }
 }
 
 struct DeviceIndex: Codable {
     var files: [DeviceFile] = []
     var transfers: [Transfer] = []
+    var nextBackgroundPart: Date?
 }
 
 private enum OfflineStream {
@@ -66,7 +149,10 @@ private enum TransferEvent {
     case fraction(UUID, Double)
     case missingFile(UUID)
     case playlist(UUID, URL)
-    case ordinary(UUID, String)
+    case ordinary(UUID)
+    case slice(UUID, DownloadSlice)
+    case whole(UUID)
+    case interrupted(UUID, String, Bool)
     case package(UUID, String)
     case finish(UUID)
     case failure(UUID, String)
@@ -76,13 +162,26 @@ private final class TransferDelegate: NSObject, URLSessionDownloadDelegate, AVAs
 {
     // Both sessions deliver on the main serial delegate queue. Only HLS tasks use this map.
     private var earlyLocations: [Int: String] = [:]
+    private var results: [UUID: TransferEvent] = [:]
     let directory: URL
+    let transfer: @MainActor (UUID) -> Transfer?
     let deliver: @MainActor (TransferEvent) -> Void
-    init(directory: URL, deliver: @escaping @MainActor (TransferEvent) -> Void) {
+    let drained: @MainActor (String) -> Void
+    init(directory: URL, transfer: @escaping @MainActor (UUID) -> Transfer?,
+         drained: @escaping @MainActor (String) -> Void, deliver: @escaping @MainActor (TransferEvent) -> Void) {
+        self.drained = drained
         self.directory = directory
+        self.transfer = transfer
         self.deliver = deliver
     }
-    private func post(_ event: TransferEvent) { DispatchQueue.main.async { self.deliver(event) } }
+    // Serialize delivery with reconnect() on the main delegate queue. A staged file
+    // still awaiting its terminal callback is not an interrupted download.
+    @MainActor func awaitingCompletion(_ id: UUID) -> Bool { results[id] != nil }
+    @MainActor func bindPackage(_ task: AVAssetDownloadTask, to id: UUID) {
+        // AVFoundation may announce a location before we can set taskDescription.
+        if let path = earlyLocations.removeValue(forKey: task.taskIdentifier) { deliver(.package(id, path)) }
+    }
+    private func post(_ event: TransferEvent) { MainActor.assumeIsolated { self.deliver(event) } }
     private func attempt(_ task: URLSessionTask) -> UUID? { task.taskDescription.flatMap(UUID.init(uuidString:)) }
     func urlSession(
         _ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64,
@@ -93,37 +192,51 @@ private final class TransferDelegate: NSObject, URLSessionDownloadDelegate, AVAs
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
         guard let id = attempt(downloadTask) else { return }
         do {
-            guard let http = downloadTask.response as? HTTPURLResponse, http.url?.scheme?.lowercased() == "https" else {
-                throw Issue("The download did not return a complete file.")
-            }
-            if [404, 410].contains(http.statusCode) {
-                post(.missingFile(id))
-                return
-            }
-            guard [200, 206].contains(http.statusCode) else {
-                throw Issue("The download did not return a complete file.")
-            }
-            if http.statusCode == 206 {
-                guard let count = try location.resourceValues(forKeys: [.fileSizeKey]).fileSize, count > 0,
-                    http.value(forHTTPHeaderField: "Content-Range")?.lowercased() == "bytes 0-\(count-1)/\(count)"
-                else {
-                    throw Issue("The download did not return a complete file.")
-                }
-            }
-            // Signed CDN URLs may have neither a playlist extension nor an HLS content type.
+            results[id] = try stage(downloadTask, id: id, location: location)
+        } catch { results[id] = .failure(id, error.localizedDescription) }
+    }
+
+    // The URLSession temporary file disappears as soon as this delegate callback returns.
+    // Stage only a complete response. Publish it after didCompleteWithError succeeds.
+    private func stage(_ task: URLSessionDownloadTask, id: UUID, location: URL) throws -> TransferEvent {
+        let incomplete = Issue("The download did not return a complete file.")
+        guard let http = task.response as? HTTPURLResponse, let url = http.url, url.scheme?.lowercased() == "https"
+        else { throw incomplete }
+        guard let row = MainActor.assumeIsolated({ self.transfer(id) }) else { throw Issue.changed }
+        if row.whole == false, [400, 416].contains(http.statusCode) { return .whole(id) }
+        if [401, 403, 404, 410].contains(http.statusCode) { return .missingFile(id) }
+        guard let count = try location.resourceValues(forKeys: [.fileSizeKey]).fileSize else { throw incomplete }
+        let response = try DownloadCheckpoint.validate(http, length: Int64(count), previous: row.checkpoint,
+                                                       whole: row.whole != false)
+        // A middle slice is binary data; only sniff the beginning of a representation.
+        if row.checkpoint == nil || http.statusCode == 200 {
             let handle = try FileHandle(forReadingFrom: location)
             defer { try? handle.close() }
-            let prefix = try handle.read(upToCount: 7)
-            if http.mimeType?.lowercased().contains("mpegurl") == true || prefix == Data("#EXTM3U".utf8) {
-                guard let url = http.url else { throw Issue.invalid }
-                post(.playlist(id, url))
-                return
+            let prefix = String(decoding: try handle.read(upToCount: 128) ?? Data(), as: UTF8.self)
+                .trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{feff}"))).lowercased()
+            let type = http.mimeType?.lowercased() ?? ""
+            if prefix.hasPrefix("#extm3u") || type.contains("mpegurl") { return .playlist(id, url) }
+            let errorPage = type == "text/html" || type == "application/json" || type.hasSuffix("+json")
+                || prefix.hasPrefix("<html") || prefix.hasPrefix("<!doctype html") || prefix.hasPrefix("<error")
+                || prefix.hasPrefix("{") || prefix.hasPrefix("[")
+            let xmlError = prefix.hasPrefix("<?xml") && (prefix.contains("<error") || row.source.kind == .video)
+            if (row.source.kind == .video || row.source.kind == .image) && (errorPage || xmlError) {
+                return .missingFile(id)
             }
+        }
+        switch response {
+        case .requestWhole: return .whole(id)
+        case .segment(let checkpoint):
+            guard row.acceptsFileSize(checkpoint.total) else { return .missingFile(id) }
+            let slice = try DownloadSlice.stage(location, attempt: id, directory: directory,
+                                                previous: row.checkpoint?.offset ?? 0, checkpoint: checkpoint)
+            return .slice(id, slice)
+        case .complete:
+            guard row.acceptsFileSize(Int64(count)) else { return .missingFile(id) }
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            let file = directory.appendingPathComponent(id.uuidString)
-            try FileManager.default.moveItem(at: location, to: file)
-            post(.ordinary(id, file.lastPathComponent))
-        } catch { post(.failure(id, error.localizedDescription)) }
+            try FileManager.default.moveItem(at: location, to: directory.appendingPathComponent(id.uuidString))
+            return .ordinary(id)
+        }
     }
     func urlSession(
         _ session: URLSession, assetDownloadTask: AVAssetDownloadTask, didLoad timeRange: CMTimeRange,
@@ -153,24 +266,43 @@ private final class TransferDelegate: NSObject, URLSessionDownloadDelegate, AVAs
         let stream = task as? AVAssetDownloadTask
         let earlyPath = stream.flatMap { earlyLocations.removeValue(forKey: $0.taskIdentifier) }
         guard let id = attempt(task) else { return }
+        let result = results.removeValue(forKey: id)
+        if let earlyPath { post(.package(id, earlyPath)) }
+        else if let stream, stream.urlAsset.url.isFileURL,
+                MainActor.assumeIsolated({ self.transfer(id)?.packagePath == nil }) {
+            recordPackage(stream, at: stream.urlAsset.url)
+        }
         if let error {
-            post(.failure(id, error.localizedDescription))
-        } else if let stream {
-            if let earlyPath {
-                post(.package(id, earlyPath))
-            } else if stream.urlAsset.url.isFileURL {
-                recordPackage(stream, at: stream.urlAsset.url)
+            if case .ordinary? = result, MainActor.assumeIsolated({ self.transfer(id) }) != nil {
+                try? FileManager.default.removeItem(at: directory.appendingPathComponent(id.uuidString))
             }
+            if case .slice(_, let slice)? = result { try? FileManager.default.removeItem(at: slice.staged) }
+            if let network = error as? URLError,
+               [.cancelled, .networkConnectionLost, .notConnectedToInternet, .timedOut, .cannotConnectToHost,
+                .cannotFindHost, .dnsLookupFailed].contains(network.code) {
+                post(.interrupted(id, error.localizedDescription, network.code == .cancelled))
+            } else {
+                post(.failure(id, error.localizedDescription))
+            }
+        } else if let result {
+            post(result)
+        } else if stream != nil {
             post(.finish(id))
+        } else {
+            post(.failure(id, L("The download did not return a complete file.")))
         }
     }
     func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
-        if let id = session.configuration.identifier { DispatchQueue.main.async { BackgroundSessions.finish(id) } }
+        if let id = session.configuration.identifier { MainActor.assumeIsolated { self.drained(id) } }
     }
 }
 
 @MainActor
 final class BackgroundSessions: NSObject, UIApplicationDelegate {
+    static func endLogin(_ credentials: Credentials?) {
+        UploadQueue.endLogin(credentials)
+        DeviceLibrary.endLogin(credentials)
+    }
     static var callbacks: [String: () -> Void] = [:]
     static func finish(_ id: String) { callbacks.removeValue(forKey: id)?() }
     func application(
@@ -178,6 +310,7 @@ final class BackgroundSessions: NSObject, UIApplicationDelegate {
         completionHandler: @escaping () -> Void
     ) {
         Self.callbacks[identifier] = completionHandler
+        if identifier.hasPrefix("Billow."), UploadQueue.reconnectSession(identifier) { return }
         if !DeviceLibrary.reconnectSession(identifier) { Self.finish(identifier) }
     }
 }
@@ -192,161 +325,394 @@ final class DeviceLibrary: ObservableObject {
     @Published var error: String?
     private var readable = true
     private var detached = false
-    private var preparingStreams: Set<UUID> = []
-    private var meters: [UUID: Task<Void, Never>] = [:]
-    private var held: [UUID: URLSessionTask] = [:]
+    private var preparing: Set<UUID> = []
+    private var paused: [UUID: URLSessionTask] = [:]
+    private var appending: Set<UUID> = []
+    private var handoffs: Set<UUID> = []
+    private var initialSync = false
+    private var waitingEvents: Set<String> = []
+    private var drainedEvents: Set<String> = []
+    private static let writer = DownloadWriter()
+    private let login: UUID
+    private var lease: UIBackgroundTaskIdentifier = .invalid
+    private var reconnecting = false
+    private var needsReconnect = false
+    private var cleanedFragments = false
 
-    // Keep the original background sessions. Only balance suspensions that this meter owns.
-    func releaseBandwidthHolds() {
-        let tasks = Array(held.values)
-        held.removeAll()
-        for task in tasks where task.state == .suspended { task.resume() }
-    }
+    // All foreground transfers for this account share one budget, including HLS.
+    private var metered: [UUID: URLSessionTask] = [:]
+    private var previousBytes: [UUID: Int64] = [:]
+    private var held: Set<UUID> = []
+    private var deadline = ContinuousClock.now
+    private var ticker: Task<Void, Never>?
+    private var deliveries: [UUID: TransferEvent] = [:]
 
     private func meter(_ task: URLSessionTask, attempt: UUID) {
-        guard meters[attempt] == nil else { return }
-        let rate = Double(TransferLimits.freeDownloadRate)
-        let initial = max(0, task.countOfBytesReceived)
-        meters[attempt] = Task { [weak self, weak task] in
-            var previous = initial
-            var deadline = ContinuousClock.now
-            defer {
-                if let paused = self?.held.removeValue(forKey: attempt), paused.state == .suspended { paused.resume() }
-                self?.meters.removeValue(forKey: attempt)
-            }
+        guard metered[attempt] == nil else { return }
+        metered[attempt] = task
+        previousBytes[attempt] = max(0, task.countOfBytesReceived)
+        guard ticker == nil else { return }
+        ticker = Task { [weak self] in
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
-                guard let self, !self.detached, let task, task.state == .running || task.state == .suspended else { return }
-                let bytes = max(0, task.countOfBytesReceived)
-                let delta = max(0, bytes - previous)
-                previous = bytes
-                let now = ContinuousClock.now
-                if self.drive.member == true || UIApplication.shared.applicationState != .active {
-                    deadline = now
-                } else {
-                    deadline = max(now.advanced(by: .milliseconds(-50)), deadline)
-                        .advanced(by: .seconds(Double(delta) / rate))
-                }
-                if deadline > now, task.state == .running, self.held[attempt] == nil {
-                    self.held[attempt] = task
-                    task.suspend()
-                } else if deadline <= now, let paused = self.held.removeValue(forKey: attempt), paused.state == .suspended {
-                    paused.resume()
+                guard let self, !self.detached else { return }
+                self.balanceBandwidth()
+                if self.metered.isEmpty && self.deliveries.isEmpty {
+                    self.ticker = nil
+                    return
                 }
             }
         }
     }
+
+    func releaseBandwidthHolds() {
+        deadline = .now
+        previousBytes.removeAll()
+        resumeHeldTasks()
+    }
+
+    private func resumeHeldTasks() {
+        for id in held {
+            if let task = metered[id], task.state != .completed && task.state != .canceling { task.resume() }
+        }
+        held.removeAll()
+        let ready = deliveries
+        deliveries.removeAll()
+        for (id, event) in ready {
+            if book.transfers.contains(where: { $0.attempt == id && $0.state == .active }) {
+                handle(event, paced: true)
+            }
+        }
+    }
+
+    private func balanceBandwidth() {
+        let now = ContinuousClock.now
+        let plus = drive.member == true && (drive.membershipExpiration ?? .distantPast) > Date()
+        guard !plus, UIApplication.shared.applicationState == .active else {
+            releaseBandwidthHolds()
+            return
+        }
+        var bytes = 0.0
+        for (id, task) in metered {
+            let current = max(0, task.countOfBytesReceived)
+            // Never charge a foreground session for data received while the process was suspended.
+            if let prior = previousBytes.updateValue(current, forKey: id) { bytes += Double(max(0, current - prior)) }
+        }
+        if bytes > 0 {
+            deadline = max(now.advanced(by: .milliseconds(-50)), deadline)
+                .advanced(by: .seconds(bytes / Double(TransferLimits.freeDownloadRate)))
+        }
+        if deadline > now {
+            for (id, task) in metered where task.state == .running {
+                if held.insert(id).inserted { task.suspend() }
+            }
+        } else {
+            resumeHeldTasks()
+        }
+    }
+
+    private func stopMeter(_ id: UUID) {
+        guard metered[id] != nil else { return }
+        balanceBandwidth()
+        metered[id] = nil
+        held.remove(id)
+        previousBytes[id] = nil
+    }
     private var directory: URL { drive.disk.root.appendingPathComponent("Files", isDirectory: true) }
-    private lazy var sink = TransferDelegate(directory: directory) { [weak self] event in self?.handle(event) }
+    private lazy var sink = TransferDelegate(directory: directory, transfer: { [weak self] id in
+        guard let self, self.currentLogin, self.loadBookIfNeeded() else { return nil }
+        return self.book.transfers.first {
+            $0.attempt == id && $0.state != .complete && ($0.login == nil || $0.login == self.login)
+        }
+    }, drained: { [weak self] id in
+        guard let self, !self.detached else { BackgroundSessions.finish(id); return }
+        self.waitingEvents.remove(id)
+        self.drainedEvents.insert(id)
+        self.finishEvents()
+        if self.needsReconnect { Task { await self.reconnect() } }
+    }) { [weak self] event in self?.handle(event) }
     private lazy var filesSession: URLSession = URLSession(
         configuration: config("files"), delegate: sink, delegateQueue: .main)
     private lazy var hlsSession = AVAssetDownloadURLSession(
         configuration: config("streams"), assetDownloadDelegate: sink, delegateQueue: .main)
     static func attach(to drive: Drive) -> DeviceLibrary {
-        if let existing = attached[drive.disk.scope], existing.drive.api.session?.id == drive.api.session?.id {
-            existing.drive = drive
-            return existing
+        if let existing = attached[drive.disk.scope] {
+            if existing.login == drive.api.session?.id {
+                existing.drive = drive
+                return existing
+            }
+            existing.detach()
         }
         let library = DeviceLibrary(drive: drive)
         attached[drive.disk.scope] = library
         return library
     }
     static func reconnectSession(_ id: String) -> Bool {
-        guard let credentials = try? Vault.read(Credentials.self, name: "session") else { return false }
+        guard !UserDefaults.standard.bool(forKey: Settings.namespace + ".clearSession"),
+              let credentials = try? Vault.read(Credentials.self, name: "session"),
+              !UploadQueue.revoked(credentials) else { return false }
         let prefix = backgroundSessionPrefix + credentials.scope + "."
         guard id == prefix + "streams" || id == prefix + "files" else { return false }
-        let store = attached[credentials.scope] ?? attach(to: Drive(api: API(credentials)))
+        let store: DeviceLibrary
+        if let current = attached[credentials.scope] {
+            guard !current.detached, current.login == credentials.id else { return false }
+            store = current
+        } else {
+            store = attach(to: Drive(api: API(credentials)))
+        }
+        if store.drainedEvents.contains(id) {
+            store.finishEvents()
+            return true
+        }
+        store.waitingEvents.insert(id)
         if id == prefix + "streams" { _ = store.hlsSession } else { _ = store.filesSession }
         return true
     }
     private init(drive: Drive) {
         self.drive = drive
+        login = drive.api.session!.id
         do { book = try drive.disk.load(DeviceIndex.self, "device.json") ?? DeviceIndex() } catch {
             book = DeviceIndex()
             readable = false
             self.error = error.localizedDescription
         }
     }
+    private func loadBookIfNeeded() -> Bool {
+        guard !readable else { return true }
+        do {
+            book = try drive.disk.load(DeviceIndex.self, "device.json") ?? DeviceIndex()
+            readable = true
+            error = nil
+            return true
+        } catch {
+            self.error = error.localizedDescription
+            return false
+        }
+    }
+
     private func config(_ name: String) -> URLSessionConfiguration {
         let configuration = URLSessionConfiguration.background(
             withIdentifier: Self.backgroundSessionPrefix + drive.disk.scope + "." + name)
         configuration.sessionSendsLaunchEvents = true
+        configuration.isDiscretionary = false
+        configuration.httpCookieStorage = nil
+        configuration.urlCache = nil
+        configuration.httpShouldSetCookies = false
+        configuration.urlCredentialStorage = nil
         return configuration
     }
-    func reconnect() async {
-        let previouslyActive = Set(book.transfers.filter { $0.state == .active }.map(\.attempt))
-        let a = await filesSession.allTasks
-        let b = await hlsSession.allTasks
-        let ids = Set((a + b).compactMap(\.taskDescription))
-        guard !detached, drive.api.active else { return }
-        for task in a + b {
-            guard let id = task.taskDescription.flatMap(UUID.init(uuidString:)), previouslyActive.contains(id) else { continue }
-            if task.state == .suspended && held[id] == nil { task.resume() }
-            meter(task, attempt: id)
+    private var currentLogin: Bool {
+        guard !detached, drive.api.active, let credentials = drive.api.session,
+              credentials.id == login, !UploadQueue.revoked(credentials) else { return false }
+        return !UserDefaults.standard.bool(forKey: Settings.namespace + ".clearSession")
+    }
+
+    static func endLogin(_ credentials: Credentials?) {
+        guard let credentials else { return }
+        if let store = attached[credentials.scope] {
+            if store.login == credentials.id { store.detach() }
+        } else {
+            // A revoked account can still have tasks in the daemon before Desk exists.
+            DeviceLibrary(drive: Drive(api: API(credentials))).detach()
         }
-        for i in book.transfers.indices
-        where book.transfers[i].state == .active && previouslyActive.contains(book.transfers[i].attempt)
-            && !preparingStreams.contains(book.transfers[i].attempt) && !ids.contains(book.transfers[i].attempt.uuidString) {
-            if let path = book.transfers[i].packagePath, OfflineStream.isAvailable(path) {
-                finish(i, path: path, package: true)
-            } else {
-                book.transfers[i].state = .failed
-                book.transfers[i].problem = L("Download interrupted. Retry to continue.")
+    }
+
+    private func beginLease() {
+        guard lease == .invalid else { return }
+        lease = UIApplication.shared.beginBackgroundTask(withName: "Continue offline download") { [weak self] in
+            self?.finishEvents(expired: true)
+        }
+    }
+
+    private func finishEvents(expired: Bool = false) {
+        // Never hold a system completion handler indefinitely for a network refresh.
+        // The durable follow-up can be picked up on the next foreground transition.
+        let handingOffInBackground = !handoffs.isEmpty && UIApplication.shared.applicationState != .active
+        if !expired, lease != .invalid, !appending.isEmpty || handingOffInBackground { return }
+        if expired || (handoffs.isEmpty && appending.isEmpty) { endLease() }
+        for id in drainedEvents where BackgroundSessions.callbacks[id] != nil {
+            drainedEvents.remove(id)
+            BackgroundSessions.finish(id)
+        }
+    }
+
+    private func endLease() {
+        guard lease != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(lease)
+        lease = .invalid
+    }
+
+    private func cleanFragments() {
+        guard !cleanedFragments, appending.isEmpty else { return }
+        let fm = FileManager.default
+        let root = DownloadCheckpoint.root(in: directory)
+        let keep = Set(book.transfers.compactMap { $0.checkpoint?.file.uuidString })
+        for url in (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? [] {
+            let name = url.lastPathComponent
+            if let id = UUID(uuidString: name), !keep.contains(id.uuidString) {
+                try? fm.removeItem(at: url)
+            } else if url.pathExtension == "incoming",
+                      let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent),
+                      !sink.awaitingCompletion(id) {
+                try? fm.removeItem(at: url)
             }
         }
-        for i in book.transfers.indices where book.transfers[i].state == .complete {
-            if !book.files.contains(where: {
-                $0.id == book.transfers[i].localID && FileManager.default.fileExists(atPath: url($0).path)
-            }) {
-                book.transfers[i].state = .failed
-                book.transfers[i].problem = L("Offline file is unavailable. Download it again.")
+        cleanedFragments = true
+    }
+
+    func reconnectAfterUnlock() async {
+        await reconnect()
+    }
+
+    func reconnect() async {
+        guard currentLogin, loadBookIfNeeded() else { return }
+        guard !reconnecting, waitingEvents.isEmpty else { needsReconnect = true; return }
+        reconnecting = true
+        needsReconnect = false
+        defer {
+            reconnecting = false
+            if needsReconnect, waitingEvents.isEmpty { Task { await self.reconnect() } }
+        }
+        cleanFragments()
+        let known = Set(book.transfers.map(\.attempt))
+        var tasks = await filesSession.allTasks
+        tasks.append(contentsOf: await hlsSession.allTasks)
+        guard currentLogin else { return }
+        // A task can leave allTasks just before its terminal delegate callback.
+        // Give the main delegate queue a turn before treating it as lost.
+        if !initialSync, book.transfers.contains(where: { row in
+            row.state == .active && known.contains(row.attempt) &&
+                !tasks.contains { $0.taskDescription == row.attempt.uuidString }
+        }) {
+            await Task.yield()
+            guard currentLogin else { return }
+            tasks = await filesSession.allTasks
+            tasks.append(contentsOf: await hlsSession.allTasks)
+            guard currentLogin else { return }
+        }
+        guard waitingEvents.isEmpty else { needsReconnect = true; return }
+        var live = Set<UUID>()
+        for task in tasks where task.state == .running || task.state == .suspended {
+            guard let id = task.taskDescription.flatMap(UUID.init(uuidString:)),
+                  let row = book.transfers.first(where: { $0.attempt == id }),
+                  row.login == nil || row.login == login,
+                  row.state == .active || row.state == .paused,
+                  live.insert(id).inserted else { task.cancel(); continue }
+            guard known.contains(id) else { continue } // Started during allTasks.
+            if let stream = task as? AVAssetDownloadTask { sink.bindPackage(stream, to: id) }
+            if row.state == .paused {
+                if task.state == .running { task.suspend() }
+                paused[id] = task
+            } else {
+                if task.state == .suspended && !held.contains(id) { task.resume() }
+                meter(task, attempt: id)
+            }
+        }
+        initialSync = true
+        for i in book.transfers.indices {
+            let row = book.transfers[i]
+            guard known.contains(row.attempt), !live.contains(row.attempt),
+                  !preparing.contains(row.attempt), !appending.contains(row.attempt),
+                  !sink.awaitingCompletion(row.attempt), deliveries[row.attempt] == nil else { continue }
+            if let task = metered[row.attempt], task.state == .running || task.state == .suspended { continue }
+            paused[row.attempt] = nil
+            switch row.state {
+            case .complete:
+                if !book.files.contains(where: { $0.id == row.localID && isAvailable($0) }) {
+                    fail(i, L("Offline file is unavailable. Download it again."))
+                }
+            case .paused: break
+            case .failed, .active:
+                guard row.state == .active || row.retryWhenConnected == true else { continue }
+                if recover(i) { continue }
+                guard row.login == nil || row.login == login else {
+                    book.transfers[i].state = .paused
+                    continue
+                }
+                book.transfers[i].state = .active
+                book.transfers[i].problem = nil
+                book.transfers[i].followUp = row.followUp ?? .resume
+                resumeFollowUp(book.transfers[i])
             }
         }
         persist()
     }
     func detach() {
-        Self.attached.removeValue(forKey: drive.disk.scope)
+        guard !detached else { return }
+        if Self.attached[drive.disk.scope] === self { Self.attached.removeValue(forKey: drive.disk.scope) }
         detached = true
-        for timer in meters.values { timer.cancel() }
+        ticker?.cancel()
+        metered.removeAll()
+        paused.removeAll()
+        deliveries.removeAll()
         held.removeAll()
         for i in book.transfers.indices where book.transfers[i].state == .active {
-            book.transfers[i].state = .failed
-            book.transfers[i].problem = L("Download interrupted. Retry to continue.")
+            book.transfers[i].state = .paused
         }
         persist()
         filesSession.invalidateAndCancel()
         hlsSession.invalidateAndCancel()
+        endLease()
+        for id in waitingEvents.union(drainedEvents) { BackgroundSessions.finish(id) }
+    }
+    private func commit(_ next: DeviceIndex) throws {
+        try drive.disk.write(next, "device.json")
+        book = next
+        error = nil
     }
     private func persist() {
         guard readable else { return }
-        do { try drive.disk.write(book, "device.json") } catch { self.error = error.localizedDescription }
+        do {
+            try drive.disk.write(book, "device.json")
+            error = nil
+        } catch { self.error = error.localizedDescription }
     }
     func url(_ file: DeviceFile) -> URL {
         file.package ? OfflineStream.url(file.path) : directory.appendingPathComponent(file.path)
     }
-    func importFiles(_ urls: [URL]) throws {
+    func requireAvailable(_ file: DeviceFile) throws {
         try drive.api.check()
-        guard readable else { throw Issue("Unlock your device and try again.") }
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        for url in urls {
-            let access = url.startAccessingSecurityScopedResource()
-            defer { if access { url.stopAccessingSecurityScopedResource() } }
-            let attrs = try url.resourceValues(forKeys: [.isRegularFileKey])
-            guard attrs.isRegularFile == true else { throw Issue("Select a file to import.") }
-            let name = url.lastPathComponent
-            let entry = Entry.local(name: name, file: url)
-            let filename = entry.id + (url.pathExtension.isEmpty ? "" : "." + url.pathExtension)
-            let location = directory.appendingPathComponent(filename)
-            try FileManager.default.copyItem(at: url, to: location)
-            var next = book
-            next.files.insert(DeviceFile(entry: entry, path: filename, package: false), at: 0)
-            do {
-                try drive.disk.write(next, "device.json")
-                book = next
-            } catch {
-                try? FileManager.default.removeItem(at: location)
-                throw error
+        guard !detached else { throw Issue.changed }
+        guard isAvailable(file) else {
+            let issue = Issue("Offline file is unavailable. Download it again.")
+            if let index = book.transfers.firstIndex(where: { $0.localID == file.id && $0.state == .complete }),
+               book.files.contains(where: { $0.id == file.id && $0.path == file.path }) {
+                fail(index, issue.localizedDescription)
+                persist()
             }
+            throw issue
+        }
+    }
+    private func isAvailable(_ file: DeviceFile) -> Bool {
+        if file.package { return OfflineStream.isAvailable(file.path) }
+        guard let values = try? url(file).resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+              values.isRegularFile == true, let count = values.fileSize else { return false }
+        return file.entry.size.map { $0 == Int64(count) } ?? true
+    }
+    func importStagedCopy(_ copy: URL) throws {
+        try drive.api.check()
+        guard !detached, loadBookIfNeeded() else { throw Issue("Unlock your device and try again.") }
+        let fm = FileManager.default
+        let parent = copy.deletingLastPathComponent()
+        guard UUID(uuidString: parent.lastPathComponent) != nil,
+              parent.deletingLastPathComponent().standardizedFileURL.path == fm.temporaryDirectory.standardizedFileURL.path,
+              try copy.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true
+        else { throw Issue("Select a file to import.") }
+        try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        let entry = Entry.local(name: copy.lastPathComponent, file: copy)
+        let ext = copy.pathExtension
+        let filename = entry.id + (ext.isEmpty || ext.utf8.count > 200 ? "" : "." + ext)
+        let location = directory.appendingPathComponent(filename)
+        try fm.moveItem(at: copy, to: location)
+        var next = book
+        next.files.insert(DeviceFile(entry: entry, path: filename, package: false), at: 0)
+        do {
+            try drive.disk.write(next, "device.json")
+            book = next
+            error = nil
+        } catch {
+            try? fm.removeItem(at: location)
+            throw error
         }
     }
     func favorite(_ file: DeviceFile) {
@@ -354,49 +720,277 @@ final class DeviceLibrary: ObservableObject {
         book.files[i].favorite.toggle()
         persist()
     }
-    func clearCompleted() {
-        book.transfers.removeAll { $0.state == .complete }
-        persist()
-    }
-    func download(_ source: Entry, retry: UUID? = nil) async throws {
-        guard readable else { throw Issue("Unlock your device and try again.") }
-        guard case .media(let item, let url) = try await drive.access(source, download: true) else {
-            throw Issue("Save this file to your drive first.")
-        }
-        if book.transfers.contains(where: { $0.source.id == item.id && $0.state == .active }) { return }
-        if let retry {
-            guard let i = book.transfers.firstIndex(where: { $0.id == retry && $0.state == .failed }) else { return }
-            if let path = book.transfers[i].packagePath, OfflineStream.isAvailable(path) {
-                finish(i, path: path, package: true)
-                persist()
-                return
+    func clearCompleted(_ ids: Set<UUID>) {
+        var next = book
+        for row in next.transfers where row.state == .complete && ids.contains(row.id) {
+            if let i = next.files.firstIndex(where: { $0.id == row.localID && $0.origin == nil }) {
+                next.files[i].origin = DownloadOrigin(row.source)
             }
         }
-        let attempt = UUID()
+        next.transfers.removeAll { $0.state == .complete && ids.contains($0.id) }
+        do { try commit(next) } catch { self.error = error.localizedDescription }
+    }
+    func pause(_ id: UUID) {
+        guard currentLogin, let i = book.transfers.firstIndex(where: { $0.id == id && $0.state == .active })
+        else { return }
+        let attempt = book.transfers[i].attempt
+        var next = book
+        next.transfers[i].state = .paused
+        do { try commit(next) } catch {
+            book = next
+            self.error = error.localizedDescription
+        }
+        if let task = metered.removeValue(forKey: attempt) {
+            // A user pause takes ownership of any existing rate-limit suspension.
+            if held.remove(attempt) == nil, task.state == .running { task.suspend() }
+            previousBytes[attempt] = nil
+            paused[attempt] = task
+        }
+    }
+
+    func remove(_ id: UUID) {
+        guard currentLogin, let row = book.transfers.first(where: { $0.id == id }),
+              row.state == .paused || row.state == .failed else { return }
+        var next = book
+        next.transfers.removeAll { $0.id == id }
+        do { try commit(next) } catch { self.error = error.localizedDescription; return }
+        paused.removeValue(forKey: row.attempt)?.cancel()
+        deliveries[row.attempt] = nil
+        if let checkpoint = row.checkpoint { discard(checkpoint) }
+        // Only delete this attempt's unindexed staging file. Never remove a user file or a system asset.
+        for name in Set([row.attempt.uuidString, row.filename]) where !book.files.contains(where: { $0.path == name }) {
+            try? FileManager.default.removeItem(at: directory.appendingPathComponent(name))
+        }
+    }
+
+    private func discard(_ checkpoint: DownloadCheckpoint) {
+        guard !book.transfers.contains(where: { $0.checkpoint?.file == checkpoint.file }) else { return }
+        try? FileManager.default.removeItem(at: checkpoint.location(in: directory))
+    }
+
+    private func run(_ task: URLSessionTask, attempt: UUID) {
+        meter(task, attempt: attempt)
+        if deadline > .now, UIApplication.shared.applicationState == .active {
+            // New tasks start suspended. Only the budget timer or background transition resumes them.
+            held.insert(attempt)
+        } else { task.resume() }
+    }
+
+    func download(_ source: Entry, retry: UUID? = nil) async throws -> Transfer.State {
+        try drive.api.check()
+        guard currentLogin, loadBookIfNeeded() else { throw Issue("Unlock your device and try again.") }
+        let handoff = UUID()
+        handoffs.insert(handoff)
+        beginLease()
+        defer { handoffs.remove(handoff); finishEvents() }
+        if !initialSync, !reconnecting, waitingEvents.isEmpty { await reconnect() }
+        guard currentLogin else { throw Issue.changed }
+        func matches(_ row: Transfer) -> Bool {
+            if let node = source.node { return row.source.node == node }
+            return row.source.id == source.id
+        }
+        if book.transfers.contains(where: { matches($0) && $0.state == .active }) { return .active }
+        let index = book.transfers.firstIndex { row in
+            (row.state == .failed || row.state == .paused) && (retry.map { row.id == $0 } ?? matches(row))
+        }
+        if let retry, index == nil { return book.transfers.first { $0.id == retry }?.state ?? .active }
+        if let index {
+            let row = book.transfers[index]
+            let attempt = row.attempt
+            let task = paused[attempt]
+            let attached = (task?.state == .suspended || task?.state == .running) && (row.login == nil || row.login == login)
+            if attached || appending.contains(attempt) || sink.awaitingCompletion(attempt)
+                || deliveries[attempt] != nil || handoffs.contains(attempt) {
+                var next = book
+                next.transfers[index].state = .active
+                next.transfers[index].problem = nil
+                try commit(next)
+                if let task, attached {
+                    paused[attempt] = nil
+                    if task.state == .running { meter(task, attempt: attempt) }
+                    else { run(task, attempt: attempt) }
+                }
+                return .active
+            }
+            // On cold launch a suspended native task may not have been delivered yet.
+            // Let reconciliation own it instead of racing it with a second request.
+            if row.login == nil || row.login == login, !initialSync || !waitingEvents.isEmpty {
+                var next = book
+                next.transfers[index].state = .active
+                next.transfers[index].problem = nil
+                try commit(next)
+                needsReconnect = true
+                return .active
+            }
+            if recover(index) { return book.transfers[index].state }
+            guard preparing.insert(attempt).inserted else { return .active }
+            defer { preparing.remove(attempt) }
+            try await start(row.source, replacing: row)
+            return book.transfers.first { $0.id == row.id }?.state ?? .active
+        }
+        if let origin = DownloadOrigin(source) {
+            if book.transfers.contains(where: { row in
+                row.state == .complete && DownloadOrigin(row.source) == origin
+                    && book.files.contains { $0.id == row.localID && isAvailable($0) }
+            }) { return .complete }
+            if let file = book.files.first(where: { $0.origin == origin && isAvailable($0) }) {
+                var next = book
+                let record = Transfer(id: UUID(), source: source, attempt: UUID(), state: .complete,
+                                      received: file.entry.size ?? 0, expected: file.entry.size,
+                                      fraction: file.package ? 1 : nil, localID: file.id,
+                                      packagePath: file.package ? file.path : nil, login: login)
+                next.transfers.insert(record, at: 0)
+                try commit(next)
+                return .complete
+            }
+        }
+        try await start(source, replacing: nil)
+        return .active
+    }
+
+    private func resolveDownload(_ source: Entry, excluding rejected: Set<URL>) async throws -> Access {
+        let revision = drive.revision
+        do { return try await drive.access(source, download: true, excluding: rejected) }
+        catch {
+            // Registering a simultaneous upload invalidates the tree and cancels its old read.
+            // Retry the read once, including the ownership and capacity checks.
+            try drive.api.check()
+            guard currentLogin, drive.revision != revision else { throw error }
+            return try await drive.access(source, download: true, excluding: rejected)
+        }
+    }
+
+    private func start(_ source: Entry, replacing prior: Transfer?, followUp: Transfer.FollowUp? = nil,
+                       playlist: URL? = nil) async throws {
+        try drive.api.check()
+        guard currentLogin else { throw Issue.changed }
+        var rejected = Set<URL>()
         let task: URLSessionTask
-        if url.pathExtension.lowercased() == "m3u8" {
+        let item: Entry
+        var checkpoint: DownloadCheckpoint?
+        var package: String?
+        let whole = prior?.whole == true && followUp != .refresh
+        if let url = playlist {
+            var video = source
+            video.kind = .video
+            video.stream = url
+            item = video
+            rejected = prior?.rejected ?? []
             task = try await streamTask(url: url, title: item.name)
         } else {
-            task = filesSession.downloadTask(with: url)
+            if followUp == .refresh || followUp == .remoteStream { rejected = prior?.rejected ?? [] }
+            if followUp == .refresh {
+                guard let address = prior?.address, rejected.insert(address).inserted, rejected.count <= 4 else {
+                    throw Issue("The download did not return a complete file.")
+                }
+            }
+            guard case .media(let node, let url) = try await resolveDownload(source, excluding: rejected) else {
+                throw Issue("Save this file to your drive first.")
+            }
+            guard currentLogin, url.scheme?.lowercased() == "https", node.node != nil else { throw Issue.changed }
+            item = node
+            let sameSource = prior?.source.node == item.node && prior?.source.source == item.source
+            if url.pathExtension.lowercased() == "m3u8" {
+                if sameSource, followUp != .remoteStream, let prior, DownloadOrigin(prior.source) == DownloadOrigin(item),
+                   let path = prior.packagePath,
+                   FileManager.default.fileExists(atPath: OfflineStream.url(path).path),
+                   let cached = try? await streamTask(url: OfflineStream.url(path), title: item.name) {
+                    package = path
+                    task = cached
+                } else {
+                    try drive.api.check()
+                    task = try await streamTask(url: url, title: item.name)
+                }
+            } else {
+                if sameSource, !whole, let previous = prior?.checkpoint, previous.usable(in: directory),
+                   (prior?.address == prior?.source.stream) == (url == item.stream),
+                   url == item.stream || (item.size ?? 0) <= 0 || item.size == previous.total {
+                    checkpoint = previous
+                }
+                task = filesSession.downloadTask(with: DownloadCheckpoint.request(url, checkpoint: checkpoint, whole: whole))
+            }
         }
         do {
             try drive.api.check()
-            guard !detached, !book.transfers.contains(where: { $0.source.id == item.id && $0.state == .active }) else {
-                task.cancel()
-                return
-            }
+            guard currentLogin else { throw Issue.changed }
             var next = book
-            if let retry { next.transfers.removeAll { $0.id == retry } }
-            next.transfers.insert(Transfer(id: retry ?? UUID(), source: item, attempt: attempt, state: .active,
-                fraction: task is AVAssetDownloadTask ? 0 : nil), at: 0)
-            try drive.disk.write(next, "device.json")
-            book = next
+            var position = 0
+            if let prior {
+                guard !appending.contains(prior.attempt), !sink.awaitingCompletion(prior.attempt),
+                      deliveries[prior.attempt] == nil,
+                      let i = next.transfers.firstIndex(where: { $0.attempt == prior.attempt && $0.state == prior.state })
+                else { task.cancel(); return }
+                position = i
+                next.transfers.remove(at: i)
+            }
+            guard !next.transfers.contains(where: {
+                ($0.source.node == item.node || $0.source.id == item.id) && ($0.state == .active || $0.state == .paused)
+            }) else { task.cancel(); return }
+            let attempt = UUID()
+            let isStream = task is AVAssetDownloadTask
+            let row = Transfer(id: prior?.id ?? UUID(), source: item, attempt: attempt, state: .active,
+                               received: checkpoint?.offset ?? 0, expected: checkpoint?.total ?? item.size,
+                               fraction: isStream ? 0 : nil, localID: prior?.localID, packagePath: package,
+                               login: login, checkpoint: checkpoint, whole: whole, resumedPackage: package != nil,
+                               restarted: followUp == .resume, requestedAt: Date(), plusUntil: drive.membershipExpiration,
+                               rejected: rejected.isEmpty ? nil : rejected)
+            // A resume or signed URL refresh must keep the controls under the same finger.
+            next.transfers.insert(row, at: position)
             task.taskDescription = attempt.uuidString
-            meter(task, attempt: attempt)
-            task.resume()
+            try commit(next)
+            if let stream = task as? AVAssetDownloadTask { sink.bindPackage(stream, to: attempt) }
+            if let prior {
+                paused.removeValue(forKey: prior.attempt)?.cancel()
+                if let old = prior.checkpoint { discard(old) }
+            }
+            run(task, attempt: attempt)
         } catch {
             task.cancel()
             throw error
+        }
+    }
+
+    // Once access has been checked, use the signed URL for subsequent slices even on a
+    // background-only wake. Replace the identifier on disk before releasing the task.
+    private func nextPart(_ index: Int, checkpoint: DownloadCheckpoint?, whole: Bool, restarted: Bool = false) throws {
+        var next = book
+        var row = next.transfers[index]
+        guard currentLogin, row.login == login, let url = row.address, url.scheme?.lowercased() == "https" else {
+            throw Issue.changed
+        }
+        let previous = row.checkpoint
+        let now = Date()
+        if drive.member != nil { row.plusUntil = drive.membershipExpiration }
+        var earliest = now
+        if UIApplication.shared.applicationState != .active, row.state == .active,
+           (row.plusUntil ?? .distantPast) <= now, let checkpoint, !restarted {
+            // In the background there is no reliable timer. Give the daemon a
+            // shared earliest start for the next slice, never leave it suspended.
+            let bytes = checkpoint.offset - (previous?.offset ?? 0)
+            let prior = max(row.requestedAt ?? now, next.nextBackgroundPart ?? .distantPast)
+            let due = prior.addingTimeInterval(Double(bytes) / Double(TransferLimits.freeDownloadRate))
+            earliest = max(now, due)
+            next.nextBackgroundPart = earliest
+        } else if UIApplication.shared.applicationState == .active {
+            next.nextBackgroundPart = nil
+        }
+        row.requestedAt = earliest
+        row.checkpoint = checkpoint
+        row.received = checkpoint?.offset ?? 0
+        row.expected = checkpoint?.total ?? row.source.size
+        row.whole = whole
+        row.restarted = restarted
+        row.followUp = nil
+        row.attempt = UUID()
+        next.transfers[index] = row
+        try commit(next)
+        if let previous { discard(previous) }
+        if row.state == .active {
+            let request = DownloadCheckpoint.request(url, checkpoint: checkpoint, whole: whole)
+            let task = filesSession.downloadTask(with: request)
+            task.taskDescription = row.attempt.uuidString
+            if earliest > Date() { task.earliestBeginDate = earliest }
+            run(task, attempt: row.attempt)
         }
     }
     private func streamTask(url: URL, title: String) async throws -> AVAssetDownloadTask {
@@ -415,122 +1009,252 @@ final class DeviceLibrary: ObservableObject {
         else { throw Issue("This stream is unavailable for offline viewing.") }
         return task
     }
-    private func continueAsStream(attempt: UUID, url: URL, title: String) {
-        guard preparingStreams.insert(attempt).inserted else { return }
+    private func resumeFollowUp(_ row: Transfer, playlist: URL? = nil) {
+        // A background-only store has no account renewal callback. Leave its pending
+        // handoff on disk until the signed-in workspace reconnects. Only the immediate
+        // handoff may use the redirect URL. A restored task must resolve it afresh.
+        guard currentLogin, row.state == .active, drive.api.renew != nil, let action = row.followUp,
+              preparing.insert(row.attempt).inserted else { return }
+        handoffs.insert(row.attempt)
+        beginLease()
         Task {
-            defer { preparingStreams.remove(attempt) }
-            do {
-                let task = try await streamTask(url: url, title: title)
-                guard !detached, let i = book.transfers.firstIndex(where: { $0.attempt == attempt && $0.state == .active })
-                else {
-                    task.cancel()
-                    return
-                }
-                var next = book
-                let streamAttempt = UUID()
-                next.transfers[i].attempt = streamAttempt
-                next.transfers[i].received = 0
-                next.transfers[i].expected = nil
-                next.transfers[i].fraction = 0
-                do { try drive.disk.write(next, "device.json") } catch {
-                    task.cancel()
-                    throw error
-                }
-                book = next
-                task.taskDescription = streamAttempt.uuidString
-                meter(task, attempt: streamAttempt)
-                task.resume()
-            } catch { handle(.failure(attempt, error.localizedDescription)) }
+            defer {
+                preparing.remove(row.attempt)
+                handoffs.remove(row.attempt)
+                finishEvents()
+            }
+            do { try await start(row.source, replacing: row, followUp: action, playlist: playlist) }
+            catch {
+                guard currentLogin, let i = book.transfers.firstIndex(where: {
+                    $0.attempt == row.attempt && $0.state == .active
+                }), !appending.contains(row.attempt), !sink.awaitingCompletion(row.attempt),
+                   deliveries[row.attempt] == nil else { return }
+                fail(i, error.localizedDescription, retryWhenConnected: error is URLError || error is CancellationError)
+                persist()
+            }
         }
     }
-    private func handle(_ event: TransferEvent) {
-        guard !detached else { return }
+
+    private func append(_ slice: DownloadSlice, attempt: UUID) {
+        guard appending.insert(attempt).inserted else { return }
+        beginLease()
+        Task {
+            defer {
+                appending.remove(attempt)
+                finishEvents()
+            }
+            let point = slice.checkpoint
+            do {
+                try await Self.writer.append(slice, in: directory)
+                guard currentLogin else { return }
+                guard let i = book.transfers.firstIndex(where: { $0.attempt == attempt }) else {
+                    discard(point)
+                    return
+                }
+                if point.offset == point.total {
+                    // Move before updating the index. Relaunch can recover the complete staging
+                    // file under the old attempt if the process exits between these operations.
+                    let file = point.location(in: directory)
+                    guard let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+                          Int64(size) == point.total else { throw Issue.invalid }
+                    try FileManager.default.moveItem(at: file, to: directory.appendingPathComponent(attempt.uuidString))
+                    handle(.ordinary(attempt))
+                } else {
+                    try nextPart(i, checkpoint: point, whole: false)
+                }
+            } catch {
+                guard currentLogin else { return }
+                discard(point)
+                if let i = book.transfers.firstIndex(where: { $0.attempt == attempt }) {
+                    fail(i, error.localizedDescription)
+                    persist()
+                }
+            }
+        }
+    }
+
+    private func handle(_ event: TransferEvent, paced: Bool = false) {
         let id: UUID
         switch event {
         case .bytes(let value, _, _), .fraction(let value, _), .missingFile(let value), .playlist(let value, _),
-            .ordinary(let value, _), .package(let value, _), .finish(let value), .failure(let value, _):
+            .ordinary(let value), .package(let value, _), .finish(let value), .failure(let value, _),
+            .slice(let value, _), .whole(let value), .interrupted(let value, _, _):
             id = value
         }
-        guard let i = book.transfers.firstIndex(where: { $0.attempt == id && $0.state != .complete }) else { return }
+        guard currentLogin, loadBookIfNeeded() else { return }
+        if !paced {
+            switch event {
+            case .bytes, .fraction, .package: break
+            default:
+                stopMeter(id)
+                paused[id] = nil
+            }
+        }
+        guard let i = book.transfers.firstIndex(where: { $0.attempt == id && $0.state != .complete }) else {
+            if case .ordinary = event, !book.files.contains(where: { $0.path == id.uuidString }) {
+                try? FileManager.default.removeItem(at: directory.appendingPathComponent(id.uuidString))
+            }
+            if case .slice(_, let slice) = event { try? FileManager.default.removeItem(at: slice.staged) }
+            return
+        }
+        let row = book.transfers[i]
+        guard row.login == nil || row.login == login else { return }
         switch event {
         case .bytes(_, let n, let total):
-            book.transfers[i].received = n
-            book.transfers[i].expected = total > 0 ? total : nil
+            guard row.state == .active, n >= 0 else { return }
+            let offset = max(0, row.checkpoint?.offset ?? 0)
+            let expected = row.checkpoint?.total ?? (row.address == row.source.stream ? nil : row.source.size)
+            let reported = offset + min(n, Int64.max - offset)
+            book.transfers[i].received = expected.map { $0 > 0 ? min($0, reported) : reported } ?? reported
+            book.transfers[i].expected = expected ?? (row.whole != false && total > 0 ? total : nil)
             return
         case .fraction(_, let f):
-            book.transfers[i].fraction = f
+            if row.state == .active { book.transfers[i].fraction = f }
             return
-        case .missingFile:
-            let source = book.transfers[i].source
-            if source.kind == .video, source.original != nil, let stream = source.stream, stream != source.original {
-                continueAsStream(attempt: id, url: stream, title: source.name)
-                return
-            }
-            book.transfers[i].state = .failed
-            book.transfers[i].problem = L("The download did not return a complete file.")
-        case .playlist(_, let url):
-            continueAsStream(attempt: id, url: url, title: book.transfers[i].source.name)
+        case .slice(_, let slice):
+            append(slice, attempt: id)
+            return
+        case .whole:
+            do { try nextPart(i, checkpoint: nil, whole: true) }
+            catch { fail(i, error.localizedDescription); persist() }
+            return
+        case .missingFile, .playlist:
+            guard row.state == .active else { return }
+            let playlist: URL?
+            if case .playlist(_, let url) = event { playlist = url }
+            else { playlist = nil }
+            book.transfers[i].followUp = playlist == nil ? .refresh : .playlist
+            persist()
+            resumeFollowUp(book.transfers[i], playlist: playlist)
             return
         case .package(_, let path):
             book.transfers[i].packagePath = path
-            if book.transfers[i].streamFinished == true { finishStream(i) }
-        case .failure(_, let text):
-            book.transfers[i].state = .failed
-            book.transfers[i].problem = text
-        case .ordinary(_, let temp):
-            let ext = (book.transfers[i].source.name as NSString).pathExtension
-            let name = temp + (ext.isEmpty ? "" : "." + ext)
-            do {
-                if name != temp {
-                    try FileManager.default.moveItem(
-                        at: directory.appendingPathComponent(temp), to: directory.appendingPathComponent(name))
-                }
-                finish(i, path: name, package: false)
-            } catch {
-                book.transfers[i].state = .failed
-                book.transfers[i].problem = error.localizedDescription
+            if book.transfers[i].streamFinished == true, recover(i) { return }
+        case .interrupted(_, let message, let cancelled):
+            guard row.state == .active else { return }
+            if recover(i) { return }
+            guard !preparing.contains(id) else { return }
+            if !cancelled, row.restarted != true, row.fraction == nil, row.login == login,
+               row.checkpoint?.usable(in: directory) != false {
+                // A background session can wait for connectivity without the UI polling.
+                // Retry the same range once, never using an uncommitted byte counter.
+                do {
+                    try nextPart(i, checkpoint: row.checkpoint, whole: row.whole != false, restarted: true)
+                } catch { fail(i, error.localizedDescription); persist() }
+                return
             }
-        case .finish:
-            book.transfers[i].streamFinished = true
-            finishStream(i)
+            if cancelled, row.restarted != true {
+                book.transfers[i].followUp = .resume
+                book.transfers[i].restarted = true
+                persist()
+                resumeFollowUp(book.transfers[i])
+                return
+            }
+            fail(i, message, retryWhenConnected: true)
+        case .failure(_, let text):
+            guard row.state == .active else { return }
+            guard !preparing.contains(id) else { return }
+            if row.resumedPackage == true {
+                book.transfers[i].followUp = .remoteStream
+                persist()
+                resumeFollowUp(book.transfers[i])
+                return
+            }
+            fail(i, text)
+        case .ordinary, .finish:
+            if !paced, deadline > .now, ticker != nil {
+                deliveries[id] = event
+                return
+            }
+            if case .finish = event { book.transfers[i].streamFinished = true }
+            if row.state == .paused { persist(); return }
+            if recover(i) { return }
+            if row.resumedPackage == true {
+                book.transfers[i].followUp = .remoteStream
+                persist()
+                resumeFollowUp(book.transfers[i])
+                return
+            }
+            fail(i, L("Offline file is unavailable. Download it again."))
         }
         persist()
     }
 
-    private func finishStream(_ index: Int) {
-        guard let path = book.transfers[index].packagePath, OfflineStream.isAvailable(path) else {
-            book.transfers[index].state = .failed
-            book.transfers[index].problem = L("Offline file is unavailable. Download it again.")
-            return
-        }
-        finish(index, path: path, package: true)
+    private func fail(_ index: Int, _ message: String, retryWhenConnected: Bool = false) {
+        book.transfers[index].followUp = nil
+        book.transfers[index].state = .failed
+        book.transfers[index].problem = message
+        book.transfers[index].retryWhenConnected = retryWhenConnected
     }
 
-    private func finish(_ index: Int, path: String, package: Bool) {
-        let origin = book.transfers[index].source
-        var entry = Entry(
-            id: UUID().uuidString, name: origin.name, kind: origin.kind, size: origin.size, created: Date(), cover: origin.cover)
-        if !package {
-            entry.size = (try? directory.appendingPathComponent(path).resourceValues(forKeys: [.fileSizeKey]).fileSize)
-                .map(Int64.init)
+    // Both normal completion and recovery after a relaunch use this path. Only publish
+    // a completed row and its offline file together, after the atomic index write.
+    private func recover(_ index: Int) -> Bool {
+        let row = book.transfers[index]
+        let origin = row.source
+        let package = row.packagePath != nil
+        let path: String
+        var size = origin.size
+        do {
+            if let reference = row.packagePath {
+                guard OfflineStream.isAvailable(reference) else { return false }
+                path = reference
+            } else {
+                let temp = row.attempt.uuidString
+                path = row.filename
+                let final = directory.appendingPathComponent(path)
+                let staged = directory.appendingPathComponent(temp)
+                let fm = FileManager.default
+                let url = fm.fileExists(atPath: final.path) ? final : staged
+                guard fm.fileExists(atPath: url.path) else { return false }
+                let values = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+                guard values.isRegularFile == true, let count = values.fileSize, row.acceptsFileSize(Int64(count))
+                else { return false }
+                if let previous = book.files.first(where: { $0.id == row.localID && $0.path == path }),
+                   let expected = previous.entry.size, expected != Int64(count) { return false }
+                size = Int64(count)
+                if url != final { try fm.moveItem(at: url, to: final) }
+            }
+            let entry = Entry(id: row.localID ?? UUID().uuidString, name: origin.name,
+                              kind: package ? .video : origin.kind, size: size, created: Date(), cover: origin.cover)
+            var next = book
+            let existing = next.files.firstIndex(where: { $0.id == entry.id })
+            let file = DeviceFile(entry: entry, path: path, package: package,
+                                  favorite: existing.map { next.files[$0].favorite } ?? false,
+                                  origin: DownloadOrigin(origin))
+            if let existing { next.files[existing] = file }
+            else { next.files.insert(file, at: 0) }
+            next.transfers[index].localID = entry.id
+            next.transfers[index].problem = nil
+            next.transfers[index].followUp = nil
+            next.transfers[index].state = .complete
+            next.transfers[index].checkpoint = nil
+            next.transfers[index].retryWhenConnected = nil
+            next.transfers[index].rejected = nil
+            next.transfers[index].received = size ?? row.received
+            next.transfers[index].expected = size
+            if package { next.transfers[index].fraction = 1 }
+            try commit(next)
+            if let checkpoint = row.checkpoint { discard(checkpoint) }
+        } catch {
+            fail(index, error.localizedDescription)
+            self.error = error.localizedDescription
         }
-        book.files.insert(DeviceFile(entry: entry, path: path, package: package), at: 0)
-        book.transfers[index].localID = entry.id
-        book.transfers[index].problem = nil
-        book.transfers[index].state = .complete
+        return true
     }
     func saveVideoToPhotos(_ file: DeviceFile) async throws {
         guard try await drive.rights(), file.entry.kind == .video, !file.package else {
             throw Issue("Plus is required to save eligible videos to Photos.")
         }
+        try requireAvailable(file)
         let access = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
         guard access == .authorized || access == .limited else {
             throw Issue("Allow access to add a video to Photos, or export it to Files.")
         }
-        try drive.api.check()
+        try requireAvailable(file)
         let location = url(file)
         try await PHPhotoLibrary.shared().performChanges {
-            _ = PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: location)
+            PHAssetCreationRequest.forAsset().addResource(with: .video, fileURL: location, options: nil)
         }
     }
 }

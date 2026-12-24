@@ -441,6 +441,8 @@ struct EntryRow: View {
     var trailing: (() -> Void)? = nil
     var selected: Bool? = nil
     var optionsLabel: String? = nil
+    var showsDisclosure = false
+    @Environment(\.dynamicTypeSize) private var type
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 4) {
@@ -448,11 +450,13 @@ struct EntryRow: View {
                     HStack(spacing: 12) {
                         FileBadge(item: item, format: format)
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(verbatim: item.name).font(.body.weight(.medium)).lineLimit(2)
+                            Text(verbatim: item.name).font(.body.weight(.medium))
+                                .lineLimit(showsDisclosure ? (type.isAccessibilitySize ? nil : 3) : 2)
+                                .truncationMode(showsDisclosure ? .middle : .tail)
                             Text(verbatim: subtitle ?? item.displaySize).font(.caption).monospacedDigit()
                                 .foregroundStyle(Color.secondaryInk)
                         }.frame(maxWidth: .infinity, alignment: .leading).multilineTextAlignment(.leading)
-                        if trailing == nil && item.kind == .folder {
+                        if trailing == nil && (item.kind == .folder || showsDisclosure) {
                             Glyph(name: "Back", size: 12, forward: true).foregroundStyle(Color.secondaryInk)
                         }
                     }.padding(.vertical, 9).frame(minHeight: 64).contentShape(Rectangle())

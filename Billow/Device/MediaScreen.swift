@@ -48,6 +48,7 @@ final class Playback: ObservableObject {
     private var hide: Task<Void, Never>?
     private var resumeTask: Task<Void, Never>?
     private var didSeek = false, started = false, sought = false
+    var onFirstPlay: (() -> Void)?
     private var endedAt: Double?
     private var unrestoredPosition: Double?
     init(route: MediaRoute, drive: Drive) {
@@ -74,6 +75,8 @@ final class Playback: ObservableObject {
             Task { @MainActor in
                 guard let self, self.started else { return }
                 if self.player.timeControlStatus == .playing {
+                    self.onFirstPlay?()
+                    self.onFirstPlay = nil
                     self.scheduleHide()
                 } else {
                     self.hide?.cancel()
@@ -372,6 +375,7 @@ final class MoviePresenter: UIViewController, @preconcurrency AVPlayerViewContro
         self.desk = desk
         self.playback = Playback(route: route, drive: desk.drive)
         super.init(nibName: nil, bundle: nil)
+        playback.onFirstPlay = { [weak desk] in desk?.videoStarted(route.id) }
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
@@ -442,6 +446,7 @@ final class MoviePresenter: UIViewController, @preconcurrency AVPlayerViewContro
         playback.stop()
         route = next
         playback = Playback(route: next, drive: desk.drive)
+        playback.onFirstPlay = { [weak desk] in desk?.videoStarted(next.id) }
         guard let accessoryHost else { return }
         movie.player = playback.player
         movie.videoGravity = .resizeAspectFill
@@ -541,7 +546,7 @@ private struct MovieAccessories: View {
                 if let notice = desk.notice {
                     HStack {
                         Text(verbatim: notice).font(.subheadline)
-                        if !desk.showingSaveSuccess { TextAction(L("Done"), color: .white) { desk.notice = nil } }
+                        TextAction(L("Done"), color: .white) { desk.notice = nil }
                     }.padding(.horizontal, 8)
                 }
                 if queueVisible {

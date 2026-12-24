@@ -23,7 +23,10 @@ struct SavePlan: Identifiable {
     let canCheckPrevious: Bool
 }
 struct BatchOutcome {
+    var folderName: String?
     var saved: [String: Entry] = [:]
+    // Links confirmed by this batch whose nodes were absent before the write.
+    var newlySaved: Set<String> = []
     var problems: [(String, String)] = []
 }
 enum Access {
@@ -50,7 +53,9 @@ final class Drive: ObservableObject {
     @Published private(set) var scanError: String?
     private var scanJob: Task<Void, Never>?
     @Published private(set) var member: Bool?
+    @Published private(set) var membershipExpiration: Date?
     @Published private(set) var quota = Quota()
+    @Published private var observedQuotaDay = Quota.day
     @Published private(set) var adList: [Object] = []
     @Published private(set) var revision = 0
     @Published private(set) var writing = false
@@ -185,12 +190,19 @@ final class Drive: ObservableObject {
         guard currentlyPinned != pinned else { return }
         try editIndex { $0.inbox[i].pinnedAt = pinned ? Date() : nil }
     }
+    func refreshQuotaDay() {
+        let day = Quota.day
+        if observedQuotaDay != day { observedQuotaDay = day }
+    }
     var capacity: Int64? {
         guard let member else { return nil }
         if member { return 10_000_000_000_000 }
+        return freeCapacity(on: Quota.day)
+    }
+    private func freeCapacity(on day: Int) -> Int64? {
         guard var total = quota.base else { return nil }
-        for reward in index.rewards where reward.day == Quota.day {
-            guard let n = try? Wire.add(total, reward.bytes) else { return nil }
+        for reward in index.rewards where reward.day == day {
+            guard reward.bytes >= 0, let n = try? Wire.add(total, reward.bytes) else { return nil }
             total = n
         }
         return total
@@ -200,16 +212,35 @@ final class Drive: ObservableObject {
         return max(0, total - used)
     }
     var canReward: Bool {
-        member == false && quota.reward > 0 && quota.times > Int64(index.rewards.filter { $0.day == Quota.day }.count)
+        canGrantReward(on: Quota.day, bytes: quota.reward)
     }
-    func grantReward(id: UUID, day: Int, bytes: Int64) throws {
-        guard api.active, day == Quota.day, member == false, bytes > 0, canReward,
-            !index.rewards.contains(where: { $0.id == id })
-        else { return }
+    private func canGrantReward(on day: Int, bytes: Int64) -> Bool {
+        guard journalReadable, api.active, api.session?.scope == disk.scope, member == false,
+            bytes > 0, bytes == quota.reward, let total = freeCapacity(on: day),
+            bytes <= Int64.max - total else { return false }
+        return Int64(index.rewards.lazy.filter { $0.day == day }.count) < quota.times
+    }
+    func grantReward(id: UUID, day: Int, bytes: Int64) throws -> Bool {
+        guard api.active, api.session?.scope == disk.scope else { return false }
+        // A failed read leaves a provisional empty index. Restore it before checking today's claims.
+        try loadIndexIfNeeded()
+        guard day == Quota.day, canGrantReward(on: day, bytes: bytes),
+            !index.rewards.contains(where: { $0.id == id }) else { return false }
         try editIndex { log in
             log.rewards.removeAll { $0.day != day }
             log.rewards.append(Reward(id: id, day: day, bytes: bytes))
         }
+        return true
+    }
+    func refreshAtExpiry(_ expiration: Date) async {
+        while expiration > Date() {
+            do { try await Task.sleep(for: .seconds(min(3600, expiration.timeIntervalSinceNow))) }
+            catch { return }
+        }
+        guard !Task.isCancelled, api.active, membershipExpiration == expiration else { return }
+        // Expiry can also mean an automatic renewal. Pause ads until the server responds.
+        member = nil
+        _ = try? await rights()
     }
     @discardableResult func rights(afterChange: Bool = false) async throws -> Bool {
         // A read started before buySuccess may still contain the previous entitlement.
@@ -221,14 +252,14 @@ final class Drive: ObservableObject {
         let job = Task { @MainActor () throws -> Bool in
             defer { rightsJob = nil }
             var received = false
-            defer { if !received { member = nil } }
+            defer { if !received { member = nil; membershipExpiration = nil } }
             let raw = try await api.call(Settings.cloud("user/get"), query: ["userId": api.owner])
             guard let obj = raw as? Object else { throw Issue.invalid }
-            let id = Wire.string(obj["userId"] ?? obj["id"])
+            let id = Wire.string(obj["userId"]) ?? Wire.string(obj["id"])
             if let id, id != api.owner { throw Issue.changed }
             let guideKey = disk.scope + ".guide"
             if UserDefaults.standard.string(forKey: guideKey) == "classify" {
-                let flag = Wire.bool(obj["isNewUser"] ?? obj["newUser"])
+                let flag = Wire.newUserFlag(obj)
                 let firstAuth = UserDefaults.standard.object(forKey: disk.scope + ".firstAuth") as? Date
                 let created = Wire.date(obj["createTime"])
                 let createdAtLogin = firstAuth.flatMap { first in created.map { abs($0.timeIntervalSince(first)) < 60 }
@@ -247,6 +278,7 @@ final class Drive: ObservableObject {
                 expiry = date
             }
             let entitled = expiry.map { $0 > Date() } ?? false
+            membershipExpiration = entitled ? expiry : nil
             member = entitled
             received = true
             return entitled
@@ -284,8 +316,8 @@ final class Drive: ObservableObject {
             guard let obj = raw as? Object else { throw Issue.invalid }
             try api.check()
             guard releaseJob?.id == id else { return obj }
-            quota = Quota(obj["quotaConfig"] as? Object ?? [:])
-            adList = obj["adList"] as? [Object] ?? []
+            quota = Quota(Wire.releaseField(obj["quotaConfig"]) as? Object ?? [:])
+            adList = Advertising.rows(from: obj["adList"])
             return obj
         }
         releaseJob = (id, lang, job)
@@ -302,6 +334,10 @@ final class Drive: ObservableObject {
     }
     @discardableResult func refreshInventory() async throws -> Inventory {
         if let current = latestRead { return try await current.1.value }
+        if !journalReadable {
+            do { try loadIndexIfNeeded() }
+            catch { if api.active && !(error is CancellationError) { self.error = error.localizedDescription } }
+        }
         let ticket = UUID()
         let version = revision
         let job = Task { @MainActor in
@@ -352,7 +388,7 @@ final class Drive: ObservableObject {
     func refresh() async {
         do {
             _ = try await accountSnapshot()
-            error = nil
+            if journalReadable { error = nil }
         } catch is CancellationError {} catch { if api.active { self.error = error.localizedDescription } }
     }
     func recordSearch(_ text: String) throws {
@@ -405,7 +441,7 @@ final class Drive: ObservableObject {
             return url
         } catch { return nil }
     }
-    func access(_ request: Entry, download: Bool = false) async throws -> Access {
+    func access(_ request: Entry, download: Bool = false, excluding: Set<URL> = []) async throws -> Access {
         var snapshot = try await refreshInventory()
         if request.node == nil, let source = request.virtual,
             !snapshot.nodes.values.contains(where: { $0.source == source }), !request.ancestors.isEmpty
@@ -423,6 +459,7 @@ final class Drive: ObservableObject {
             }
             snapshot = try await refreshInventory()
         }
+        let snapshotRevision = revision
         _ = try await rights()
         _ = try? await release()
         try api.check()
@@ -457,22 +494,22 @@ final class Drive: ObservableObject {
         var detailError: Error?
         for var node in matches {
             guard let id = node.node, try !snapshot.locked(id, limit: total) else { continue }
-            permitted = true
             // A just-registered upload may not have a media URL in the first tree response.
             if node.source == nil, node.original == nil, node.stream == nil, let parent = node.parent,
                let latest = try await reader.tree(parent: parent).first(where: { $0.node == id }) {
                 node = latest
             }
+            if download && node.kind == .folder { continue }
             var detail: Entry?
             if let source = node.source {
-                if source == request.virtual, request.node == nil { detail = request }
+                if !download, source == request.virtual, request.node == nil { detail = request }
                 let playbackURL = node.stream ?? detail?.stream ?? node.original ?? detail?.original ?? node.preview
                     ?? detail?.preview
                 if download || playbackURL == nil {
                     do {
                         if let found = try await reader.detail(source) {
                             detail = found
-                        } else if let found = try await reader.fallback(source) {
+                        } else if !download, let found = try await reader.fallback(source) {
                             detail = found
                         }
                     } catch {
@@ -481,10 +518,39 @@ final class Drive: ObservableObject {
                     }
                 }
             }
-            node.stream = download ? detail?.stream ?? node.stream : node.stream ?? detail?.stream
-            node.original = download
-                ? Entry.preferredOriginal([detail?.original, node.original], stream: node.stream)
-                : node.original ?? detail?.original
+            if download {
+                // Never reuse the old transfer's signed URLs. Prefer a fresh file over a playlist.
+                if detail?.kind == .folder { detail = nil }
+                var details = [detail].compactMap { $0 }
+                let treeNode = node
+                node.selectDownload(details: details, excluding: excluding)
+                if node.original == nil, node.stream == nil || detail == nil || !excluding.isEmpty, let source = node.source {
+                    do {
+                        if let batch = try await reader.fallback(source), batch.kind != .folder {
+                            details.append(batch)
+                            detail = detail ?? batch
+                            node = treeNode
+                            node.selectDownload(details: details, excluding: excluding)
+                        }
+                    } catch {
+                        try api.check()
+                        detailError = error
+                    }
+                }
+                try api.check()
+                guard api.session?.scope == disk.scope, revision == snapshotRevision,
+                      let current = inventory, let latest = current.nodes[id], latest.kind != .folder,
+                      latest.source == snapshot.nodes[id]?.source else {
+                    throw Issue("This saved file is no longer available.")
+                }
+                guard let limit = capacity else { throw Issue("Your storage usage could not be confirmed.") }
+                if try current.locked(id, limit: limit) { continue }
+                if (node.size ?? 0) == 0 { node.size = details.compactMap(\.size).first { $0 > 0 } ?? node.size }
+            } else {
+                node.stream = node.stream ?? detail?.stream
+                node.original = node.original ?? detail?.original
+            }
+            permitted = true
             node.preview = node.preview ?? detail?.preview
             node.cover = node.cover ?? detail?.cover ?? request.cover
             if let kind = detail?.kind, node.kind == .document { node.kind = kind }
@@ -496,6 +562,7 @@ final class Drive: ObservableObject {
         }
         if !permitted { throw Issue("This file is locked. Free up space or choose Plus.") }
         if let detailError { throw detailError }
+        if download { throw Issue("The download did not return a complete file.") }
         throw Issue("A preview is unavailable for this file.")
     }
     func plan(_ entries: [Entry], parent: Int64, completeFolder: Entry? = nil) async throws -> SavePlan {
@@ -653,7 +720,7 @@ final class Drive: ObservableObject {
         }
         try snapshot.destination(plan.parent, limit: limit)
         let existing = snapshot.bindings(in: plan.parent)
-        var output = BatchOutcome()
+        var output = BatchOutcome(folderName: snapshot.nodes[plan.parent]?.name)
         var attempted = false
         defer {
             if attempted || !output.saved.isEmpty {
@@ -733,7 +800,8 @@ final class Drive: ObservableObject {
                 try confirm(nodes, parent: plan.parent, into: &output)
                 updateSaveProgress("Saving files", done: output.saved.count, total: plan.items.count)
                 for node in nodes {
-                    guard let id = node.node, let bytes = node.size else { throw Issue.invalid }
+                    guard let id = node.node, let link = node.source, let bytes = node.size else { throw Issue.invalid }
+                    if snapshot.nodes[id] == nil { output.newlySaved.insert(link) }
                     if snapshot.nodes[id]?.parent != plan.parent { used = try Wire.add(used, bytes) }
                 }
             }

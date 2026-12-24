@@ -6,6 +6,7 @@ struct ProfileScreen: View {
     @EnvironmentObject var desk: Desk
     @EnvironmentObject var drive: Drive
     @EnvironmentObject var ads: Advertising
+    @EnvironmentObject var shop: Subscriptions
     @AppStorage(AppLanguage.preferenceKey) private var language = AppLanguage.defaultCode
 
     var body: some View {
@@ -51,7 +52,7 @@ struct ProfileScreen: View {
                     if drive.member == true {
                         Text(verbatim: L("Plus is active.")).font(.subheadline.weight(.semibold)).foregroundStyle(Color.brand)
                     }
-                    if ads.mayReward {
+                    if !shop.busy && !shop.suppressesAds && ads.mayReward {
                         TextAction(L("Get more space")) { showSpaceOptions() }
                     }
                 }
@@ -84,13 +85,14 @@ struct ProfileScreen: View {
     }
 
     private func showSpaceOptions() {
+        let bytes = drive.quota.reward
         desk.note(L("Get more space"), L("Upgrade to Plus for 10 TB of cloud storage."), [
             Choice(L("See Plus plans"), primary: true) { desk.openPlans() },
-            Choice(L("Watch an ad for space") + " · " + formatBytes(drive.quota.reward)) {
+            Choice(L("Watch an ad for space") + " · " + formatBytes(bytes), rewardBytes: bytes) {
                 desk.panel = nil
                 desk.activity {
-                    _ = try await ads.reward()
-                    await drive.refresh()
+                    guard try await ads.reward(bytes: bytes) else { throw Issue("Finish the ad to get extra storage.") }
+                    desk.notice = Quota.rewardText(bytes: bytes)
                 }
             }, desk.cancel,
         ])
@@ -134,7 +136,13 @@ struct ProfileSettingsScreen: View {
                 ProfileSection(title: L("Account")) {
                     RuleButton(title: L("Sign out"), showsDisclosure: false) {
                         desk.note(L("Sign out of Billow?"), "",
-                                  [Choice(L("Sign out"), primary: true) { identity.signOut() }, desk.cancel])
+                                  [Choice(L("Sign out"), primary: true) {
+                                      identity.signOut()
+                                      if identity.api != nil, let message = identity.message {
+                                          desk.panel = nil
+                                          desk.notice = message
+                                      }
+                                  }, desk.cancel])
                     }
                     RuleButton(title: L("Remove account from this device"), destructive: true, showsDisclosure: false, showsDivider: false) {
                         confirmDeletion()
@@ -166,6 +174,15 @@ struct ProfileSettingsScreen: View {
     }
 
     @ViewBuilder private var supportRows: some View {
+        RuleButton(title: L("Report an ad")) {
+            guard let email = Settings.value("adReportEmail") else {
+                desk.notice = Issue.setup.localizedDescription
+                return
+            }
+            desk.interacted()
+            desk.panel = .reportAd(recipient: email, impression: desk.ads.lastImpression)
+        }
+        .accessibilityIdentifier("account.reportAd")
         RuleButton(title: L("Terms of use")) {
             desk.policy("terms", title: L("Terms of use")) { desk.panel = nil }
         }

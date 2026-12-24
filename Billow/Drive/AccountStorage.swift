@@ -81,8 +81,12 @@ struct AccountDisk {
     }
     func load<T: Decodable>(_ type: T.Type, _ name: String) throws -> T? {
         let file = root.appendingPathComponent(name)
-        guard FileManager.default.fileExists(atPath: file.path) else { return nil }
-        return try JSONDecoder().decode(type, from: Data(contentsOf: file))
+        // A protected file can be temporarily inaccessible during a background wake.
+        // Only a genuinely missing index permits starting from an empty queue.
+        let data: Data
+        do { data = try Data(contentsOf: file) }
+        catch let error as CocoaError where error.code == .fileReadNoSuchFile { return nil }
+        return try JSONDecoder().decode(type, from: data)
     }
     func write<T: Encodable>(_ data: T, _ name: String) throws {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -190,16 +194,21 @@ struct Quota {
     init(_ config: Object = [:]) {
         func count(_ value: Any?, fallback: Int64, bytes: Bool) -> Int64? {
             if value == nil || value is NSNull { return bytes ? fallback * Self.gb : fallback }
-            guard let n = Wire.count(value), !bytes || n <= Int64.max / Self.gb else { return nil }
+            guard let n = Wire.quotaCount(value), !bytes || n <= Int64.max / Self.gb else { return nil }
             return bytes ? n * Self.gb : n
         }
-        uploadRate = Wire.count(config["uploadBytesPerSecond"]) ?? 37_500
-        uploadMaximum = Wire.count(config["uploadMaxBytes"]) ?? 100_000_000
-        activeLinks = Wire.count(config["activeLinkLimit"]) ?? 3
+        uploadRate = Wire.quotaCount(config["uploadBytesPerSecond"]) ?? 37_500
+        uploadMaximum = Wire.quotaCount(config["uploadMaxBytes"]) ?? 100_000_000
+        activeLinks = Wire.quotaCount(config["activeLinkLimit"]) ?? 3
         let main = config["favoriteBaseLimit"]
         base = count(main == nil || main is NSNull ? config["unlimitedAfterAdCount"] : main, fallback: 5, bytes: true)
         reward = count(config["firstAdRewardWatchCount"], fallback: 2, bytes: true) ?? 0
         times = count(config["dailyWatchLimit"], fallback: 3, bytes: false) ?? 0
     }
     static var day: Int { Int(floor((Date().timeIntervalSince1970 - 4 * 3600) / 86400)) }
+    static var nextReset: Date { Date(timeIntervalSince1970: Double(day + 1) * 86400 + 4 * 3600) }
+    static func rewardText(bytes: Int64) -> String {
+        let until = nextReset.formatted(.dateTime.month().day().hour().minute().locale(appLocale))
+        return String(format: L("%@ extra storage until %@"), locale: appLocale, formatBytes(bytes), until)
+    }
 }

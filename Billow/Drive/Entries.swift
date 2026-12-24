@@ -40,6 +40,8 @@ struct Entry: Hashable, Codable, Identifiable {
     var created: Date?
     var stream: URL?
     var original: URL?
+    // Optional so older transfer and history records remain decodable.
+    var alternateOriginals: [URL]?
     var preview: URL?
     var cover: URL?
     var sort: String?
@@ -66,15 +68,33 @@ struct Entry: Hashable, Codable, Identifiable {
         return nil
     }
 
-    static func preferredOriginal(_ candidates: [URL?], stream: URL?) -> URL? {
-        let urls = candidates.compactMap { $0 }
-        return urls.first { $0 != stream && $0.pathExtension.lowercased() != "m3u8" } ?? urls.first
+    private static func mediaURLs(_ row: Object) -> (stream: URL?, original: URL?, alternatives: [URL]?) {
+        let urls = [mediaURL(row["originUrl"]), mediaURL(row["fileUrl"])].compactMap { $0 }
+        let stream = mediaURL(row["m3u8Url"]) ?? urls.first { $0.pathExtension.lowercased() == "m3u8" }
+        let original = urls.first { $0 != stream && $0.pathExtension.lowercased() != "m3u8" } ?? urls.first
+        let others = urls.filter { $0 != original && $0 != stream }
+        return (stream, original, others.isEmpty ? nil : others)
     }
 
-    private static func mediaURLs(_ row: Object) -> (stream: URL?, original: URL?) {
-        let urls = [mediaURL(row["originUrl"]), mediaURL(row["fileUrl"])]
-        let stream = mediaURL(row["m3u8Url"]) ?? urls.compactMap { $0 }.first { $0.pathExtension.lowercased() == "m3u8" }
-        return (stream, preferredOriginal(urls, stream: stream))
+    // Download candidates come only from this refreshed node and its matching details.
+    mutating func selectDownload(details: [Entry], excluding: Set<URL>) {
+        let sources = details + [self]
+        let streams = sources.compactMap(\.stream)
+        var seen = excluding
+        var files: [URL] = []
+        var playlists = streams
+        for entry in sources {
+            for url in [entry.original].compactMap({ $0 }) + (entry.alternateOriginals ?? []) {
+                if streams.contains(url) || url.pathExtension.lowercased() == "m3u8" {
+                    playlists.append(url)
+                } else if seen.insert(url).inserted {
+                    files.append(url)
+                }
+            }
+        }
+        original = files.first
+        alternateOriginals = files.count > 1 ? Array(files.dropFirst()) : nil
+        stream = playlists.first { !excluding.contains($0) }
     }
 
     static func cloud(_ row: Object) throws -> Self {
@@ -84,17 +104,17 @@ struct Entry: Hashable, Codable, Identifiable {
         else { throw Issue.invalid }
         let rawSource = Wire.string(row["externalLinks"]) ?? Wire.string(row["flow_virtual_net_disk"])
         let code = rawSource.map(Links.externalCode)
-        let (stream, original) = mediaURLs(row)
+        let (stream, original, alternatives) = mediaURLs(row)
         return Self(
             id: "c\(id)", name: name,
             kind: folder ? .folder : .resolve(name, mime: Wire.string(row["mimeType"]), stream: stream,
                                              file: original, preview: mediaURL(row["previewUrl"])),
-            size: Wire.count(row["fileSize"]), node: id, parent: parent, source: code,
+            size: Wire.fileBytes(row["fileSize"]), node: id, parent: parent, source: code,
             personal: folder && code == nil && Wire.string(row["flowNetDiskId"]) == nil
                 && Wire.count(row["childrenSyncStatus"]) != 1,
             childrenSyncStatus: Wire.count(row["childrenSyncStatus"]),
             created: Wire.date(row["createTime"]), stream: stream,
-            original: original,
+            original: original, alternateOriginals: alternatives,
             preview: mediaURL(row["previewUrl"]), cover: coverURL(row))
     }
     static func sourceCodes(_ row: Object) -> [String] {
@@ -138,10 +158,10 @@ struct Entry: Hashable, Codable, Identifiable {
             if nested is NSNull || (nested is String && Wire.string(nested) == nil) { return outer }
             return nested
         }
-        let (stream, original) = mediaURLs(info)
+        let (stream, original, alternatives) = mediaURLs(info)
         let preview = mediaURL(info["previewUrl"])
-        let nestedSize = Wire.count(disk["fileSize"])
-        let size = nestedSize == 0 ? Wire.count(row["fileSize"]) ?? nestedSize : Wire.count(info["fileSize"])
+        let nestedSize = Wire.fileBytes(disk["fileSize"])
+        let size = nestedSize == 0 ? Wire.fileBytes(row["fileSize"]) ?? nestedSize : Wire.fileBytes(info["fileSize"])
         let videoHint = Wire.string(info["videoId"]) != nil || ["1", "2", "4"].contains(Wire.string(info["videoType"]) ?? "")
         let kind = FileKind.resolve(title, mime: Wire.string(info["mimeType"]), stream: stream,
                                     file: original, preview: preview, videoHint: videoHint)
@@ -151,7 +171,7 @@ struct Entry: Hashable, Codable, Identifiable {
             size: size, source: landing ?? aliases.first ?? requested,
             virtual: virtual ?? (requested != nil ? aliases.first ?? requested : nil),
             created: Wire.date(disk["createTime"]), stream: stream,
-            original: original,
+            original: original, alternateOriginals: alternatives,
             preview: preview, cover: coverURL(row),
             sort: Wire.string(extra?["sortOrder"]))
     }

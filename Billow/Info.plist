@@ -225,6 +225,8 @@
 	<dict>
 		<key>adApp</key>
 		<string>$(BILLOW_AD_APP)</string>
+		<key>adReportEmail</key>
+		<string>$(BILLOW_AD_REPORT_EMAIL)</string>
 		<key>adsTestMode</key>
 		<string>$(BILLOW_ADS_TEST_MODE)</string>
 		<key>currency</key>

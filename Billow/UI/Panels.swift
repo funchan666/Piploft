@@ -3,6 +3,8 @@ import SwiftUI
 struct PanelHost: View {
     let panel: Panel
     @EnvironmentObject private var ads: Advertising
+    @EnvironmentObject private var drive: Drive
+    @EnvironmentObject private var shop: Subscriptions
     @EnvironmentObject private var desk: Desk
     @FocusState private var editingName: Bool
     private var dismissKeyboard: (() -> Void)? {
@@ -39,7 +41,8 @@ struct PanelHost: View {
     }
     @ViewBuilder private var contents: some View {
         switch panel {
-        case .note(let note):
+        case .note(let note), .adGuide(let note):
+            let showReward = note.rewardBytes == drive.quota.reward && !shop.busy && !shop.suppressesAds && ads.mayReward
             VStack(alignment: .leading, spacing: 16) {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(verbatim: note.title).font(.title2.weight(.bold)).tracking(-0.5).accessibilityAddTraits(
@@ -47,9 +50,12 @@ struct PanelHost: View {
                     if !note.detail.isEmpty {
                         Text(verbatim: note.detail).font(.subheadline).foregroundStyle(Color.secondaryInk)
                     }
+                    if showReward, let bytes = note.rewardBytes {
+                        Text(verbatim: Quota.rewardText(bytes: bytes)).font(.subheadline.weight(.semibold))
+                    }
                 }
                 VStack(spacing: 8) {
-                    ForEach(note.actions) { action in
+                    ForEach(note.actions.filter { $0.rewardBytes == nil || showReward }) { action in
                         Button(role: action.destructive ? .destructive : nil, action: action.run) {
                             Text(verbatim: action.title)
                         }.buttonStyle(BillowButton(primary: action.primary, destructive: action.destructive))
@@ -61,6 +67,8 @@ struct PanelHost: View {
                 focus: $editingName, action: action)
         case .destination(let req): DestinationPanel(request: req)
         case .language: LanguagePanel()
+        case .reportAd(let recipient, let impression):
+            AdReportPanel(recipient: recipient, impression: impression)
         case .web, .welcome: EmptyView()
         }
     }

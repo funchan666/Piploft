@@ -22,6 +22,7 @@ BILLOW_YEAR_ORDER_USD = 9999
 BILLOW_TERMS = $(BILLOW_WEBSITE)/terms-of-service/
 BILLOW_PRIVACY = $(BILLOW_WEBSITE)/privacy-policy/
 BILLOW_WEBSITE = https:/$()/www.billow.uno
+BILLOW_AD_REPORT_EMAIL = caleb@owenmeeks.pics
 // YES selects Google's demo app and units for every build configuration.
 BILLOW_ADS_TEST_MODE = NO
 BILLOW_AD_APP_YES = ca-app-pub-3940256099942544~1458002511

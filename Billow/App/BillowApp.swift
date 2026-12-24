@@ -332,8 +332,16 @@ struct WorkspaceRoot: View {
     init(api: API) { _desk = StateObject(wrappedValue: Desk(api)) }
     var body: some View {
         DeskSurface().id(language).environmentObject(desk).environmentObject(desk.drive).environmentObject(desk.device)
-            .environmentObject(desk.shop).environmentObject(desk.ads)
+            .environmentObject(desk.shop).environmentObject(desk.ads).environmentObject(desk.uploads)
             .task { await desk.start(identity) }
+            .task(id: phase) {
+                guard phase == .active else { return }
+                while !Task.isCancelled && desk.drive.api.active {
+                    desk.drive.refreshQuotaDay()
+                    let delay = max(1, Quota.nextReset.timeIntervalSinceNow)
+                    do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+                }
+            }
             .onChange(of: phase) { _, p in
                 if p == .background { desk.background() }
                 if p == .active { Task { await desk.foreground() } }
@@ -353,6 +361,11 @@ struct DeskSurface: View {
     @EnvironmentObject var shop: Subscriptions
     @EnvironmentObject var ads: Advertising
     @State private var dockHeight: CGFloat = 0
+    @Environment(\.scenePhase) private var phase
+    private var rewardUnit: String? {
+        guard phase == .active, case .note(let note) = desk.panel, note.rewardBytes == drive.quota.reward else { return nil }
+        return ads.preloadUnit(5)
+    }
     var body: some View {
         ZStack {
             ZStack {
@@ -398,23 +411,54 @@ struct DeskSurface: View {
                     }.frame(maxWidth: 660).padding(.horizontal, 14).protectedBar(atTop: true)
                 }
             }
+            .task(id: phase == .active ? drive.membershipExpiration : nil) {
+                if phase == .active, let expiration = drive.membershipExpiration {
+                    await drive.refreshAtExpiry(expiration)
+                }
+            }
+            .task(id: phase == .active ? ads.preloadUnit(1) : nil) {
+                if phase == .active { await ads.maintainOpen() }
+            }
+            .task(id: phase == .active ? ads.preloadUnit(3) : nil) {
+                if phase == .active { await ads.maintainInterstitial() }
+            }
+            .task(id: rewardUnit) {
+                if rewardUnit != nil { await ads.maintainReward() }
+            }
+            .simultaneousGesture(DragGesture(minimumDistance: 8).onChanged { _ in desk.interacted() })
+            .onChange(of: identity.working) { _, working in
+                if !working {
+                    desk.checkGuide()
+                    Task { await desk.prepareConsent() }
+                }
+            }
             .onChange(of: desk.tab) { _, _ in desk.interacted() }
             .onChange(of: desk.currentPage) { _, page in
                 if page == nil { desk.checkGuide() } else { desk.interacted() }
             }
-            .onChange(of: desk.panel == nil) { _, closed in if closed { desk.checkGuide() } }
-            .onChange(of: desk.busy) { _, busy in if !busy { desk.checkGuide() } }
-            .onChange(of: drive.member) { _, member in
-                if member == true { ads.clearPending() }
-                desk.checkGuide()
+            .onChange(of: desk.reportingAd) { _, reporting in
+                if !reporting, let incoming = identity.incoming { desk.receive(incoming, identity: identity) }
             }
+            .onChange(of: desk.panel == nil) { _, closed in
+                if closed {
+                    desk.checkGuide()
+                    Task { await desk.prepareConsent() }
+                } else { desk.interacted() }
+            }
+            .onChange(of: desk.busy) { _, busy in if !busy { desk.checkGuide() } }
+            .onChange(of: drive.member) { _, _ in desk.membershipChanged() }
+            .onChange(of: shop.suppressesAds) { _, _ in desk.membershipChanged() }
+            .onChange(of: shop.checkingAdEligibility) { _, _ in desk.membershipChanged() }
             .onChange(of: ads.busy || drive.writing || desk.transferBusy) { _, busy in
                 if !busy, let value = identity.incoming { desk.receive(value, identity: identity) }
                 if !busy { desk.checkGuide() }
             }
             .onChange(of: shop.busy) { _, busy in
                 if !busy, let value = identity.incoming { desk.receive(value, identity: identity) }
-                if !busy { desk.checkGuide() }
+                if !busy {
+                    desk.checkGuide()
+                    Task { await desk.prepareConsent() }
+                }
             }
             .background {
                 if let route = desk.media, route.item.kind == .video {
@@ -433,10 +477,8 @@ struct DeskSurface: View {
     private func noticeBar(_ text: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
             Text(verbatim: text).font(.subheadline).frame(maxWidth: .infinity, alignment: .leading)
-            if !desk.showingSaveSuccess {
-                TextAction(L("Done")) { desk.notice = nil }
-            }
-        }.padding(.horizontal, 14).padding(.vertical, desk.showingSaveSuccess ? 12 : 4).foregroundStyle(Color.ink)
+            TextAction(L("Done")) { desk.notice = nil }
+        }.padding(.horizontal, 14).padding(.vertical, 4).foregroundStyle(Color.ink)
             .background(Color.surface, in: RoundedRectangle(cornerRadius: 12))
             .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Color.hairline) }
     }
@@ -501,15 +543,19 @@ private struct DriveDock: View {
     private var controls: some View {
         HStack(spacing: 10) {
             ViewThatFits(in: .horizontal) {
-                DockTabs(selection: $selection, showAllNames: type.isAccessibilitySize)
-                    .fixedSize(horizontal: true, vertical: true)
-                if !type.isAccessibilitySize {
-                    DockTabs(selection: $selection, showAllNames: false, showSelectedName: false)
+                if type.isAccessibilitySize {
+                    DockTabs(selection: $selection, showAllNames: true)
                         .fixedSize(horizontal: true, vertical: true)
                 }
+                DockTabs(selection: $selection, showAllNames: false)
+                    .fixedSize(horizontal: true, vertical: true)
+                // Keep every destination reachable without a sideways swipe on narrow displays.
+                // Each icon retains its VoiceOver label and large content viewer.
+                DockTabs(selection: $selection, showAllNames: false, showSelectedName: false)
+                    .fixedSize(horizontal: true, vertical: true)
                 ScrollViewReader { proxy in
                     ScrollView(.horizontal, showsIndicators: false) {
-                        DockTabs(selection: $selection, showAllNames: type.isAccessibilitySize)
+                        DockTabs(selection: $selection, showAllNames: false, showSelectedName: false)
                     }
                     .onAppear { proxy.scrollTo(selection, anchor: .center) }
                     .onChange(of: selection) { _, tab in proxy.scrollTo(tab, anchor: .center) }
