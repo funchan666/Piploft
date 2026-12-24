@@ -624,12 +624,22 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
         let product = tx.payment.productIdentifier
         let id = tx.transactionIdentifier
         let original = signed.map { String($0.originalID) } ?? (tx.transactionState == .restored ? tx.original?.transactionIdentifier : nil)
-        let token = signed?.appAccountToken ?? token(for: tx)
+        let queueToken = token(for: tx)
+        let token = signed?.appAccountToken ?? queueToken
         let local = try orders().filter { $0.product == product && $0.user == drive.api.owner }
         // An original transaction can span plan switches. It cannot override a
         // signed order token belonging to another Billow account.
-        if let signed, signed.appAccountToken != nil {
+        if let signed, let signedToken = signed.appAccountToken {
             guard try belongsToAccount(signed) else { return nil }
+            if let queueToken, queueToken != signedToken {
+                // A switch can carry the old signed token and the new queue token.
+                // Both must be bound to this login and the same subscription chain.
+                guard let change = local.first(where: {
+                    $0.id == queueToken && $0.failure == nil && $0.switchOriginal == original
+                        && $0.switchRequestedAt.map { $0 <= signed.purchaseDate } == true
+                }) else { return nil }
+                return change
+            }
         }
 
         // A cancellation must never delete a settled purchase from this subscription chain.
@@ -869,7 +879,6 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
             let signed = try result.payloadValue
             guard isPlus(signed), signed.productID == tx.payment.productIdentifier,
                   signed.ownershipType == .purchased else { throw Issue.invalid }
-            if let token = token(for: tx), let signedToken = signed.appAccountToken, token != signedToken { throw Issue(unlinked) }
             return signed
         }
         return nil
@@ -893,6 +902,7 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
             if current && state != .purchasing { endCheckout() }
         }
         let paid = state == .purchased || state == .restored
+        if paid { processing = true }
         var needsMatch = paid
         defer {
             if needsMatch, observing, drive.api.active, queue.transactions.contains(tx) {
@@ -945,8 +955,8 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
             case .failed, .purchased, .restored: break
             @unknown default: return true
             }
-            processing = true
             if state == .failed {
+                processing = true
                 let canceled = (tx.error as? SKError)?.code == .paymentCancelled
                 let failure = canceled ? "canceled" : "error"
                 order.failure = failure

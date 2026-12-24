@@ -369,7 +369,10 @@ final class Desk: ObservableObject {
         panel = nil
         notice = nil
         returnFromPlans = nil
-        if currentPage == .plans { pop() }
+        if currentPage == .plans {
+            shop.resetPresentation()
+            pop()
+        }
         playedInFolder = false
         media = nil
         nextMedia = nil
