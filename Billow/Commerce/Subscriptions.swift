@@ -624,9 +624,10 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
         let product = tx.payment.productIdentifier
         let id = tx.transactionIdentifier
         let original = signed.map { String($0.originalID) } ?? (tx.transactionState == .restored ? tx.original?.transactionIdentifier : nil)
-        let queueToken = token(for: tx)
+        let queueToken = self.token(for: tx)
         let token = signed?.appAccountToken ?? queueToken
         let local = try orders().filter { $0.product == product && $0.user == drive.api.owner }
+        var linkedSwitch: Order?
         // An original transaction can span plan switches. It cannot override a
         // signed order token belonging to another Billow account.
         if let signed, let signedToken = signed.appAccountToken {
@@ -638,7 +639,7 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
                     $0.id == queueToken && $0.failure == nil && $0.switchOriginal == original
                         && $0.switchRequestedAt.map { $0 <= signed.purchaseDate } == true
                 }) else { return nil }
-                return change
+                linkedSwitch = change
             }
         }
 
@@ -660,6 +661,7 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
             return false
         }
         if !exact.isEmpty { return exact.count == 1 ? exact[0] : nil }
+        if let linkedSwitch { return linkedSwitch }
         if let token, let pending = local.first(where: { $0.id == token && $0.transactionID == nil && $0.failure == nil }) {
             return pending
         }
