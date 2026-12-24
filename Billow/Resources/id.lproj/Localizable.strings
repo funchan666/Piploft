@@ -117,6 +117,8 @@
 "Subscribe" = "Berlangganan";
 "Restore purchases" = "Pulihkan pembelian";
 "Subscriptions renew automatically unless cancelled in your Apple account before renewal." = "Langganan diperpanjang otomatis kecuali dibatalkan di akun Apple sebelum perpanjangan.";
+"Restoring purchases…" = "Memulihkan pembelian…";
+"Restore timed out. Try restoring purchases again." = "Waktu pemulihan habis. Coba pulihkan pembelian lagi.";
 "Checking your purchase…" = "Memeriksa pembelian…";
 "Plus is active." = "Plus aktif.";
 "Purchase cancelled." = "Pembelian dibatalkan.";

@@ -210,7 +210,7 @@ final class Desk: ObservableObject {
         UIAccessibility.post(notification: .announcement, argument: message)
     }
     func closePlans() {
-        guard currentPage == .plans, !shop.busy else { return }
+        guard currentPage == .plans, !shop.blocksNavigation else { return }
         pop()
         didLeavePlans()
     }

@@ -117,6 +117,8 @@
 "Subscribe" = "اشتراك";
 "Restore purchases" = "استعادة المشتريات";
 "Subscriptions renew automatically unless cancelled in your Apple account before renewal." = "يتجدد الاشتراك تلقائيًا ما لم تلغه في حساب Apple قبل التجديد.";
+"Restoring purchases…" = "جارٍ استعادة المشتريات…";
+"Restore timed out. Try restoring purchases again." = "انتهت مهلة الاستعادة. حاول استعادة المشتريات مرة أخرى.";
 "Checking your purchase…" = "جارٍ التحقق من الشراء…";
 "Plus is active." = "اشتراك Plus نشط.";
 "Purchase cancelled." = "أُلغي الشراء.";

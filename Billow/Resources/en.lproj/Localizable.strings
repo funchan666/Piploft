@@ -117,6 +117,8 @@
 "Subscribe" = "Subscribe";
 "Restore purchases" = "Restore purchases";
 "Subscriptions renew automatically unless cancelled in your Apple account before renewal." = "Subscriptions renew automatically unless cancelled in your Apple account before renewal.";
+"Restoring purchases…" = "Restoring purchases…";
+"Restore timed out. Try restoring purchases again." = "Restore timed out. Try restoring purchases again.";
 "Checking your purchase…" = "Checking your purchase…";
 "Plus is active." = "Plus is active.";
 "Purchase cancelled." = "Purchase cancelled.";

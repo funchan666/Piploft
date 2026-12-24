@@ -297,6 +297,10 @@ final class API {
         if session == nil, [401, 403].contains(http.statusCode) {
             throw Rejection(code: http.statusCode, message: L("Please sign in again."), httpStatus: http.statusCode)
         }
+        // A gateway outage can return HTML or an empty response instead of a service code.
+        if path == Settings.cloud("user/get"), (500..<600).contains(http.statusCode) {
+            throw Rejection(code: http.statusCode, message: L("The request failed. Try again."), httpStatus: http.statusCode)
+        }
         guard (200..<300).contains(http.statusCode) else { throw Issue("The request failed. Try again.") }
         guard success else { throw Issue.invalid }
         guard let value = envelope?["data"] else { throw Issue.invalid }

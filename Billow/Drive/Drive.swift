@@ -257,8 +257,8 @@ final class Drive: ObservableObject {
         if let job = rightsJob { return try await job.value }
         let job = Task { @MainActor () throws -> Bool in
             defer { rightsJob = nil }
-            var received = false
-            defer { if !received { confirmedMember = nil; membershipExpiration = nil } }
+            var keepEntitlement = false
+            defer { if !keepEntitlement { confirmedMember = nil; membershipExpiration = nil } }
             let raw: Any
             do {
                 raw = try await api.call(Settings.cloud("user/get"), query: ["userId": api.owner])
@@ -266,7 +266,7 @@ final class Drive: ObservableObject {
                 // A temporary outage is not a revocation. Keep only an unexpired,
                 // server-confirmed entitlement for this login and still fail the read.
                 let transient = error is URLError || ((error as? Rejection)?.httpStatus ?? 0) >= 500
-                received = transient && api.session?.scope == disk.scope && member == true
+                keepEntitlement = transient && api.session?.scope == disk.scope && member == true
                 throw error
             }
             guard let obj = raw as? Object else { throw Issue.invalid }
@@ -295,7 +295,7 @@ final class Drive: ObservableObject {
             let entitled = expiry.map { $0 > Date() } ?? false
             membershipExpiration = entitled ? expiry : nil
             confirmedMember = entitled
-            received = true
+            keepEntitlement = true
             return entitled
         }
         rightsJob = job
@@ -554,19 +554,20 @@ final class Drive: ObservableObject {
                         detailError = error
                     }
                 }
-                try api.check()
-                guard api.session?.scope == disk.scope, revision == snapshotRevision,
-                      let current = inventory, let latest = current.nodes[id], latest.kind != .folder,
-                      latest.source == snapshot.nodes[id]?.source else {
-                    throw Issue("This saved file is no longer available.")
-                }
-                guard let limit = capacity else { throw Issue("Your storage usage could not be confirmed.") }
-                if try current.locked(id, limit: limit) { continue }
                 if (node.size ?? 0) == 0 { node.size = details.compactMap(\.size).first { $0 > 0 } ?? node.size }
             } else {
                 node.stream = node.stream ?? detail?.stream
                 node.original = node.original ?? detail?.original
             }
+            // Both previews and downloads may span an expiry, refund or inventory change.
+            try api.check()
+            guard api.session?.scope == disk.scope, revision == snapshotRevision,
+                  let current = inventory, let latest = current.nodes[id], latest.kind != .folder,
+                  latest.source == snapshot.nodes[id]?.source else {
+                throw Issue("This saved file is no longer available.")
+            }
+            guard let limit = capacity else { throw Issue("Your storage usage could not be confirmed.") }
+            if try current.locked(id, limit: limit) { continue }
             permitted = true
             node.preview = node.preview ?? detail?.preview
             node.cover = node.cover ?? detail?.cover ?? request.cover

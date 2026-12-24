@@ -117,6 +117,8 @@
 "Subscribe" = "登録する";
 "Restore purchases" = "購入を復元";
 "Subscriptions renew automatically unless cancelled in your Apple account before renewal." = "更新前にAppleアカウントで解約しない限り、登録は自動更新されます。";
+"Restoring purchases…" = "購入を復元中…";
+"Restore timed out. Try restoring purchases again." = "復元がタイムアウトしました。もう一度購入を復元してください。";
 "Checking your purchase…" = "購入を確認中…";
 "Plus is active." = "Plusは有効です。";
 "Purchase cancelled." = "購入をキャンセルしました。";

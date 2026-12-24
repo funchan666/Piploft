@@ -365,9 +365,15 @@ private struct LocalDirectory: View {
                     }
                 })
             if file.entry.kind == .video {
+                let needsPlus = desk.drive.member == false
+                let title = L("Save video to Photos") + (needsPlus ? " · " + L("Billow Plus") : "")
                 choices.append(
-                    Choice(L("Save video to Photos")) {
+                    Choice(title) {
                         desk.panel = nil
+                        if needsPlus && desk.drive.member == false {
+                            desk.openPlans()
+                            return
+                        }
                         desk.activity {
                             try await device.saveVideoToPhotos(file)
                             desk.notice = L("Saved to Photos.")

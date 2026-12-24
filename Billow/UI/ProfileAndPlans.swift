@@ -213,7 +213,7 @@ struct PlansScreen: View {
     @EnvironmentObject var drive: Drive
     @Environment(\.dynamicTypeSize) private var type
     @State private var selected: Term = .year
-    @ScaledMetric(relativeTo: .largeTitle) private var capacitySize: CGFloat = 58
+    @ScaledMetric(relativeTo: .largeTitle) private var titleSize: CGFloat = 38
 
     @State private var products: [Term: Product] = [:]
     @State private var catalogStore: String?
@@ -223,82 +223,54 @@ struct PlansScreen: View {
     @State private var catalogError: String?
     @State private var managingSubscriptions = false
 
+    private var feedback: String? {
+        if shop.restoring { return L("Restoring purchases…") }
+        if shop.busy { return L("Checking your purchase…") }
+        if let status = shop.status { return status }
+        if planVerified, shop.plan?.owned == false { return L(shop.unlinked) }
+        return shop.pendingMessage
+    }
+
+    private var restoreAction: some View {
+        TextAction(L("Restore purchases")) { Task { await shop.restore() } }
+            .disabled(shop.busy)
+    }
+
     var body: some View {
         VStack(spacing: 0) {
-            VStack(spacing: 4) {
-                HStack(spacing: 12) {
-                    BackAction { desk.closePlans() }
-                    Spacer(minLength: 0)
-                    TextAction(L("Restore purchases")) { Task { await shop.restore() } }
-                }.disabled(shop.busy)
-                if shop.busy {
-                    ProgressMessage(line: L("Checking your purchase…"))
-                } else if let status = shop.status {
-                    ViewThatFits(in: .vertical) {
-                        Text(verbatim: status).fixedSize(horizontal: false, vertical: true)
-                        ScrollView { Text(verbatim: status) }
-                    }
-                    .font(.subheadline.weight(.medium)).multilineTextAlignment(.center)
-                    .frame(maxHeight: type.isAccessibilitySize ? 110 : 80)
-                    .accessibilityLabel(Text(verbatim: status))
-                }
-            }.frame(maxWidth: 560).padding(.horizontal, 20).protectedBar(atTop: true)
+            HStack(spacing: 12) {
+                BackAction { desk.closePlans() }.disabled(shop.blocksNavigation)
+                    .opacity(shop.blocksNavigation ? 0.55 : 1)
+                Spacer(minLength: 0)
+                if !type.isAccessibilitySize { restoreAction }
+            }
+            .frame(maxWidth: 560).padding(.horizontal, 20).protectedBar(atTop: true)
 
-            Column(width: 560, spacing: 26) {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(verbatim: L("Billow Plus")).font(.headline).foregroundStyle(Color.brand)
-                        .accessibilityAddTraits(.isHeader)
-                    Text(verbatim: formatBytes(10_000_000_000_000))
-                        .font(.system(size: capacitySize, weight: .medium, design: .serif)).tracking(-2)
-                    Text(verbatim: L("Cloud storage")).font(.title3.weight(.semibold))
-                    HStack(spacing: 10) {
-                        Glyph(name: "Transfer", size: 20).foregroundStyle(Color.brand)
-                        Text(verbatim: L("Faster transfers with Plus")).font(.headline)
-                    }
-                    HStack(spacing: 10) {
-                        Glyph(name: "ShareLink", size: 20).foregroundStyle(Color.brand)
-                        Text(verbatim: L("Preview shared files before saving")).font(.headline)
-                    }
-                    if drive.member == false {
-                        Text(verbatim: L("Free downloads: 300 KB/s")).font(.footnote).foregroundStyle(Color.secondaryInk)
-                    }
-                    Text(verbatim: L("Browse without ads and save eligible videos to Photos."))
-                        .font(.body).foregroundStyle(Color.secondaryInk)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                VStack(alignment: .leading, spacing: 8) {
-                    if loadingProducts {
-                        ProgressMessage(line: L("Loading…"))
-                    } else {
-                        VStack(spacing: 0) {
-                            ForEach(Term.allCases) { term in
-                                if let product = products[term] {
-                                    planRow(term, product: product)
-                                    if term == .month, products[.year] != nil { Hairline() }
-                                }
+            ScrollViewReader { scroll in
+                Column(width: 560, spacing: 22) {
+                    if let feedback {
+                        Group {
+                            if shop.busy {
+                                ProgressMessage(line: feedback)
+                            } else {
+                                Text(verbatim: feedback).font(.subheadline.weight(.medium))
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .padding(.vertical, 14)
                             }
                         }
-                        .clipShape(RoundedRectangle(cornerRadius: 18))
-                        .overlay { if !products.isEmpty { RoundedRectangle(cornerRadius: 18).strokeBorder(Color.hairline).allowsHitTesting(false) } }
-                        if let catalogError {
-                            Text(verbatim: catalogError).font(.subheadline).foregroundStyle(Color.secondaryInk)
-                            TextAction(L("Reload local prices")) { catalogRequest += 1 }.disabled(shop.busy)
-                        }
+                        .padding(.horizontal, 16).frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.tintPaper, in: RoundedRectangle(cornerRadius: 16))
+                        .id("purchase-feedback")
                     }
+                    benefits
+                    if type.isAccessibilitySize { restoreAction }
+                    planChoices
+                    billingActions
                 }
-
-                VStack(alignment: .leading, spacing: 10) {
-                    if planVerified, shop.plan?.owned == false, shop.status != L(shop.unlinked) {
-                        Text(verbatim: L(shop.unlinked)).font(.subheadline).foregroundStyle(Color.secondaryInk)
-                    }
-                    purchaseButton
-                    TextAction(L("Manage subscriptions")) { managingSubscriptions = true }.disabled(shop.busy)
-                    Text(verbatim: L("Subscriptions renew automatically unless cancelled in your Apple account before renewal."))
-                        .font(.footnote).foregroundStyle(Color.secondaryInk)
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 20) { legalLinks }.fixedSize(horizontal: true, vertical: true)
-                        VStack(alignment: .leading, spacing: 0) { legalLinks }
-                    }.disabled(shop.busy)
+                .onChange(of: feedback) { _, message in
+                    guard let message, shop.completion == nil else { return }
+                    scroll.scrollTo("purchase-feedback", anchor: .top)
+                    UIAccessibility.post(notification: .announcement, argument: message)
                 }
             }
         }
@@ -312,6 +284,7 @@ struct PlansScreen: View {
                 let store = await Storefront.current?.id
                 let loaded = try await Term.loadProducts()
                 try Task.checkCancellation()
+                guard !loaded.isEmpty else { throw Issue("This subscription is unavailable in your store. Try again.") }
                 catalogStore = store
                 products = loaded
                 if loaded[selected] == nil, let first = Term.allCases.first(where: { loaded[$0] != nil }) { selected = first }
@@ -362,12 +335,96 @@ struct PlansScreen: View {
         .onChange(of: shop.restoring) { _, restoring in
             if !restoring { catalogRequest += 1 }
         }
-        .onChange(of: shop.status) { _, status in
-            if let status { UIAccessibility.post(notification: .announcement, argument: status) }
-        }
+        .onChange(of: shop.catalogRevision) { _, _ in catalogRequest += 1 }
         .onChange(of: shop.plan?.original) { _, _ in selectCurrentPlan() }
         .onChange(of: shop.plan?.product) { _, _ in selectCurrentPlan() }
         .accessibilityAction(.escape) { desk.closePlans() }
+    }
+
+    private var title: some View {
+        Text(verbatim: L("Billow Plus"))
+            .font(.system(size: titleSize, weight: .semibold, design: .serif)).tracking(-1)
+            .fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
+    }
+
+    private var benefits: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    title.fixedSize()
+                    Spacer(minLength: 0)
+                    Image(decorative: "TransferCloud").resizable().scaledToFit().frame(width: 122)
+                }
+                title
+            }
+            benefit("BillowDrive", String(format: L("%@ of cloud storage"), locale: appLocale,
+                                          formatBytes(10_000_000_000_000)))
+            VStack(alignment: .leading, spacing: 3) {
+                benefit("Transfer", L("Faster transfers with Plus"))
+                if drive.member == false {
+                    Text(verbatim: L("Free downloads: 300 KB/s")).font(.footnote)
+                        .foregroundStyle(Color.secondaryInk).padding(.leading, 34)
+                }
+            }
+            benefit("ShareLink", L("Preview shared files before saving"))
+            Text(verbatim: L("Browse without ads and save eligible videos to Photos."))
+                .font(.subheadline).foregroundStyle(Color.secondaryInk)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func benefit(_ icon: String, _ label: String) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            Glyph(name: icon, size: 22).foregroundStyle(Color.brand).accessibilityHidden(true)
+            Text(verbatim: label).font(.headline).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var planChoices: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if loadingProducts {
+                ProgressMessage(line: L("Loading…"))
+            } else {
+                if planVerified, let plan = shop.plan, plan.owned,
+                   let current = Term.allCases.first(where: { $0.productID == plan.product }), products[current] == nil {
+                    Text(verbatim: L("Current plan") + " · " + L(current == .month ? "Monthly" : "Yearly"))
+                        .font(.headline)
+                }
+                if !products.isEmpty {
+                    VStack(spacing: 0) {
+                        ForEach(Term.allCases) { term in
+                            if let product = products[term] {
+                                planRow(term, product: product)
+                                if term == .month, products[.year] != nil { Hairline() }
+                            }
+                        }
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 18))
+                    .overlay { RoundedRectangle(cornerRadius: 18).strokeBorder(Color.hairline).allowsHitTesting(false) }
+                }
+                if let catalogError {
+                    Text(verbatim: catalogError).font(.subheadline).foregroundStyle(Color.secondaryInk)
+                    TextAction(L("Reload local prices")) { catalogRequest += 1 }.disabled(shop.busy)
+                }
+            }
+        }
+    }
+
+    private var billingActions: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(verbatim: L("Subscriptions renew automatically unless cancelled in your Apple account before renewal."))
+                .font(.footnote).foregroundStyle(Color.secondaryInk).fixedSize(horizontal: false, vertical: true)
+            purchaseButton
+            if drive.member == true, feedback == nil {
+                Text(verbatim: L("Plus is active.")).font(.subheadline.weight(.semibold)).foregroundStyle(Color.brand)
+            }
+            TextAction(L("Manage subscriptions")) { managingSubscriptions = true }.disabled(shop.busy)
+            Hairline()
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 20) { legalLinks }.fixedSize(horizontal: true, vertical: true)
+                VStack(alignment: .leading, spacing: 0) { legalLinks }
+            }.disabled(shop.busy)
+        }
     }
 
     @ViewBuilder private var legalLinks: some View {
@@ -386,84 +443,81 @@ struct PlansScreen: View {
     }
 
     private func canSwitch(to product: Product) -> Bool {
-        guard let plan = shop.plan, plan.owned else { return false }
+        guard planVerified, let plan = shop.plan, plan.owned, drive.member == true else { return false }
         return plan.group == product.subscription?.subscriptionGroupID && plan.product != product.id && plan.next != product.id
     }
 
     private func selectCurrentPlan() {
-        guard let current = shop.plan?.product,
-              let term = Term.allCases.first(where: { $0.productID == current }) else { return }
+        guard planVerified, let plan = shop.plan, plan.owned,
+              let term = Term.allCases.first(where: { products[$0]?.id == plan.product }) else { return }
         selected = term
     }
 
-    private var purchaseButton: some View {
-        let product = products[selected]
-        let title: String
-        let actionable: Bool
-        if let plan = shop.plan {
-            if let product, canSwitch(to: product) {
-                title = String(format: L("Switch to %@"), product.displayName)
-                actionable = true
-            } else {
-                title = L(plan.next != nil && plan.next != plan.product && plan.next == product?.id ? "At next renewal" : "Current plan")
-                actionable = false
+    private var canChoose: Bool {
+        guard planVerified, !loadingProducts, shop.pendingMessage == nil else { return false }
+        if let plan = shop.plan { return plan.owned && drive.member == true }
+        return drive.member != true
+    }
+
+    @ViewBuilder private var purchaseButton: some View {
+        if let product = products[selected], canChoose, shop.plan == nil || canSwitch(to: product) {
+            let action = shop.plan == nil ? L("Subscribe") : String(format: L("Switch to %@"), product.displayName)
+            let price = product.displayPrice + " " + L(selected == .month ? "per month" : "per year")
+            Button {
+                guard !shop.busy, canChoose else { return }
+                submit(selected, product)
+            } label: {
+                ViewThatFits(in: .horizontal) {
+                    Text(verbatim: action + " · " + price).fixedSize()
+                    VStack(spacing: 4) {
+                        Text(verbatim: action)
+                        Text(verbatim: price).monospacedDigit()
+                    }.fixedSize(horizontal: false, vertical: true)
+                }
             }
-        } else {
-            actionable = drive.member != true
-            title = L(actionable ? "Subscribe" : "Plus is active.")
+            .buttonStyle(BillowButton(primary: true)).disabled(shop.busy)
         }
-        return Button {
-            guard let product, actionable, planVerified else { return }
-            submit(selected, product)
-        } label: {
-            if let product, let period = product.subscription?.subscriptionPeriod, actionable, planVerified {
-                Text(verbatim: title + " · " + product.displayPrice + " / " + period.formatted(product.subscriptionPeriodFormatStyle))
-                    .fixedSize(horizontal: false, vertical: true)
-            } else {
-                Text(verbatim: title)
-            }
-        }
-        .buttonStyle(BillowButton(primary: true))
-        .disabled(shop.busy || loadingProducts || !planVerified || product == nil || !actionable)
     }
 
     private func planRow(_ term: Term, product: Product) -> some View {
-        let layout = type.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
-            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 12))
-        let plan = shop.plan
-        let current = plan?.product == product.id
-        let scheduled = !current && plan?.next == product.id
-        let canSwitch = self.canSwitch(to: product)
+        let current = planVerified && shop.plan?.owned == true && shop.plan?.product == product.id
+        let scheduled = planVerified && shop.plan?.owned == true && !current && shop.plan?.next == product.id
+        let checked = current && !canChoose || (canChoose && selected == term)
+        let name = VStack(alignment: .leading, spacing: 3) {
+            Text(verbatim: product.displayName).font(.headline)
+            if current || scheduled || (canChoose && canSwitch(to: product)) {
+                Text(verbatim: L(current ? "Current plan" : scheduled ? "At next renewal" : "Switch to this plan"))
+                    .font(.footnote).foregroundStyle(Color.secondaryInk)
+            }
+        }
+        let price = Text(verbatim: product.displayPrice).font(.title3.weight(.semibold)).monospacedDigit()
+        let period = Text(verbatim: L(term == .month ? "per month" : "per year"))
+            .font(.subheadline).foregroundStyle(Color.secondaryInk)
         return Button {
             selected = term
             shop.status = nil
         } label: {
             HStack(spacing: 12) {
-                CheckField(selected: selected == term)
-                layout {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(verbatim: product.displayName).font(.headline)
-                        if current || scheduled || canSwitch {
-                            Text(verbatim: L(current ? "Current plan" : scheduled ? "At next renewal" : "Switch to this plan"))
-                                .font(.footnote).foregroundStyle(Color.secondaryInk)
-                        }
-                    }.frame(maxWidth: .infinity, alignment: .leading)
-                    VStack(alignment: type.isAccessibilitySize ? .leading : .trailing, spacing: 2) {
-                        Text(verbatim: product.displayPrice).font(.title3.weight(.semibold)).monospacedDigit()
-                        if let period = product.subscription?.subscriptionPeriod {
-                            Text(verbatim: period.formatted(product.subscriptionPeriodFormatStyle)).font(.caption).foregroundStyle(Color.secondaryInk)
-                        }
+                if canChoose { CheckField(selected: checked) }
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .firstTextBaseline, spacing: 12) {
+                        name.fixedSize()
+                        Spacer(minLength: 0)
+                        VStack(alignment: .trailing, spacing: 2) { price; period }.fixedSize()
                     }
-                }
+                    VStack(alignment: .leading, spacing: 4) { name; price; period }
+                }.frame(maxWidth: .infinity, alignment: .leading)
             }
             .fixedSize(horizontal: false, vertical: true).multilineTextAlignment(.leading)
-            .padding(.horizontal, 16).padding(.vertical, 12).frame(maxWidth: .infinity, minHeight: 62)
-            .background((selected == term) ? Color.tintPaper : .surface).contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityAddTraits((selected == term) ? .isSelected : [])
-            .disabled(shop.busy || loadingProducts || !planVerified || (plan != nil && !canSwitch && !current && !scheduled))
+            .padding(.horizontal, 16).padding(.vertical, 14).frame(maxWidth: .infinity, minHeight: 62)
+            .background(checked ? Color.tintPaper : .surface).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).accessibilityElement(children: .combine)
+        .accessibilityAddTraits(checked ? .isSelected : [])
+        .disabled(shop.busy || !canChoose)
     }
 }
+
 struct PolicyReader: UIViewRepresentable {
     let url: URL
     @Binding var problem: String?

@@ -148,7 +148,7 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
     @Published private(set) var plan: Plan?
     @Published private(set) var completion: Completion?
     @Published private(set) var catalogRevision = 0
-    private var completeOnActivation = false
+    private var completionAfterActivation: Completion?
     private var switchTarget: Product?
     private var switchMonitor: Task<Void, Never>?
     @Published private var entitlementRefresh: Task<Void, Never>?
@@ -167,9 +167,14 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
     @Published private var working = false
     @Published private var checkout: UUID?
     @Published private var restoreID: UUID?
+    // StoreKit 1 sends no request ID with a restore callback. Keep its lifetime
+    // separate from the UI timeout and never issue overlapping restores.
+    private var outstandingRestore: UUID?
+    private var restoringMember = false
     var restoring: Bool { restoreID != nil }
     @Published private var processing = false
-    var busy: Bool { working || checkout != nil || restoring || processing }
+    var blocksNavigation: Bool { working || checkout != nil || restoring }
+    var busy: Bool { blocksNavigation || processing }
 
     private let queue = SKPaymentQueue.default()
     private let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "Billow", category: "Purchases")
@@ -198,7 +203,7 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
         if entitlementRefresh != nil, drive.member != true {
             return L("Purchase confirmed. Your membership is updating.")
         }
-        if hasAppleAccess, drive.member != true {
+        if (hasAppleAccess || plan?.owned == true), drive.member != true {
             return L("Your purchase is awaiting verification. Restore purchases to retry.")
         }
         return nil
@@ -206,7 +211,7 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
 
     func resetPresentation() {
         completion = nil
-        completeOnActivation = false
+        completionAfterActivation = nil
         status = nil
     }
 
@@ -273,6 +278,7 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
         resetPresentation()
         plan = nil
         restoreID = nil
+        outstandingRestore = nil
         approvalPending = false
     }
 
@@ -347,6 +353,7 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
             var otherAccount = false
             for await result in StoreKit.Transaction.currentEntitlements {
                 guard !Task.isCancelled, observing, drive.api.active else { return }
+                guard isPlus(result.unsafePayloadValue) else { continue }
                 guard case .verified(let tx) = result else { unavailable = true; continue }
                 guard isPlus(tx), tx.ownershipType == .purchased, !tx.isUpgraded, tx.revocationDate == nil,
                       var until = tx.expirationDate else { continue }
@@ -494,6 +501,7 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
             }
             stage = "membership"
             _ = try await drive.rights()
+            checkAppleAccess()
             let currentPlan = try await verifiedPlan(for: product)
             await waitForAccessCheck()
             try drive.api.check()
@@ -502,6 +510,7 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
                 catalogRevision += 1
                 throw Issue("Your current Apple subscription could not be confirmed.")
             }
+            if currentPlan == nil, let accessProblem { status = accessProblem; return }
             if let pendingMessage { status = pendingMessage; return }
             guard let entitled = drive.member else { throw Issue("Your current Apple subscription could not be confirmed.") }
             if currentPlan == nil && (entitled || hasAppleAccess) {
@@ -556,12 +565,14 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
                 return
             }
             try drive.api.check()
+            await waitForAccessCheck()
+            try drive.api.check()
             guard observing, plan?.original == original, plan?.product == currentPlan?.product,
                   plan?.next == currentPlan?.next, plan?.owned == currentPlan?.owned, drive.member == entitled,
-                  pendingMessage == nil, currentPlan != nil || !hasAppleAccess else {
+                  pendingMessage == nil, currentPlan != nil || (!hasAppleAccess && accessProblem == nil) else {
                 try await reportUnsubmitted(order)
                 catalogRevision += 1
-                status = pendingMessage ?? L("Your current Apple subscription could not be confirmed.")
+                status = pendingMessage ?? accessProblem ?? L("Your current Apple subscription could not be confirmed.")
                 return
             }
             let payment = SKMutablePayment(product: paymentProduct)
@@ -891,6 +902,21 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
             // Check the signed identity before any local or synced order lookup.
             // StoreKit 1-only transactions still use their exact queue binding.
             let signed = paid ? try await signedTransaction(for: tx) : nil
+            if signed?.revocationDate != nil {
+                // Restoring an old receipt can also deliver a refunded transaction.
+                // It must never be submitted as a new successful purchase.
+                try drive.api.check()
+                needsMatch = false
+                unmatched.remove(tx)
+                awaitingConfirmation.remove(tx)
+                finish(tx)
+                if !restoring {
+                    checkAppleAccess()
+                    refreshAccountAfterStoreChange()
+                }
+                if current { status = L("No active subscription was found.") }
+                return false
+            }
             let linked = try await order(for: tx, signed: signed)
             guard var order = linked else {
                 try drive.api.check()
@@ -936,7 +962,7 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
             }
             // A restore event ID is not a new purchase. Never bill it as a delivery.
             let original = Wire.string(tx.original?.transactionIdentifier) ?? signed.map { String($0.id) }
-            guard let deliveryID = state == .restored ? original : Wire.string(tx.transactionIdentifier) else {
+            guard let deliveryID = (state == .restored ? original : Wire.string(tx.transactionIdentifier)) else {
                 throw Issue("Your Apple receipt is unavailable. Restore purchases to retry.")
             }
             let id = Wire.string(tx.transactionIdentifier) ?? deliveryID
@@ -956,12 +982,11 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
             awaitingConfirmation.remove(tx)
             finish(tx)
             // Restore rechecks the entire batch once its last delivery is processed.
-            if !restoring {
-                checkAppleAccess()
-                if state == .restored {
-                    await waitForAccessCheck()
-                    try drive.api.check()
-                }
+            if restoring { return !alreadyConfirmed }
+            checkAppleAccess()
+            if state == .restored {
+                await waitForAccessCheck()
+                try drive.api.check()
             }
             if alreadyConfirmed {
                 if recoveredMatch, status == L(unlinked) {
@@ -977,10 +1002,13 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
             let active = (try? await drive.rights(afterChange: true)) == true
             try drive.api.check()
             status = L(active ? "Plus is active." : "Purchase confirmed. Your membership is updating.")
-            if !active && (state == .purchased || (!restoring && hasAppleAccess)) { refreshEntitlementAfterPurchase() }
+            if !active && (state == .purchased || hasAppleAccess) { refreshEntitlementAfterPurchase() }
             if state == .purchased && (checkout == order.id || source == .purchase) {
                 // Returning to a gated preview or save now would immediately hit the paywall again.
-                guard active else { completeOnActivation = true; return true }
+                guard active else {
+                    completionAfterActivation = Completion(message: L("Purchase successful. Billow Plus is active."))
+                    return true
+                }
                 var message = L("Purchase successful. Billow Plus is active.")
                 if let target = switchTarget, let original = order.switchOriginal {
                     message = L("Apple confirmed your plan change.")
@@ -994,7 +1022,10 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
             return true
         } catch {
             let pending = paid && !needsMatch && finishes[tx] == nil
-            if pending && observing && drive.api.active { awaitingConfirmation.insert(tx) }
+            if pending && observing && drive.api.active {
+                awaitingConfirmation.insert(tx)
+                if state == .purchased { checkAppleAccess() }
+            }
             if current || restoring || (source == .purchase && state != .failed) {
                 if pending && verificationData() == nil {
                     status = L("Your Apple receipt is unavailable. Restore purchases to retry.")
@@ -1012,9 +1043,9 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
     func membershipActivated() {
         guard observing, drive.api.active, drive.member == true else { return }
         if status == L("Purchase confirmed. Your membership is updating.") { status = L("Plus is active.") }
-        guard completeOnActivation else { return }
-        completeOnActivation = false
-        if completion == nil { completion = Completion(message: L("Purchase successful. Billow Plus is active.")) }
+        guard let result = completionAfterActivation else { return }
+        completionAfterActivation = nil
+        if completion == nil { completion = result }
     }
 
     private func refreshEntitlementAfterPurchase() {
@@ -1032,7 +1063,7 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
                 }
             }
             // StoreKit and the account binding may have arrived after the first delivery.
-            completeOnActivation = false
+            completionAfterActivation = nil
             checkAppleAccess()
             if status == L("Purchase confirmed. Your membership is updating.") {
                 status = L("Your purchase is awaiting verification. Restore purchases to retry.")
@@ -1066,15 +1097,26 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
         guard observing, drive.api.active, !busy else { return }
         let attempt = UUID()
         restoreID = attempt
+        restoringMember = drive.member == true
+        startTimeout()
         requestedReceiptDuringRestore = false
         restoreProblem = nil
         status = nil
         enqueue {
-            for tx in self.queue.transactions { await self.handle(tx, source: .restore) }
+            for tx in self.queue.transactions {
+                guard self.restoreID == attempt else { return }
+                await self.handle(tx, source: .restore)
+            }
         }
         await deliveries?.value
         guard observing, drive.api.active, restoreID == attempt else { return }
-        startTimeout()
+        if outstandingRestore != nil {
+            // The UI timed out, but the previous system request can still deliver.
+            // Recheck the local queue and account without starting a second request.
+            enqueue { await self.finishRestore(attempt) }
+            return
+        }
+        outstandingRestore = attempt
         queue.restoreCompletedTransactions()
     }
 
@@ -1101,55 +1143,64 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
         }
     }
 
-    nonisolated func paymentQueueRestoreCompletedTransactionsFinished(_ queue: SKPaymentQueue) {
-        Task { @MainActor in
-            guard let attempt = restoreID else { return }
-            enqueue {
-                guard self.restoreID == attempt else { return }
-                defer {
-                    if self.restoreID == attempt {
-                        self.restoreID = nil
-                        self.timeout?.cancel()
-                    }
-                }
-                self.checkAppleAccess()
-                let active: Bool
-                do {
-                    active = try await self.drive.rights(afterChange: true)
-                } catch {
-                    active = false
-                    guard self.restoreID == attempt else { return }
-                    if self.restoreProblem == nil { self.restoreProblem = error.localizedDescription }
-                }
-                guard self.restoreID == attempt, self.observing, self.drive.api.active else { return }
-                if active { self.status = L("Plus is active."); return }
-                await self.waitForAccessCheck()
-                guard self.restoreID == attempt, self.observing, self.drive.api.active else { return }
-                if self.drive.member == true {
-                    self.status = L("Plus is active.")
-                } else if self.hasAppleAccess {
-                    if !self.awaitingConfirmation.isEmpty, let problem = self.restoreProblem {
-                        self.status = problem
-                    } else {
-                        self.status = L("Purchase confirmed. Your membership is updating.")
-                    }
-                    self.refreshEntitlementAfterPurchase()
-                } else {
-                    self.status = self.restoreProblem ?? self.accessProblem ?? L("No active subscription was found.")
-                }
+    private func finishRestore(_ attempt: UUID, failure: String? = nil) async {
+        guard restoreID == attempt else { return }
+        defer {
+            if restoreID == attempt {
+                restoreID = nil
+                timeout?.cancel()
             }
+        }
+        checkAppleAccess()
+        var problem = failure ?? restoreProblem
+        do {
+            try await drive.rights(afterChange: true)
+        } catch {
+            if problem == nil { problem = error.localizedDescription }
+        }
+        guard restoreID == attempt, observing, drive.api.active else { return }
+        await waitForAccessCheck()
+        guard restoreID == attempt, observing, drive.api.active else { return }
+        if drive.member == true {
+            status = L("Plus is active.")
+            if !restoringMember {
+                completionAfterActivation = nil
+                completion = Completion(message: L("Plus is active."))
+            }
+        } else if hasAppleAccess {
+            if !awaitingConfirmation.isEmpty, let problem {
+                status = problem
+            } else {
+                status = L("Purchase confirmed. Your membership is updating.")
+            }
+            if !restoringMember { completionAfterActivation = Completion(message: L("Plus is active.")) }
+            refreshEntitlementAfterPurchase()
+        } else if let problem = problem ?? accessProblem {
+            status = problem
+        } else if outstandingRestore != nil {
+            status = L("Restore timed out. Try restoring purchases again.")
+        } else {
+            status = pendingMessage ?? L("No active subscription was found.")
         }
     }
 
-    nonisolated func paymentQueue(_ queue: SKPaymentQueue, restoreCompletedTransactionsFailedWithError error: Error) {
-        Task { @MainActor in
-            guard let attempt = restoreID else { return }
-            enqueue {
-                guard self.restoreID == attempt else { return }
-                self.timeout?.cancel()
-                self.restoreID = nil
-                self.status = error.localizedDescription
-            }
+    private func didEndStoreRestore(failure: String? = nil) {
+        guard let attempt = outstandingRestore else { return }
+        outstandingRestore = nil
+        guard attempt == restoreID else {
+            // Deliveries can still have updated the account after the UI timed out.
+            checkAppleAccess()
+            refreshAccountAfterStoreChange()
+            return
         }
+        enqueue { await self.finishRestore(attempt, failure: failure) }
+    }
+
+    nonisolated func paymentQueueRestoreCompletedTransactionsFinished(_ queue: SKPaymentQueue) {
+        Task { @MainActor in didEndStoreRestore() }
+    }
+
+    nonisolated func paymentQueue(_ queue: SKPaymentQueue, restoreCompletedTransactionsFailedWithError error: Error) {
+        Task { @MainActor in didEndStoreRestore(failure: error.localizedDescription) }
     }
 }

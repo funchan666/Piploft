@@ -489,7 +489,7 @@ struct DeskSurface: View {
             get: { path.wrappedValue },
             set: { next in
                 let leavingPlans = tab == desk.tab && path.wrappedValue.last == .plans && !next.contains(.plans)
-                if leavingPlans && shop.busy { return }
+                if leavingPlans && shop.blocksNavigation { return }
                 path.wrappedValue = next
                 if leavingPlans { desk.didLeavePlans() }
             })

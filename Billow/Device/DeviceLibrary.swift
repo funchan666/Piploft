@@ -1252,6 +1252,7 @@ final class DeviceLibrary: ObservableObject {
             throw Issue("Allow access to add a video to Photos, or export it to Files.")
         }
         try requireAvailable(file)
+        guard drive.member == true else { throw Issue("Plus is required to save eligible videos to Photos.") }
         let location = url(file)
         try await PHPhotoLibrary.shared().performChanges {
             PHAssetCreationRequest.forAsset().addResource(with: .video, fileURL: location, options: nil)
