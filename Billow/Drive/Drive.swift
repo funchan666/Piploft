@@ -52,8 +52,14 @@ final class Drive: ObservableObject {
     @Published private(set) var scannedFolders: Int?
     @Published private(set) var scanError: String?
     private var scanJob: Task<Void, Never>?
-    @Published private(set) var member: Bool?
+    @Published private var confirmedMember: Bool?
     @Published private(set) var membershipExpiration: Date?
+    // The foreground expiry timer does not run during a background session wake.
+    var member: Bool? {
+        guard api.active else { return nil }
+        if confirmedMember == true, (membershipExpiration ?? .distantPast) <= Date() { return nil }
+        return confirmedMember
+    }
     @Published private(set) var quota = Quota()
     @Published private var observedQuotaDay = Quota.day
     @Published private(set) var adList: [Object] = []
@@ -239,8 +245,8 @@ final class Drive: ObservableObject {
         }
         guard !Task.isCancelled, api.active, membershipExpiration == expiration else { return }
         // Expiry can also mean an automatic renewal. Pause ads until the server responds.
-        member = nil
-        _ = try? await rights()
+        confirmedMember = nil
+        _ = try? await rights(afterChange: true)
     }
     @discardableResult func rights(afterChange: Bool = false) async throws -> Bool {
         // A read started before buySuccess may still contain the previous entitlement.
@@ -252,8 +258,17 @@ final class Drive: ObservableObject {
         let job = Task { @MainActor () throws -> Bool in
             defer { rightsJob = nil }
             var received = false
-            defer { if !received { member = nil; membershipExpiration = nil } }
-            let raw = try await api.call(Settings.cloud("user/get"), query: ["userId": api.owner])
+            defer { if !received { confirmedMember = nil; membershipExpiration = nil } }
+            let raw: Any
+            do {
+                raw = try await api.call(Settings.cloud("user/get"), query: ["userId": api.owner])
+            } catch {
+                // A temporary outage is not a revocation. Keep only an unexpired,
+                // server-confirmed entitlement for this login and still fail the read.
+                let transient = error is URLError || ((error as? Rejection)?.httpStatus ?? 0) >= 500
+                received = transient && api.session?.scope == disk.scope && member == true
+                throw error
+            }
             guard let obj = raw as? Object else { throw Issue.invalid }
             let id = Wire.string(obj["userId"]) ?? Wire.string(obj["id"])
             if let id, id != api.owner { throw Issue.changed }
@@ -279,7 +294,7 @@ final class Drive: ObservableObject {
             }
             let entitled = expiry.map { $0 > Date() } ?? false
             membershipExpiration = entitled ? expiry : nil
-            member = entitled
+            confirmedMember = entitled
             received = true
             return entitled
         }
@@ -381,9 +396,11 @@ final class Drive: ObservableObject {
         async let membership = rights()
         async let contents = refreshInventory()
         _ = try? await release()
-        let result = try await (membership, contents)
+        let (_, inventory) = try await (membership, contents)
         try api.check()
-        return result
+        // A purchase, refund or expiry may have changed rights while the tree was loading.
+        guard let member else { throw Issue("Your storage usage could not be confirmed.") }
+        return (member, inventory)
     }
     func refresh() async {
         do {

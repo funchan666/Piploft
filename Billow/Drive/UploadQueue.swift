@@ -20,6 +20,7 @@ struct UploadJob: Codable, Identifiable {
     var pending: Pending?
     var receipt: SaveStamp?
     var rate: Int?
+    var plusUntil: Date?
     var renewedPart = false
     var retryOnLaunch = false
     var retriedCancellation: Bool?
@@ -722,16 +723,31 @@ final class UploadQueue: ObservableObject {
             let url = try await job.payload.part(part, bytes: job.bytes, in: folder(id))
             try check()
             guard let signed, signed.id == id, signed.urls.indices.contains(part) else { throw UploadFailure.invalidStorageResponse }
+            if authorized, drive.member == nil, rate == nil {
+                _ = try await drive.rights(afterChange: true)
+                try check()
+            }
             if authorized, let member = drive.member {
                 let limits = TransferLimits(plus: member, quota: drive.quota)
                 try limits.checkUpload(size: job.bytes)
                 rate = limits.rate
+            } else if rate == nil, (job.plusUntil ?? .distantPast) <= Date() {
+                // Keep the multipart session until an authenticated refresh can
+                // confirm a renewal or supply the current free-tier limits.
+                waitingForForeground = true
+                try update(id) { $0.state = .queued }
+                return
             }
             let earliest = rate == nil ? Date() : max(Date(), journal.nextPart ?? .distantPast)
             let attempt = UploadAttempt(job: id, index: part, nonce: UUID(), start: earliest)
             let task = try transport.makeTask(signed.urls[part].url, file: url, attempt: attempt, rate: rate)
             do {
-                try update(id) { $0.attempt = attempt; $0.rate = rate; $0.sent = $0.acknowledged }
+                try update(id) {
+                    $0.attempt = attempt
+                    $0.rate = rate
+                    $0.plusUntil = rate == nil ? (drive.membershipExpiration ?? job.plusUntil) : nil
+                    $0.sent = $0.acknowledged
+                }
             } catch {
                 task.cancel()
                 throw error
