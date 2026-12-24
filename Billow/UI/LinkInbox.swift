@@ -47,7 +47,7 @@ struct LinkInbox: View {
                         }
                         .frame(maxWidth: .infinity, alignment: .leading).multilineTextAlignment(.leading)
                     }.padding(.vertical, 8).frame(minHeight: 60).contentShape(Rectangle())
-                }.buttonStyle(.plain)
+                }.buttonStyle(BillowPress())
                 IconAction(glyph: "More", label: L("More") + " · " + link.displayName) {
                     desk.note(link.displayName, link.displayName == link.code ? "" : link.code, [
                         Choice(L(link.pinnedAt == nil ? "Pin to Home" : "Unpin from Home")) {

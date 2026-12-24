@@ -29,10 +29,38 @@ private enum DirectoryOrder: CaseIterable {
     }
 }
 
+// The pull gesture and the automatic refresh share one result. A late response from
+// an older directory revision must not replace the visible rows.
+@MainActor
+private final class CloudListing: ObservableObject {
+    @Published private(set) var rows: [Entry]?
+    @Published private(set) var problem: String?
+    enum Refresh { case automatic, pull }
+    @Published private(set) var loading: Refresh? = .automatic
+    private var generation = UUID()
+
+    func load(_ parent: Int64, drive: Drive, pull: Bool = false) async {
+        guard !Task.isCancelled, !pull || loading == nil else { return }
+        let request = UUID()
+        generation = request
+        loading = pull ? .pull : .automatic
+        problem = nil
+        defer { if generation == request { loading = nil } }
+        do {
+            let entries = try await drive.reader.tree(parent: parent)
+            guard !Task.isCancelled, request == generation else { return }
+            rows = entries
+        } catch {
+            guard !Task.isCancelled, request == generation else { return }
+            problem = error.localizedDescription
+        }
+    }
+}
+
 struct FilesScreen: View {
     @EnvironmentObject var desk: Desk
     @State private var location = FileLocation.cloud
-    @State private var refresh = 0
+    @StateObject private var listing = CloudListing()
     var body: some View {
         Column(header: ShelfHeader(showsSearch: true) {
             ViewSwitcher(values: FileLocation.allCases, selection: $location) {
@@ -40,35 +68,38 @@ struct FilesScreen: View {
             }
         }) {
             if location == .cloud {
-                CloudDirectory(parent: 0, refresh: refresh, visible: desk.tab == .files)
+                CloudDirectory(parent: 0, listing: listing, visible: desk.tab == .files)
             } else {
                 LocalDirectory()
             }
-        }.refreshable { if location == .cloud { refresh += 1 } }
+        }
+        .refreshable {
+            if location == .cloud { await listing.load(0, drive: desk.drive, pull: true) }
+            else if desk.device.error != nil { await desk.device.reconnect() }
+        }
     }
 }
 
 struct CloudScreen: View {
+    @EnvironmentObject private var drive: Drive
     let parent: Int64
     let title: String
-    @State private var refresh = 0
+    @StateObject private var listing = CloudListing()
     var body: some View {
         Column {
             PageHead(title: title)
-            CloudDirectory(parent: parent, refresh: refresh, visible: true)
-        }.refreshable { refresh += 1 }
+            CloudDirectory(parent: parent, listing: listing, visible: true)
+        }.refreshable { await listing.load(parent, drive: drive, pull: true) }
     }
 }
 
 private struct CloudDirectory: View {
     let parent: Int64
-    let refresh: Int
+    @ObservedObject var listing: CloudListing
     let visible: Bool
     @EnvironmentObject var desk: Desk
     @EnvironmentObject var drive: Drive
-    @State private var rows: [Entry] = []
-    @State private var problem: String?
-    @State private var loading = true
+    private var rows: [Entry] { listing.rows ?? [] }
     @State private var retry = 0
     @State private var order: DirectoryOrder = .original
 
@@ -77,7 +108,7 @@ private struct CloudDirectory: View {
             if parent == 0 {
                 VStack(alignment: .leading, spacing: 10) {
                     Text(verbatim: L("Available")).font(.subheadline).foregroundStyle(Color.secondaryInk)
-                    Text(verbatim: drive.remaining.map(formatBytes) ?? L("Checking space"))
+                    Text(verbatim: drive.availableSpaceLabel)
                         .font(.title2.weight(.semibold)).monospacedDigit().tracking(-0.5)
                     if let available = drive.remaining, let capacity = drive.capacity, capacity > 0 {
                         Meter(fraction: Double(available) / Double(capacity))
@@ -96,7 +127,7 @@ private struct CloudDirectory: View {
                     }
                 }.buttonStyle(BillowButton(primary: true)).padding(.bottom, 12)
             }
-            if !loading && problem == nil && rows.isEmpty {
+            if listing.problem == nil && listing.rows?.isEmpty == true {
                 EmptyShelf(
                     parent == 0 ? "BillowDrive" : "FileStack",
                     title: L(parent == 0 ? "Your drive is empty" : "This folder is empty"),
@@ -126,31 +157,21 @@ private struct CloudDirectory: View {
                 } else {
                     SectionLine(title: L("Cloud files"), action: L("New folder"), run: createFolder)
                 }
-                if let problem { Problem(message: problem) { retry += 1 } }
-                if loading && visible { ProgressMessage(line: L("Loading files…")) }
+                if let issue = listing.problem { Problem(message: issue) { retry += 1 } }
+                if listing.loading == .automatic && visible && listing.rows == nil {
+                    ProgressMessage(line: L("Loading files…"))
+                }
             }
             LazyVStack(spacing: 0) {
                 ForEach(order.arrange(rows)) { row in
                     EntryRow(
-                        item: row, subtitle: locked(row) ? L("Locked") + " · " + row.displaySize : row.displaySize,
+                        item: row, subtitle: drive.isLocked(row) ? L("Locked") + " · " + row.displaySize : row.displaySize,
                         open: { open(row) }, trailing: { desk.folderOptions(row) })
                 }
             }
-        }.task(id: "\(parent):\(drive.revision):\(refresh):\(retry):\(visible)") {
+        }.task(id: "\(parent):\(drive.revision):\(retry):\(visible)") {
             guard visible else { return }
-            loading = true
-            problem = nil
-            do {
-                let list = try await drive.reader.tree(parent: parent)
-                try Task.checkCancellation()
-                rows = list
-                problem = nil
-                loading = false
-            } catch is CancellationError {} catch {
-                guard !Task.isCancelled else { return }
-                problem = error.localizedDescription
-                loading = false
-            }
+            await listing.load(parent, drive: drive)
         }
     }
     private func createFolder() {
@@ -159,19 +180,15 @@ private struct CloudDirectory: View {
             desk.activity { try await drive.change(.create(name, parent)) }
         }
     }
-    private func locked(_ row: Entry) -> Bool {
-        guard let limit = drive.capacity, let id = row.node else { return false }
-        return (try? drive.inventory?.locked(id, limit: limit)) == true
-    }
     private func open(_ row: Entry) {
         if row.kind == .folder, let id = row.node {
-            if locked(row) {
+            if drive.isLocked(row) {
                 desk.notice = L("This file is locked.")
                 return
             }
             desk.push(.cloud(id, row.name))
         } else {
-            desk.open(row, queue: order.arrange(rows).filter { $0.kind != .folder && !locked($0) })
+            desk.open(row, queue: order.arrange(rows).filter { $0.kind != .folder && !drive.isLocked($0) })
         }
     }
 }
@@ -393,6 +410,25 @@ private struct LocalDirectory: View {
     }
 }
 
+extension UploadJob {
+    var transferStatus: String {
+        if state == .queued || state == .uploading {
+            if acknowledged == bytes { return L("Finalizing upload…") }
+            if sent == bytes { return L("Waiting for confirmation…") }
+        }
+        switch state {
+        case .queued: return L("Queued")
+        case .uploading: return L("In progress")
+        case .paused: return L("Paused")
+        case .finalizing: return L("Finalizing upload…")
+        case .syncing: return L(problem == nil ? "Syncing…" : "Uploaded")
+        case .failed: return L("Failed")
+        case .uncertain: return L("Needs review")
+        case .complete: return L("Completed")
+        }
+    }
+}
+
 private struct TransferPlaceholder: View {
     enum State {
         case firstTransfer
@@ -400,14 +436,6 @@ private struct TransferPlaceholder: View {
         case finished(uploads: Int, downloads: Int)
         case emptyHistory
         case awaitingResults
-
-        var artwork: String {
-            switch self {
-            case .firstTransfer, .idle: "TransferQueue"
-            case .finished: "TransferComplete"
-            case .emptyHistory, .awaitingResults: "TransferHistory"
-            }
-        }
 
         var title: String {
             switch self {
@@ -421,8 +449,7 @@ private struct TransferPlaceholder: View {
         var detail: String {
             switch self {
             case .firstTransfer: L("Upload files to your drive or download them for offline use.")
-            case .idle: L("Open a download or find an upload in your drive.")
-            case .finished: L("Open a download or find an upload in your drive.")
+            case .idle, .finished: L("Open a download or find an upload in your drive.")
             case .emptyHistory: L("Finished uploads and downloads will appear here.")
             case .awaitingResults: L("Check the queue to see your progress.")
             }
@@ -453,9 +480,15 @@ private struct TransferPlaceholder: View {
         .padding(.top, compact ? 0 : 24)
     }
 
-    private var artwork: some View {
-        Image(decorative: state.artwork).resizable().scaledToFit()
-            .accessibilityHidden(true)
+    @ViewBuilder private var artwork: some View {
+        switch state {
+        case .firstTransfer, .idle:
+            Image(decorative: "TransferQueue").resizable().scaledToFit()
+        case .finished:
+            TransferSuccessArt()
+        case .emptyHistory, .awaitingResults:
+            Image(decorative: "TransferHistory").resizable().scaledToFit()
+        }
     }
 
     @ViewBuilder private func counts(_ uploads: Int, _ downloads: Int) -> some View {
@@ -505,6 +538,8 @@ struct TransfersScreen: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     // History alone cannot distinguish a successful batch from removal of a failed task.
     @State private var batchIDs = Set<UUID>()
+    @State private var successTick = false
+    @Environment(\.scenePhase) private var phase
     private var scope: TransferScope { desk.transferScope }
     private var completed: [Transfer] { device.book.transfers.filter { $0.state == .complete } }
     private var queued: [Transfer] { device.book.transfers.filter { $0.state != .complete } }
@@ -513,9 +548,14 @@ struct TransfersScreen: View {
         let pendingUploads = uploads.jobs.filter { $0.state != .complete }
         let finishedUploads = uploads.jobs.filter { $0.state == .complete }
         let pendingDownloads = queued
+        let finishedDownloads = completed
         let pendingIDs = Set(pendingUploads.map(\.id) + pendingDownloads.map(\.id))
         let pendingCount = pendingUploads.count + pendingDownloads.count
-        let finishedCount = finishedUploads.count + completed.count
+        let finishedCount = finishedUploads.count + finishedDownloads.count
+        let checkBatch = pendingCount == 0 && !batchIDs.isEmpty && device.error == nil && uploads.error == nil
+        let uploadCount = checkBatch ? finishedUploads.lazy.filter { batchIDs.contains($0.id) }.count : 0
+        let downloadCount = checkBatch ? finishedDownloads.lazy.filter { batchIDs.contains($0.id) }.count : 0
+        let batchComplete = checkBatch && uploadCount + downloadCount == batchIDs.count
         Column(spacing: 16) {
             ShelfHeader {
                 Text(verbatim: L("Transfers")).font(.title2.weight(.semibold)).tracking(-0.5)
@@ -537,9 +577,7 @@ struct TransfersScreen: View {
             if scope == .queue {
                 if pendingCount == 0 {
                     if device.error == nil && uploads.error == nil {
-                        let uploadCount = finishedUploads.filter { batchIDs.contains($0.id) }.count
-                        let downloadCount = completed.filter { batchIDs.contains($0.id) }.count
-                        if !batchIDs.isEmpty && uploadCount + downloadCount == batchIDs.count {
+                        if batchComplete {
                             TransferPlaceholder(state: .finished(uploads: uploadCount, downloads: downloadCount))
                         } else {
                             TransferPlaceholder(state: finishedCount > 0 ? .idle : .firstTransfer)
@@ -573,21 +611,28 @@ struct TransfersScreen: View {
                         ForEach(finishedUploads) { job in uploadRow(job) }
                     }
                 }
-                if !completed.isEmpty {
+                if !finishedDownloads.isEmpty {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         SectionLine(title: L("Downloads"), action: L("Clear records")) {
-                            confirmClear("Downloads", ids: Set(completed.map(\.id)), clear: device.clearCompleted)
+                            confirmClear("Downloads", ids: Set(finishedDownloads.map(\.id)), clear: device.clearCompleted)
                         }
-                        ForEach(completed) { row in transferRow(row) }
+                        ForEach(finishedDownloads) { row in transferRow(row) }
                     }
                 }
             }
         }
         .onChange(of: pendingIDs, initial: true) { previous, current in
-            guard !current.isEmpty else { return }
+            if current.isEmpty {
+                guard !previous.isEmpty, batchComplete, phase == .active, desk.tab == .transfers,
+                      scope == .queue, desk.currentPage == nil, desk.panel == nil, desk.media == nil else { return }
+                successTick.toggle()
+                UIAccessibility.post(notification: .announcement, argument: L("All transfers complete"))
+                return
+            }
             if previous.isEmpty { batchIDs = current }
             else if !current.isSubset(of: batchIDs) { batchIDs.formUnion(current) }
         }
+        .sensoryFeedback(.success, trigger: successTick)
     }
 
     private func transferError(_ title: String, _ issue: String) -> some View {
@@ -694,7 +739,7 @@ struct TransfersScreen: View {
                         transferControl(L("Retry sync"), file: entry.name) { uploads.retry(job.id) }
                     }
                 }.padding(.top, 12)
-                transferProgress(uploadStatus(job), amount: amount, fraction: showMeter ? job.progress : nil, tint: tint)
+                transferProgress(job.transferStatus, amount: amount, fraction: showMeter ? job.progress : nil, tint: tint)
                 if let issue {
                     Text(verbatim: issue).font(.footnote).foregroundStyle(Color.ember)
                         .fixedSize(horizontal: false, vertical: true)
@@ -716,23 +761,6 @@ struct TransfersScreen: View {
                 }
                 Hairline().padding(.top, 3)
             }
-        }
-    }
-
-    private func uploadStatus(_ job: UploadJob) -> String {
-        if job.state == .queued || job.state == .uploading {
-            if job.acknowledged == job.bytes { return L("Finalizing upload…") }
-            if job.sent == job.bytes { return L("Waiting for confirmation…") }
-        }
-        switch job.state {
-        case .queued: return L("Queued")
-        case .uploading: return L("In progress")
-        case .paused: return L("Paused")
-        case .finalizing: return L("Finalizing upload…")
-        case .syncing: return L(job.problem == nil ? "Syncing…" : "Uploaded")
-        case .failed: return L("Failed")
-        case .uncertain: return L("Needs review")
-        case .complete: return L("Completed")
         }
     }
 

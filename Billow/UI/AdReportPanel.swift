@@ -87,7 +87,7 @@ struct AdReportPanel: View {
                         .multilineTextAlignment(.leading).padding(.vertical, 8)
                         .frame(minHeight: 46).contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain).accessibilityAddTraits(reason == option ? .isSelected : [])
+                    .buttonStyle(BillowPress()).accessibilityAddTraits(reason == option ? .isSelected : [])
                 }
             }
             .padding(.horizontal, 14).background(Color.insetSurface, in: RoundedRectangle(cornerRadius: 16))
@@ -114,7 +114,7 @@ struct AdReportPanel: View {
             .fixedSize(horizontal: false, vertical: true).padding(14).contentShape(Rectangle())
             .background(Color.insetSurface, in: RoundedRectangle(cornerRadius: 16))
         }
-        .buttonStyle(.plain).accessibilityAddTraits(includeDetails ? .isSelected : [])
+        .buttonStyle(BillowPress()).accessibilityAddTraits(includeDetails ? .isSelected : [])
     }
 
     private var actions: some View {

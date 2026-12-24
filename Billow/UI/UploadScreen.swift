@@ -37,6 +37,8 @@ struct UploadScreen: View {
     @EnvironmentObject private var desk: Desk
     @EnvironmentObject private var uploads: UploadQueue
     @Environment(\.dynamicTypeSize) private var type
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.verticalSizeClass) private var verticalSize
     @State private var picker = false
     @State private var importing = false
     @State private var photos: [PhotosPickerItem] = []
@@ -103,39 +105,41 @@ struct UploadScreen: View {
         parent == 0 ? L("My drive") : drive.inventory?.nodes[parent]?.name ?? "#\(parent)"
     }
 
-    private func completed(_ batch: UploadQueue.Batch) -> Bool {
-        guard !batch.jobs.isEmpty else { return false }
-        let finished = uploads.jobs.lazy.filter { $0.state == .complete }.map(\.id)
-        return batch.jobs.isSubset(of: Set(finished))
+    private func completed(_ batch: UploadQueue.Batch, jobs: [UploadJob]) -> Bool {
+        !jobs.isEmpty && jobs.count == batch.jobs.count && jobs.allSatisfy { $0.state == .complete }
     }
 
     @ViewBuilder private func uploadResult(_ batch: UploadQueue.Batch) -> some View {
         let archived = batch.added == 0 && batch.jobs.isEmpty
-        let finished = completed(batch)
-        let attention = uploads.error != nil || uploads.jobs.contains {
-            batch.jobs.contains($0.id) && ($0.state == .failed || $0.state == .uncertain ||
-                ($0.state == .syncing && $0.problem != nil))
+        let jobs = uploads.jobs.filter { batch.jobs.contains($0.id) }
+        let finished = completed(batch, jobs: jobs)
+        let transferIssue = uploads.error != nil || jobs.count != batch.jobs.count || jobs.contains {
+            $0.state == .failed || $0.state == .uncertain || ($0.state == .syncing && $0.problem != nil)
         }
-        let success = batch.added > 0 && finished && !attention && failedImports.isEmpty
+        let attention = !failedImports.isEmpty || transferIssue
+        let success = batch.added > 0 && finished && !attention
+        let tracking = !finished && !transferIssue && !jobs.isEmpty
         let title = resultTitle(batch, archived: archived, finished: finished, attention: attention)
         VStack(spacing: 12) {
-            if success {
-                Image(decorative: "TransferComplete").resizable().scaledToFit()
-                    .frame(maxWidth: 216, maxHeight: type.isAccessibilitySize ? 86 : 144)
-            } else {
-                Glyph(name: archived || finished ? "Folder" : "UploadMark", size: 28)
-                    .foregroundStyle(attention ? Color.ember : Color.brand)
-                    .frame(width: 58, height: 58).background(Color.tintPaper, in: RoundedRectangle(cornerRadius: 18))
+            let height: CGFloat = type.isAccessibilitySize || verticalSize == .compact ? 86 : 144
+            VStack(spacing: 12) {
+                if success {
+                    TransferSuccessArt().frame(maxWidth: 216, maxHeight: height)
+                } else {
+                    if !tracking || height > 86 {
+                        Glyph(name: archived || finished ? "Folder" : "UploadMark", size: 28)
+                            .foregroundStyle(attention ? Color.ember : Color.brand)
+                            .frame(width: 58, height: 58).background(Color.tintPaper, in: RoundedRectangle(cornerRadius: 18))
+                    }
+                    if tracking { batchProgress(jobs) }
+                }
             }
+            .frame(minHeight: tracking || success ? height : 58)
             Text(verbatim: title).font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
             Text(verbatim: destination).font(.body.weight(.medium))
                 .lineLimit(type.isAccessibilitySize ? nil : 3).truncationMode(.middle)
             if batch.added > 0 && batch.duplicates > 0 {
                 Text(verbatim: L("Already queued or uploaded") + " · \(batch.duplicates)")
-                    .font(.subheadline).foregroundStyle(Color.secondaryInk)
-            }
-            if !finished && batch.added > 0 && !attention {
-                Text(verbatim: L("You can leave this screen. Track uploads in Transfers."))
                     .font(.subheadline).foregroundStyle(Color.secondaryInk)
             }
         }
@@ -147,12 +151,34 @@ struct UploadScreen: View {
         } else {
             Button(L("View transfers"), action: showTransfers).buttonStyle(BillowButton(primary: true))
             TextAction(L("Done")) { desk.pop() }.frame(maxWidth: .infinity)
+            if tracking {
+                Text(verbatim: L("You can leave this screen. Track uploads in Transfers."))
+                    .font(.subheadline).foregroundStyle(Color.secondaryInk)
+                    .multilineTextAlignment(.center).frame(maxWidth: .infinity)
+            }
         }
     }
 
+    private func batchProgress(_ jobs: [UploadJob]) -> some View {
+        let total = jobs.reduce(0.0) { $0 + Double($1.bytes) }
+        let sent = jobs.reduce(0.0) { $0 + $1.progress * Double($1.bytes) }
+        let fraction = min(1, max(0, sent / max(1, total)))
+        let completedCount = jobs.filter { $0.state == .complete }.count
+        let counts = L("Completed") + " · \(completedCount) / \(jobs.count)"
+        let status = jobs.count == 1 ? jobs[0].transferStatus : counts
+        let percent = min(fraction, 0.99).formatted(.percent.precision(.fractionLength(0)).locale(appLocale))
+        return VStack(spacing: 8) {
+            Text(verbatim: fraction < 1 ? status + " · " + percent : status)
+                .font(.subheadline.weight(.medium)).monospacedDigit().fixedSize(horizontal: false, vertical: true)
+            Meter(fraction: fraction)
+                .animation(reduceMotion ? nil : .linear(duration: 0.14), value: fraction)
+        }
+        .frame(maxWidth: 280).accessibilityElement(children: .combine)
+    }
+
     private func resultTitle(_ batch: UploadQueue.Batch, archived: Bool, finished: Bool, attention: Bool) -> String {
-        if archived || (finished && batch.added == 0) { return L("Already saved to your drive.") }
         if attention { return L("Needs review") }
+        if archived || (finished && batch.added == 0) { return L("Already saved to your drive.") }
         if finished { return L("Upload complete.") }
         let count = batch.added > 0 ? batch.added : batch.duplicates
         return L(batch.added > 0 ? "Added to queue" : "Already queued or uploaded") + " · \(count)"
@@ -171,7 +197,7 @@ struct UploadScreen: View {
             }.accessibilityElement(children: .combine)
             Hairline()
             VStack(alignment: .leading, spacing: 8) {
-                detail(L("Available"), value: drive.remaining.map(formatBytes) ?? L("Checking space"))
+                detail(L("Available"), value: drive.availableSpaceLabel)
                 if drive.member == false {
                     detail(L("Free upload limit per file"), value: formatBytes(drive.quota.uploadMaximum))
                     detail(L("Upload speed"), value: formatBytes(drive.quota.uploadRate) + "/s")
@@ -250,8 +276,10 @@ struct UploadScreen: View {
                 Button {
                     run(submit: true) { try await enqueue() }
                 } label: {
-                    if !submitting { Glyph(name: "UploadMark", size: 21) }
-                    Text(verbatim: L(submitting ? "Adding to queue…" : (problem == nil ? "Upload files" : "Retry")))
+                    HStack(spacing: 10) {
+                        if !submitting { Glyph(name: "UploadMark", size: 21) }
+                        Text(verbatim: L(submitting ? "Adding to queue…" : (problem == nil ? "Upload files" : "Retry")))
+                    }
                 }
                 .buttonStyle(BillowButton(primary: true, isLoading: submitting))
                 .disabled(busy)
@@ -352,7 +380,8 @@ struct UploadScreen: View {
 
     private func showTransfers() {
         guard let receipt, desk.currentPage == .upload(parent) else { return }
-        desk.transferScope = completed(receipt) ? .completed : .queue
+        let jobs = uploads.jobs.filter { receipt.jobs.contains($0.id) }
+        desk.transferScope = completed(receipt, jobs: jobs) ? .completed : .queue
         if desk.tab != .transfers { desk.pop() }
         desk.transfers.removeAll()
         desk.tab = .transfers

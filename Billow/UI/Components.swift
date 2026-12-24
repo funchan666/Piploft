@@ -12,6 +12,12 @@ extension Color {
     static let filePDF = Color("PDFInk"), pdfTint = Color("PDFTint")
 }
 
+extension Drive {
+    var availableSpaceLabel: String {
+        remaining.map(formatBytes) ?? L(readingInventory ? "Checking space" : "Size unavailable")
+    }
+}
+
 struct Hairline: View {
     @Environment(\.displayScale) private var scale
     var body: some View { Rectangle().fill(Color.hairline).frame(height: 1 / max(scale, 1)).accessibilityHidden(true) }
@@ -25,7 +31,7 @@ private struct PressFeedback: ViewModifier {
         content
             .scaleEffect(pressed && !reduceMotion ? 0.982 : 1)
             .opacity(pressed ? 0.76 : 1)
-            .animation(reduceMotion ? nil : .easeOut(duration: pressed ? 0.07 : 0.16), value: pressed)
+            .animation(reduceMotion ? nil : (pressed ? .easeOut(duration: 0.07) : .smooth(duration: 0.2)), value: pressed)
     }
 }
 
@@ -262,6 +268,7 @@ struct ViewSwitcher<Value: Hashable>: View {
     @Environment(\.dynamicTypeSize) private var type
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var indicator
+    @State private var selectionTick = false
     init(values: [Value], selection: Binding<Value>, title: @escaping (Value) -> String) {
         self.values = values
         self._selection = selection
@@ -273,7 +280,9 @@ struct ViewSwitcher<Value: Hashable>: View {
         layout {
             ForEach(values, id: \.self) { value in
                 Button {
+                    guard selection != value else { return }
                     selection = value
+                    selectionTick.toggle()
                 } label: {
                     Text(verbatim: title(value)).font(.subheadline.weight(selection == value ? .semibold : .medium))
                         .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
@@ -288,7 +297,8 @@ struct ViewSwitcher<Value: Hashable>: View {
                 }.buttonStyle(BillowPress()).accessibilityAddTraits(selection == value ? .isSelected : [])
             }
         }.padding(4).controlGlass(in: RoundedRectangle(cornerRadius: 17))
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: selection)
+            .animation(reduceMotion ? nil : .snappy(duration: 0.23), value: selection)
+            .sensoryFeedback(.selection, trigger: selectionTick)
     }
 }
 
@@ -298,7 +308,14 @@ private struct ColumnHeightKey: EnvironmentKey {
 private struct DockClearanceKey: EnvironmentKey {
     static let defaultValue: CGFloat = 0
 }
+private struct ActiveTabKey: EnvironmentKey {
+    static let defaultValue = true
+}
 extension EnvironmentValues {
+    var billowTabActive: Bool {
+        get { self[ActiveTabKey.self] }
+        set { self[ActiveTabKey.self] = newValue }
+    }
     fileprivate var columnHeight: CGFloat {
         get { self[ColumnHeightKey.self] }
         set { self[ColumnHeightKey.self] = newValue }
@@ -541,15 +558,18 @@ struct EntryRow: View {
 
 struct CheckField: View {
     var selected: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
         ZStack {
             RoundedRectangle(cornerRadius: 6).fill(selected ? Color.actionFill : .surface)
             if selected {
                 Glyph(name: "Selected", size: 14).foregroundStyle(Color.actionLabel)
+                    .transition(reduceMotion ? .identity : .scale(scale: 0.65).combined(with: .opacity))
             } else {
                 RoundedRectangle(cornerRadius: 6).strokeBorder(Color.secondaryInk, lineWidth: 1.25)
             }
         }.frame(width: 23, height: 23).accessibilityHidden(true)
+            .animation(reduceMotion ? nil : .snappy(duration: 0.18), value: selected)
     }
 }
 struct SelectionControl: View {
@@ -621,11 +641,26 @@ struct Meter: View {
     }
 }
 
+struct TransferSuccessArt: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var revealed = false
+
+    var body: some View {
+        Image(decorative: "TransferComplete").resizable().scaledToFit()
+            .offset(y: revealed || reduceMotion ? 0 : 8)
+            .opacity(revealed || reduceMotion ? 1 : 0.4)
+            .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: revealed)
+            .onAppear { revealed = true }
+            .accessibilityHidden(true)
+    }
+}
+
 struct LoadingGlyph: View {
     var size: CGFloat = 20
     var color: Color = .brand
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var phase
+    @Environment(\.billowTabActive) private var tabActive
     @State private var turning = false
 
     var body: some View {
@@ -633,7 +668,7 @@ struct LoadingGlyph: View {
             .foregroundStyle(color)
             .rotationEffect(.degrees(turning ? 360 : 0))
             .animation(turning ? .linear(duration: 0.95).repeatForever(autoreverses: false) : nil, value: turning)
-            .onChange(of: phase == .active && !reduceMotion, initial: true) { _, active in
+            .onChange(of: phase == .active && tabActive && !reduceMotion, initial: true) { _, active in
                 turning = active
             }
             .onDisappear { turning = false }
@@ -652,6 +687,31 @@ struct ProgressMessage: View {
         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
         .padding(.vertical, 4)
         .accessibilityElement(children: .combine)
+    }
+}
+
+struct FileRetry: View {
+    let message: String?
+    let retry: @MainActor () async -> Void
+    @State private var retrying = false
+
+    var body: some View {
+        if retrying {
+            ProgressMessage(line: L("Loading files…"))
+        } else if let message {
+            Problem(message: message, retry: refresh)
+        } else {
+            TextAction(L("Refresh"), refresh)
+        }
+    }
+
+    private func refresh() {
+        guard !retrying else { return }
+        retrying = true
+        Task {
+            await retry()
+            retrying = false
+        }
     }
 }
 

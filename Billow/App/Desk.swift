@@ -106,6 +106,8 @@ final class Desk: ObservableObject {
     @Published var transfers: [Page] = []
     @Published var transferScope: TransferScope = .queue
     @Published var profile: [Page] = []
+    // Keep the review requirement when the user closes and reopens a file's share screen.
+    @Published var unconfirmedShareNodes = Set<Int64>()
     @Published var panel: Panel?
     @Published var media: MediaRoute?
     @Published var busy = false

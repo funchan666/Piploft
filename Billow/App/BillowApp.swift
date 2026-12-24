@@ -261,7 +261,7 @@ struct LoginScreen: View {
             } label: {
                 CheckField(selected: agreed).frame(width: 44, height: 44).contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(BillowPress())
             .accessibilityLabel(Text(verbatim: L("Agree to the Terms of Use and Privacy Policy")))
             .accessibilityValue(Text(verbatim: L(agreed ? "Selected" : "Not selected")))
             .accessibilityAddTraits(agreed ? .isSelected : [])
@@ -362,6 +362,7 @@ struct DeskSurface: View {
     @EnvironmentObject var ads: Advertising
     @State private var dockHeight: CGFloat = 0
     @Environment(\.scenePhase) private var phase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var rewardUnit: String? {
         guard phase == .active, case .note(let note) = desk.panel, note.rewardBytes == drive.quota.reward else { return nil }
         return ads.preloadUnit(5)
@@ -401,12 +402,20 @@ struct DeskSurface: View {
             }
         }.foregroundStyle(Color.ink).background { Color.paper.ignoresSafeArea(.container) }
             .overlay(alignment: .top) {
-                if identity.accountRemovalPhase == nil, let note = desk.notice {
-                    ViewThatFits(in: .vertical) {
-                        noticeBar(note).fixedSize(horizontal: false, vertical: true)
-                        ScrollView { noticeBar(note) }.frame(maxHeight: 150)
-                    }.frame(maxWidth: 660).padding(.horizontal, 14).protectedBar(atTop: true)
+                ZStack(alignment: .top) {
+                    if identity.accountRemovalPhase == nil, let note = desk.notice {
+                        ViewThatFits(in: .vertical) {
+                            noticeBar(note).fixedSize(horizontal: false, vertical: true)
+                                .modifier(SwipeNotice { dismissNotice(note) })
+                            noticeBar(note, scrolling: true)
+                        }
+                        .frame(maxWidth: 660, maxHeight: 164, alignment: .top)
+                        .padding(.horizontal, 14).protectedBar(atTop: true)
+                        .id(note)
+                        .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+                    }
                 }
+                .animation(reduceMotion ? nil : .smooth(duration: 0.22), value: desk.notice)
             }
             .task(id: phase == .active ? drive.membershipExpiration : nil) {
                 if phase == .active, let expiration = drive.membershipExpiration {
@@ -471,13 +480,22 @@ struct DeskSurface: View {
                 }
             }
     }
-    private func noticeBar(_ text: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Text(verbatim: text).font(.subheadline).frame(maxWidth: .infinity, alignment: .leading)
-            TextAction(L("Done")) { desk.notice = nil }
+    private func dismissNotice(_ text: String) {
+        if desk.notice == text { desk.notice = nil }
+    }
+    private func noticeBar(_ text: String, scrolling: Bool = false) -> some View {
+        let message = Text(verbatim: text).font(.subheadline).frame(maxWidth: .infinity, alignment: .leading)
+        return HStack(alignment: .top, spacing: 12) {
+            if scrolling {
+                ScrollView { message.padding(.vertical, 10) }
+            } else {
+                message.padding(.vertical, 10)
+            }
+            TextAction(L("Done")) { dismissNotice(text) }.layoutPriority(1)
         }.padding(.horizontal, 14).padding(.vertical, 4).foregroundStyle(Color.ink)
             .background(Color.surface, in: RoundedRectangle(cornerRadius: 12))
-            .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Color.hairline) }
+            .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Color.hairline).allowsHitTesting(false) }
+            .accessibilityAction(.escape) { dismissNotice(text) }
     }
     private func stack<Content: View>(_ tab: ShelfTab, path: Binding<[Page]>, @ViewBuilder root: () -> Content)
         -> some View
@@ -511,7 +529,36 @@ struct DeskSurface: View {
                 }.navigationBarBackButtonHidden(true).toolbar(.hidden, for: .navigationBar)
             }
         }.opacity(desk.tab == tab ? 1 : 0).allowsHitTesting(desk.tab == tab).accessibilityHidden(desk.tab != tab)
+            .environment(\.billowTabActive, desk.tab == tab)
             .zIndex(desk.tab == tab ? 1 : 0)
+    }
+}
+
+// Only short messages take the swipe. Longer notices keep their own scroll gesture.
+private struct SwipeNotice: ViewModifier {
+    let dismiss: () -> Void
+    @GestureState(resetTransaction: Transaction(animation: .smooth(duration: 0.18))) private var lift: CGFloat = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content
+            .contentShape(Rectangle())
+            .offset(y: reduceMotion ? 0 : lift)
+            .opacity(1 - min(0.5, Double(-lift) / 150))
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 8, coordinateSpace: .global)
+                    .updating($lift) { value, distance, transaction in
+                        transaction.animation = nil
+                        let drag = value.translation
+                        distance = -drag.height > abs(drag.width) ? drag.height : 0
+                    }
+                    .onEnded { value in
+                        let drag = value.translation
+                        guard drag.height < -10, -drag.height > abs(drag.width),
+                              drag.height < -36 || value.predictedEndTranslation.height < -86 else { return }
+                        dismiss()
+                    }
+            )
     }
 }
 
@@ -595,7 +642,7 @@ private struct DriveDock: View {
                     .frame(width: 53, height: 53).foregroundStyle(Color.brand).contentShape(Circle())
                     .controlGlass(in: Circle(), interactive: true, tint: Color.brand.opacity(0.12))
             }
-            .buttonStyle(.plain).accessibilityLabel(Text(verbatim: L("Search")))
+            .buttonStyle(BillowPress()).accessibilityLabel(Text(verbatim: L("Search")))
             .accessibilityShowsLargeContentViewer { Text(verbatim: L("Search")) }
         }
     }
@@ -606,6 +653,7 @@ private struct DockTabs: View {
     let showAllNames: Bool
     let showSelectedName: Bool
     @Namespace private var indicator
+    @State private var selectionTick = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(selection: Binding<ShelfTab>, showAllNames: Bool, showSelectedName: Bool = true) {
@@ -620,7 +668,9 @@ private struct DockTabs: View {
                 let active = tab == selection
                 let named = showAllNames || (active && showSelectedName)
                 Button {
+                    guard !active else { return }
                     selection = tab
+                    selectionTick.toggle()
                 } label: {
                     HStack(spacing: 7) {
                         Glyph(name: tab.art, size: 23)
@@ -647,5 +697,6 @@ private struct DockTabs: View {
         }
         .padding(5)
         .animation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.86), value: selection)
+        .sensoryFeedback(.selection, trigger: selectionTick)
     }
 }

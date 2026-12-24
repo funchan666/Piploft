@@ -124,7 +124,7 @@ private struct WelcomeScreen: View {
                             if benefits {
                                 Button { benefits = false } label: {
                                     Glyph(name: "Back", size: 16).frame(width: 44, height: 44)
-                                }.buttonStyle(.plain).accessibilityLabel(Text(verbatim: L("Back")))
+                                }.buttonStyle(BillowPress()).accessibilityLabel(Text(verbatim: L("Back")))
                             }
                             Spacer()
                             Text(verbatim: benefits ? "2 / 2" : "1 / 2").font(.subheadline.monospacedDigit())
@@ -190,7 +190,7 @@ private struct WelcomeScreen: View {
             .background(primary ? Color.white : Color.black.opacity(0.58), in: RoundedRectangle(cornerRadius: 19))
             .overlay { RoundedRectangle(cornerRadius: 19).strokeBorder(.white.opacity(primary ? 0 : 0.32)) }
             .contentShape(Rectangle())
-        }.buttonStyle(.plain)
+        }.buttonStyle(BillowPress())
     }
 }
 private struct DialogPlacement: Layout {
@@ -408,7 +408,7 @@ struct LanguagePanel: View {
                         Spacer()
                         if language == code { Glyph(name: "Selected", size: 16).foregroundStyle(Color.brand) }
                     }.frame(minHeight: 48).contentShape(Rectangle())
-                }.buttonStyle(.plain).accessibilityAddTraits(language == code ? .isSelected : [])
+                }.buttonStyle(BillowPress()).accessibilityAddTraits(language == code ? .isSelected : [])
                 Hairline()
             }
         }

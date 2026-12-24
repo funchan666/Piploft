@@ -8,15 +8,18 @@ struct ProfileScreen: View {
     @EnvironmentObject var ads: Advertising
     @EnvironmentObject var shop: Subscriptions
     @AppStorage(AppLanguage.preferenceKey) private var language = AppLanguage.defaultCode
+    @State private var refreshing = false
 
     var body: some View {
         Column(spacing: 24, header: ShelfHeader {
             if !drive.api.owner.isEmpty {
                 VStack(alignment: .leading, spacing: 3) {
-                    HStack(alignment: .firstTextBaseline, spacing: 9) {
-                        Text(verbatim: L("Account")).font(.subheadline.weight(.semibold))
-                        Text(verbatim: drive.api.owner).font(.subheadline).foregroundStyle(Color.secondaryInk)
-                            .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    let title = Text(verbatim: L("Account")).font(.subheadline.weight(.semibold))
+                    let owner = Text(verbatim: drive.api.owner).font(.subheadline).foregroundStyle(Color.secondaryInk)
+                        .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .firstTextBaseline, spacing: 9) { title; owner }.fixedSize()
+                        VStack(alignment: .leading, spacing: 4) { title; owner }
                     }
                     if let providerName {
                         Text(verbatim: String(format: L("Signed in with %@"), locale: appLocale, providerName))
@@ -27,7 +30,14 @@ struct ProfileScreen: View {
             }
         }) {
             VStack(alignment: .leading, spacing: 6) {
-                SectionLine(title: L("Cloud storage"), action: L("Refresh")) { Task { await drive.refresh() } }
+                HStack(spacing: 8) {
+                    SectionLine(title: L("Cloud storage"), action: L("Refresh"), run: refreshStorage)
+                        .disabled(refreshing)
+                    if refreshing {
+                        LoadingGlyph(size: 18).accessibilityElement(children: .ignore)
+                            .accessibilityLabel(Text(verbatim: L("Checking space")))
+                    }
+                }
                 VStack(alignment: .leading, spacing: 12) {
                     if let remaining = drive.remaining {
                         ViewThatFits(in: .horizontal) {
@@ -36,7 +46,7 @@ struct ProfileScreen: View {
                             VStack(alignment: .leading, spacing: 2) { balance(remaining) }
                         }
                     } else {
-                        Text(verbatim: L("Checking space")).font(.headline)
+                        Text(verbatim: drive.availableSpaceLabel).font(.headline)
                     }
                     if let used = drive.inventory?.used, let capacity = drive.capacity, capacity > 0 {
                         Meter(fraction: Double(used) / Double(capacity))
@@ -48,7 +58,7 @@ struct ProfileScreen: View {
                         Text(verbatim: L("Base storage") + " · " + formatBytes(base))
                             .font(.footnote).foregroundStyle(Color.secondaryInk)
                     }
-                    if let error = drive.error { Problem(message: error) { Task { await drive.refresh() } } }
+                    if let error = drive.error { Problem(message: error, retry: refreshStorage).disabled(refreshing) }
                     if drive.member == true {
                         Text(verbatim: L("Plus is active.")).font(.subheadline.weight(.semibold)).foregroundStyle(Color.brand)
                     }
@@ -68,6 +78,15 @@ struct ProfileScreen: View {
                 RuleButton(title: ProfileGroup.playback.title) { desk.push(.profileSettings(.playback)) }
                 RuleButton(title: ProfileGroup.settings.title, showsDivider: false) { desk.push(.profileSettings(.settings)) }
             }
+        }
+    }
+
+    private func refreshStorage() {
+        guard !refreshing else { return }
+        refreshing = true
+        Task {
+            defer { refreshing = false }
+            await drive.refresh()
         }
     }
 
@@ -512,7 +531,7 @@ struct PlansScreen: View {
             .padding(.horizontal, 16).padding(.vertical, 14).frame(maxWidth: .infinity, minHeight: 62)
             .background(checked ? Color.tintPaper : .surface).contentShape(Rectangle())
         }
-        .buttonStyle(.plain).accessibilityElement(children: .combine)
+        .buttonStyle(BillowPress()).accessibilityElement(children: .combine)
         .accessibilityAddTraits(checked ? .isSelected : [])
         .disabled(shop.busy || !canChoose)
     }

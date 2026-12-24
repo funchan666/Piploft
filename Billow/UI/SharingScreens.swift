@@ -7,8 +7,8 @@ struct CreateShareScreen: View {
     @Environment(\.dynamicTypeSize) private var type
     @State private var link: URL?
     @State private var limited = false
-    @State private var uncertain = false
     @State private var problem: String?
+    private var uncertain: Bool { entry.node.map { desk.unconfirmedShareNodes.contains($0) } ?? false }
     private var needsReview: Bool { uncertain || (limited && drive.member == false) }
 
     var body: some View {
@@ -48,7 +48,11 @@ struct CreateShareScreen: View {
                             TextAction(L("See Plus plans")) { desk.openPlans() }
                         }
                     }
-                    if let problem { Text(verbatim: problem).foregroundStyle(Color.ember) }
+                    if uncertain {
+                        Text(verbatim: UnconfirmedShare().localizedDescription).foregroundStyle(Color.ember)
+                    } else if let problem {
+                        Text(verbatim: problem).foregroundStyle(Color.ember)
+                    }
                     if needsReview {
                         Button(L("My shares"), action: openShares).buttonStyle(BillowButton(primary: true))
                     } else {
@@ -71,8 +75,8 @@ struct CreateShareScreen: View {
             do { link = try await drive.createShare(entry) }
             catch TransferRestriction.sharing { limited = true }
             catch let error as UnconfirmedShare {
-                uncertain = true
-                problem = error.localizedDescription
+                if let node = entry.node { desk.unconfirmedShareNodes.insert(node) }
+                else { problem = error.localizedDescription }
             } catch { problem = error.localizedDescription }
         }
     }
@@ -80,7 +84,6 @@ struct CreateShareScreen: View {
     private func openShares() {
         // A link can be revoked while its creation screen is underneath the list.
         link = nil
-        uncertain = false
         limited = false
         problem = nil
         desk.push(.myShares)
@@ -163,13 +166,19 @@ struct MySharesScreen: View {
 
     private func refresh(_ style: RefreshStyle = .page) async {
         let id = UUID()
+        let pendingReview = desk.unconfirmedShareNodes
         generation = id
         loading = style
         problem = nil
         defer { if generation == id { loading = nil } }
         do {
             let result = try await drive.activeShares()
-            if generation == id && !Task.isCancelled { rows = result }
+            guard generation == id, !Task.isCancelled else { return }
+            rows = result
+            // Opening the page or starting a refresh alone does not let the user check the links.
+            if desk.currentPage == .myShares, !pendingReview.isEmpty {
+                desk.unconfirmedShareNodes.subtract(pendingReview)
+            }
         } catch { if generation == id && !Task.isCancelled { problem = error.localizedDescription } }
     }
     private func confirm(_ row: ActiveShare) {

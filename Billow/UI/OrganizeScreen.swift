@@ -73,11 +73,13 @@ private struct StorageContent<Content: View>: View {
     }
 
     var body: some View {
-        if let problem = drive.error { Problem(message: problem) { Task { await drive.refresh() } } }
+        if drive.inventory == nil && drive.readingInventory {
+            ProgressMessage(line: L("Loading files…"))
+        } else if drive.error != nil || drive.inventory == nil {
+            FileRetry(message: drive.error) { await drive.refresh() }
+        }
         if let inventory = drive.inventory, let report = drive.storageReport {
             content(inventory, report)
-        } else if drive.error == nil {
-            ProgressMessage(line: L("Loading files…"))
         }
     }
 }

@@ -29,10 +29,10 @@ struct HomeScreen: View {
                                     .fixedSize(horizontal: true, vertical: false)
                                 VStack(alignment: .leading, spacing: 2) { balance(available) }
                             }
-                            if let used = drive.inventory?.used, let capacity = drive.capacity, capacity > 0 {
-                                Meter(fraction: Double(used) / Double(capacity), tint: .white, track: .white.opacity(0.35))
+                            if let capacity = drive.capacity, capacity > 0 {
+                                Meter(fraction: Double(available) / Double(capacity), tint: .white, track: .white.opacity(0.35))
                             }
-                        } else if drive.inventory == nil && drive.error == nil {
+                        } else if drive.readingInventory {
                             HStack(spacing: 10) {
                                 LoadingGlyph(color: .white)
                                 Text(verbatim: L("Checking space")).font(.title3.weight(.medium))
@@ -235,36 +235,6 @@ func clockLabel(_ value: Double) -> String {
     }
 }
 
-private struct FileRetry: View {
-    let message: String?
-    let retry: @MainActor () async -> Void
-    @Environment(\.dynamicTypeSize) private var type
-    @State private var retrying = false
-
-    var body: some View {
-        if let message, !retrying {
-            Problem(message: message, retry: refresh)
-        } else {
-            let layout = type.isAccessibilitySize
-                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
-                : AnyLayout(HStackLayout(spacing: 8))
-            layout {
-                ProgressMessage(line: L("Loading files…"))
-                if !retrying { TextAction(L("Refresh"), refresh).layoutPriority(1) }
-            }
-        }
-    }
-
-    private func refresh() {
-        guard !retrying else { return }
-        retrying = true
-        Task {
-            await retry()
-            retrying = false
-        }
-    }
-}
-
 private struct SavedListStatus: View {
     @EnvironmentObject private var desk: Desk
     @EnvironmentObject private var drive: Drive
@@ -272,7 +242,9 @@ private struct SavedListStatus: View {
     let compact: Bool
 
     var body: some View {
-        if drive.error != nil || drive.inventory == nil {
+        if drive.inventory == nil && drive.readingInventory {
+            ProgressMessage(line: L("Loading files…"))
+        } else if drive.error != nil || drive.inventory == nil {
             FileRetry(message: drive.error) { await drive.refresh() }
         } else if empty {
             historyEmpty(watch: false, compact: compact, desk: desk)
@@ -483,15 +455,22 @@ struct SearchScreen: View {
         ForEach(items) { item in
             let sharedLink = source == "shared" ? item.source : nil
             let preview = sharedLink != nil && item.kind != .folder && drive.member == true
+            let locked = source == "cloud" && drive.isLocked(item)
             EntryRow(
-                item: item,
+                item: item, subtitle: locked ? L("Locked") + " · " + item.displaySize : nil,
                 open: {
                     if let sharedLink, !preview {
                         desk.push(.share(sharedLink, nil))
                     } else if let node = item.node, item.kind == .folder {
+                        if source == "cloud" && drive.isLocked(item) {
+                            desk.notice = L("This file is locked.")
+                            return
+                        }
                         desk.push(.cloud(node, item.name))
                     } else {
-                        desk.open(item, queue: items.filter { $0.kind != .folder })
+                        desk.open(item, queue: items.filter {
+                            $0.kind != .folder && (source != "cloud" || !drive.isLocked($0))
+                        })
                     }
                 },
                 trailing: preview ? {

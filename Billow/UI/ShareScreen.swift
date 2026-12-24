@@ -15,6 +15,7 @@ struct ShareScreen: View {
     @State private var loaded = false
     @State private var target: Int64 = 0
     @State private var refresh = UUID()
+    @State private var selectionTick = false
     @AppStorage("billow.grid") private var grid = false
     var choices: [Entry] { rows.filter { !unchecked.contains($0.id) } }
     var selectedBytes: String {
@@ -38,6 +39,7 @@ struct ShareScreen: View {
             if showsSaveBar && !inlineSaveBar { saveBar }
         }
         .background { Color.paper.ignoresSafeArea(.container) }
+        .sensoryFeedback(.selection, trigger: selectionTick)
         .task(id: refresh) {
             guard !loaded || problem != nil else { return }
             loading = true
@@ -106,6 +108,7 @@ struct ShareScreen: View {
                             } else {
                                 unchecked.removeAll()
                             }
+                            selectionTick.toggle()
                         } label: {
                             HStack(spacing: 8) {
                                 CheckField(selected: allSelected)
@@ -222,7 +225,7 @@ struct ShareScreen: View {
         VStack(alignment: .leading, spacing: 3) {
             Text(verbatim: L("Selected") + " " + choices.count.formatted(.number.locale(appLocale)) + " · " + selectedBytes)
                 .font(.subheadline.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
-            Text(verbatim: L("Available") + " · " + (drive.remaining.map(formatBytes) ?? L("Checking space")))
+            Text(verbatim: L("Available") + " · " + drive.availableSpaceLabel)
                 .font(.caption).foregroundStyle(Color.secondaryInk)
         }.monospacedDigit()
     }
@@ -236,7 +239,10 @@ struct ShareScreen: View {
             }
         }.buttonStyle(BillowButton(primary: true)).disabled(choices.isEmpty || problem != nil || loading)
     }
-    func toggle(_ entry: Entry) { if !unchecked.insert(entry.id).inserted { unchecked.remove(entry.id) } }
+    func toggle(_ entry: Entry) {
+        if !unchecked.insert(entry.id).inserted { unchecked.remove(entry.id) }
+        selectionTick.toggle()
+    }
     func open(_ entry: Entry) {
         if entry.kind == .folder {
             guard let key = entry.source else {

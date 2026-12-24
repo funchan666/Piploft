@@ -66,7 +66,8 @@ final class Drive: ObservableObject {
     @Published private(set) var revision = 0
     @Published private(set) var writing = false
     @Published var error: String?
-    private var latestRead: (UUID, Task<Inventory, Error>)?
+    @Published private var latestRead: (UUID, Task<Inventory, Error>)?
+    var readingInventory: Bool { latestRead != nil }
     private var rightsJob: Task<Bool, Error>?
     private var releaseJob: (id: UUID, language: String, task: Task<Object, Error>)?
     @Published private(set) var journalReadable = true
@@ -216,6 +217,10 @@ final class Drive: ObservableObject {
     var remaining: Int64? {
         guard let total = capacity, let used = inventory?.used else { return nil }
         return max(0, total - used)
+    }
+    func isLocked(_ entry: Entry) -> Bool {
+        guard let limit = capacity, let id = entry.node else { return false }
+        return (try? inventory?.locked(id, limit: limit)) == true
     }
     var canReward: Bool {
         canGrantReward(on: Quota.day, bytes: quota.reward)
