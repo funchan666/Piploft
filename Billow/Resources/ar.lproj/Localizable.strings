@@ -443,3 +443,5 @@
 "View queue" = "عرض قائمة الانتظار";
 "Waiting for confirmation…" = "بانتظار التأكيد…";
 "Only these records will be cleared. Your files will be kept." = "سيتم مسح هذه السجلات فقط. ستبقى ملفاتك محفوظة.";
+"Previous file" = "الملف السابق";
+"Next file" = "الملف التالي";

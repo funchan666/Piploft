@@ -443,3 +443,5 @@
 "View queue" = "Lihat antrean";
 "Waiting for confirmation…" = "Menunggu konfirmasi…";
 "Only these records will be cleared. Your files will be kept." = "Hanya riwayat ini yang akan dihapus. File Anda tetap tersimpan.";
+"Previous file" = "File sebelumnya";
+"Next file" = "File berikutnya";

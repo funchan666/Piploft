@@ -42,6 +42,8 @@ enum PreviewCache {
 final class Playback: ObservableObject {
     let player: AVPlayer
     @Published var toolsVisible = true
+    @Published var fillsScreen = true
+    @Published private(set) var queueVisible = false
     @Published var problem: String?
     private let route: MediaRoute, drive: Drive
     private var time: Any?, status: NSKeyValueObservation?, transport: NSKeyValueObservation?, end: NSObjectProtocol?
@@ -135,12 +137,25 @@ final class Playback: ObservableObject {
         }
     }
     func toggleTools() {
+        if queueVisible {
+            showQueue(false)
+            return
+        }
+        if UIAccessibility.isVoiceOverRunning || UIApplication.shared.preferredContentSizeCategory.isAccessibilityCategory {
+            toolsVisible = true
+            return
+        }
         toolsVisible.toggle()
         if toolsVisible { scheduleHide() }
     }
+    func showQueue(_ visible: Bool) {
+        queueVisible = visible
+        toolsVisible = true
+        scheduleHide()
+    }
     func scheduleHide() {
         hide?.cancel()
-        guard !UIAccessibility.isVoiceOverRunning,
+        guard !queueVisible, !UIAccessibility.isVoiceOverRunning,
             !UIApplication.shared.preferredContentSizeCategory.isAccessibilityCategory
         else {
             toolsVisible = true
@@ -180,6 +195,7 @@ final class Playback: ObservableObject {
         endedAt = nil
         unrestoredPosition = nil
         toolsVisible = true
+        queueVisible = false
         if let time {
             player.removeTimeObserver(time)
             self.time = nil
@@ -197,10 +213,12 @@ final class Playback: ObservableObject {
 @MainActor
 private final class FileSwipe: NSObject, UIGestureRecognizerDelegate {
     let vertical: Bool
+    let rightToLeft: Bool
     let move: (Int) -> Void
     weak var excluded: UIView?
-    init(vertical: Bool, move: @escaping (Int) -> Void) {
+    init(vertical: Bool, rightToLeft: Bool, move: @escaping (Int) -> Void) {
         self.vertical = vertical
+        self.rightToLeft = rightToLeft
         self.move = move
     }
     func install(on view: UIView) {
@@ -241,14 +259,15 @@ private final class FileSwipe: NSObject, UIGestureRecognizerDelegate {
         let distance = component(translation)
         guard abs(distance) >= 65 || (abs(distance) >= 24 && abs(component(pan.velocity(in: pan.view))) > 600),
               abs(distance) > abs(vertical ? translation.x : translation.y) * 1.5 else { return }
-        let reverse = !vertical && pan.view?.effectiveUserInterfaceLayoutDirection == .rightToLeft
+        let reverse = !vertical && rightToLeft
         move((distance < 0) != reverse ? 1 : -1)
     }
 }
 
 struct QuickPreview: UIViewControllerRepresentable {
     let url: URL
-    let step: (Int) -> Void
+    let step: ((Int) -> Void)?
+    @Environment(\.layoutDirection) private var direction
     class Source: NSObject, QLPreviewControllerDataSource {
         let url: URL
         fileprivate var swipe: FileSwipe?
@@ -262,53 +281,60 @@ struct QuickPreview: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> QLPreviewController {
         let vc = QLPreviewController()
         vc.dataSource = context.coordinator
-        let swipe = FileSwipe(vertical: false, move: step)
-        swipe.install(on: vc.view)
-        context.coordinator.swipe = swipe
+        if let step {
+            let swipe = FileSwipe(vertical: false, rightToLeft: direction == .rightToLeft, move: step)
+            swipe.install(on: vc.view)
+            context.coordinator.swipe = swipe
+        }
         return vc
     }
     func updateUIViewController(_ vc: QLPreviewController, context: Context) {}
 }
+private extension MediaRoute {
+    var queueIndex: Int? {
+        queue.count > 1 ? queue.firstIndex(where: { $0.id == originID }) : nil
+    }
+    var queuePosition: String? {
+        guard let index = queueIndex else { return nil }
+        return (index + 1).formatted(.number.locale(appLocale)) + " / " + queue.count.formatted(.number.locale(appLocale))
+    }
+}
+
 struct MediaScreen: View {
     let route: MediaRoute
     @EnvironmentObject var desk: Desk
     @EnvironmentObject var drive: Drive
     @Environment(\.layoutDirection) private var direction
+    @Environment(\.dynamicTypeSize) private var type
+    @Environment(\.verticalSizeClass) private var verticalSize
     @State private var local: URL?
     @State private var problem: String?
     @State private var attempt = 0
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                FileBadge(item: route.item)
-                Text(verbatim: route.item.name).font(.headline).lineLimit(2)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                TextAction(L("Close")) { desk.media = nil }
-            }.padding(.horizontal, 16).padding(.vertical, 5).protectedBar(atTop: true)
-            .contentShape(Rectangle())
-            .simultaneousGesture(DragGesture(minimumDistance: 30).onEnded { gesture in
-                let distance = gesture.translation.width
-                if abs(distance) > 65 && abs(distance) > abs(gesture.translation.height) * 1.8 {
-                    desk.step(route, by: (distance < 0) != (direction == .rightToLeft) ? 1 : -1)
-                }
-            })
-            if route.queue.count > 1 {
-                Text(verbatim: L("Swipe left or right to switch files"))
-                    .font(.footnote).foregroundStyle(Color.secondaryInk).padding(.bottom, 6)
-            }
-            Hairline()
-            if desk.busy { ProgressMessage(line: L("Opening file…")) }
+            header
             if let notice = desk.notice {
-                Text(verbatim: notice).font(.footnote).foregroundStyle(Color.ember).padding(10)
+                HStack(spacing: 10) {
+                    let message = Text(verbatim: notice).font(.subheadline).foregroundStyle(Color.ember)
+                        .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
+                    ViewThatFits(in: .vertical) {
+                        message
+                        ScrollView { message }.frame(maxHeight: verticalSize == .compact ? 72 : 120)
+                    }
+                    TextAction(L("Done")) { if desk.notice == notice { desk.notice = nil } }
+                }.padding(.horizontal, 16)
             }
             if let local {
-                QuickPreview(url: local) { desk.step(route, by: $0) }.ignoresSafeArea(.container, edges: .bottom)
-            } else if let problem {
-                Problem(message: problem) { attempt += 1 }.padding(20)
-                Spacer()
+                QuickPreview(url: local, step: route.queueIndex == nil ? nil : step)
+                    .ignoresSafeArea(.container, edges: .bottom)
             } else {
-                ProgressMessage(line: L("Opening file…")).padding(.horizontal, 20)
-                Spacer()
+                ScrollView {
+                    if let problem {
+                        Problem(message: problem) { attempt += 1 }.padding(20)
+                    } else {
+                        ProgressMessage(line: L("Opening file…")).padding(.horizontal, 20)
+                    }
+                }.scrollBounceBehavior(.basedOnSize)
             }
         }.background { Color.paper.ignoresSafeArea(.container) }.task(id: attempt) {
             guard local == nil else { return }
@@ -340,6 +366,73 @@ struct MediaScreen: View {
             if edge == .trailing { desk.step(route, by: 1) }
             if edge == .leading { desk.step(route, by: -1) }
         }
+        .accessibilityAction(.escape, close)
+    }
+
+    private func close() {
+        if desk.media?.id == route.id { desk.media = nil }
+    }
+    private func step(_ offset: Int) { desk.step(route, by: offset) }
+
+    private var header: some View {
+        let closeButton = TextAction(L("Close"), close)
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 10) {
+                // Quick Look already fetches this item. A remote image badge here would start a second download.
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: route.item.name).font(.headline)
+                        .lineLimit(verticalSize == .compact ? 1 : 2).truncationMode(.middle)
+                    if let position = route.queuePosition, !type.isAccessibilitySize {
+                        Text(verbatim: position).font(.caption).monospacedDigit().foregroundStyle(Color.secondaryInk)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
+                .contentShape(Rectangle())
+                .simultaneousGesture(DragGesture(minimumDistance: 24).onEnded { gesture in
+                    let distance = gesture.translation.width
+                    guard abs(distance) > abs(gesture.translation.height) * 1.8,
+                          abs(distance) > 65 || abs(gesture.predictedEndTranslation.width) > 110 else { return }
+                    step((distance < 0) != (direction == .rightToLeft) ? 1 : -1)
+                })
+                if desk.busy && local != nil {
+                    LoadingGlyph(size: 18).accessibilityElement(children: .ignore)
+                        .accessibilityLabel(Text(verbatim: L("Opening file…")))
+                }
+                if !type.isAccessibilitySize, let index = route.queueIndex { controls(index: index) }
+                closeButton.layoutPriority(1)
+            }
+            if type.isAccessibilitySize, let index = route.queueIndex {
+                HStack(spacing: 12) {
+                    controls(index: index)
+                    if let position = route.queuePosition {
+                        Text(verbatim: position).font(.caption).monospacedDigit().foregroundStyle(Color.secondaryInk)
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 16).padding(.vertical, 6).protectedBar(atTop: true)
+    }
+
+    private func controls(index: Int) -> some View {
+        HStack(spacing: 0) {
+            stepButton(-1, index: index)
+            stepButton(1, index: index)
+        }
+        .controlGlass(in: Capsule())
+        .accessibilityElement(children: .contain)
+        .accessibilityHint(Text(verbatim: L("Swipe left or right to switch files")))
+    }
+
+    private func stepButton(_ offset: Int, index: Int) -> some View {
+        let enabled = route.queue.indices.contains(index + offset) && !desk.busy
+        return Button { step(offset) } label: {
+            Glyph(name: "Back", size: 15, forward: offset > 0)
+                .foregroundStyle(enabled ? Color.brand : Color.secondaryInk.opacity(0.45))
+                .frame(width: 44, height: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(BillowPress()).disabled(!enabled)
+        .accessibilityLabel(Text(verbatim: L(offset > 0 ? "Next file" : "Previous file")))
     }
 }
 // The workspace presents AVKit itself so its fullscreen controls own the only movie presentation.
@@ -385,7 +478,7 @@ final class MoviePresenter: UIViewController, @preconcurrency AVPlayerViewContro
         movie.modalPresentationStyle = .fullScreen
         movie.delegate = self
         movie.player = playback.player
-        movie.videoGravity = .resizeAspectFill
+        movie.videoGravity = playback.fillsScreen ? .resizeAspectFill : .resizeAspect
         movie.allowsPictureInPicturePlayback = true
         let host = UIHostingController(rootView: configureMovie())
         accessoryHost = host
@@ -405,7 +498,8 @@ final class MoviePresenter: UIViewController, @preconcurrency AVPlayerViewContro
         host.didMove(toParent: movie)
         accessoryView = host.view
         if route.queue.count > 1 {
-            let recognizer = FileSwipe(vertical: route.vertical) { [weak self] offset in
+            let rtl = AppLanguage.resolvedCode(AppLanguage.selection).hasPrefix("ar")
+            let recognizer = FileSwipe(vertical: route.vertical, rightToLeft: rtl) { [weak self] offset in
                 guard let self, !self.closing, !self.finished else { return }
                 self.desk.step(self.route, by: offset)
             }
@@ -443,13 +537,15 @@ final class MoviePresenter: UIViewController, @preconcurrency AVPlayerViewContro
 
     func replace(with next: MediaRoute) {
         guard next.id != route.id, !finished, !closing else { return }
+        let fillsScreen = playback.fillsScreen
         playback.stop()
         route = next
         playback = Playback(route: next, drive: desk.drive)
+        playback.fillsScreen = fillsScreen
         playback.onFirstPlay = { [weak desk] in desk?.videoStarted(next.id) }
         guard let accessoryHost else { return }
         movie.player = playback.player
-        movie.videoGravity = .resizeAspectFill
+        movie.videoGravity = fillsScreen ? .resizeAspectFill : .resizeAspect
         accessoryHost.rootView = configureMovie()
         playback.start()
     }
@@ -457,8 +553,13 @@ final class MoviePresenter: UIViewController, @preconcurrency AVPlayerViewContro
     @objc private func checkpoint() { playback.checkpoint() }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        guard let accessoryView, let view = touch.view else { return true }
-        return !view.isDescendant(of: accessoryView)
+        var current = touch.view
+        while let view = current {
+            if view === accessoryView || view is UIControl { return false }
+            if view === gestureRecognizer.view { break }
+            current = view.superview
+        }
+        return true
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
@@ -519,60 +620,140 @@ private struct MovieAccessories: View {
     @ObservedObject var desk: Desk
     @ObservedObject var playback: Playback
     let setFill: (Bool) -> Void
-    @State private var queueVisible = false
-    @State private var fillsScreen = true
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.dynamicTypeSize) private var type
+    @Environment(\.verticalSizeClass) private var verticalSize
     @ScaledMetric(relativeTo: .body) private var rowHeight: CGFloat = 50
 
+    private var hasMessage: Bool { desk.busy || playback.problem != nil || desk.notice != nil }
+    private var visible: Bool { hasMessage || playback.toolsVisible || playback.queueVisible || voiceOver || type.isAccessibilitySize }
+    private var hint: String {
+        L(route.vertical ? "Swipe up or down to switch videos" : "Swipe left or right to switch files")
+    }
+
     var body: some View {
-        if desk.busy || playback.toolsVisible || queueVisible || playback.problem != nil || desk.notice != nil {
-            VStack(alignment: .trailing, spacing: 0) {
-                HStack(spacing: 6) {
-                    TextAction(L(fillsScreen ? "Fit video" : "Fill screen"), color: .white) {
-                        fillsScreen.toggle()
-                        setFill(fillsScreen)
-                        playback.scheduleHide()
-                    }
-                    if route.queue.count > 1 {
-                        IconAction(glyph: "List", label: L("Play queue"), color: .white) { queueVisible.toggle() }
-                            .accessibilityAddTraits(queueVisible ? .isSelected : [])
-                    }
-                }
-                if route.queue.count > 1, !queueVisible, playback.toolsVisible, !desk.busy {
-                    Text(verbatim: L(route.vertical ? "Swipe up or down to switch videos" : "Swipe left or right to switch files"))
-                        .font(.footnote).multilineTextAlignment(.trailing).padding(8)
-                }
-                if desk.busy { ProgressMessage(line: L("Opening file…")) }
-                if let problem = playback.problem { Text(verbatim: problem).font(.subheadline).padding(8) }
-                if let notice = desk.notice {
-                    HStack {
-                        Text(verbatim: notice).font(.subheadline)
-                        TextAction(L("Done"), color: .white) { desk.notice = nil }
-                    }.padding(.horizontal, 8)
-                }
-                if queueVisible {
-                    Text(verbatim: L("Play queue")).font(.headline)
-                        .frame(maxWidth: .infinity, alignment: .leading).padding(8)
-                    ScrollView {
-                        LazyVStack(spacing: 0) {
-                            ForEach(route.queue) { row in
-                                Button {
-                                    queueVisible = false
-                                    if row.id != route.originID { desk.open(row, queue: route.queue, parent: route.parent) }
-                                } label: {
-                                    HStack {
-                                        Text(verbatim: row.name).lineLimit(2).multilineTextAlignment(.leading)
-                                        Spacer()
-                                        if row.id == route.originID { Glyph(name: "Play", size: 12) }
-                                    }.padding(.horizontal, 10).frame(minHeight: rowHeight).contentShape(Rectangle())
-                                }.buttonStyle(.plain).accessibilityAddTraits(row.id == route.originID ? .isSelected : [])
+        VStack(alignment: .trailing, spacing: 0) {
+            if visible {
+                VStack(alignment: .trailing, spacing: 0) {
+                    if playback.queueVisible {
+                        queue
+                    } else {
+                        toolbar.protectedBar(atTop: true)
+                        if hasMessage {
+                            ViewThatFits(in: .vertical) {
+                                messages.fixedSize(horizontal: false, vertical: true)
+                                ScrollView { messages }
                             }
+                        } else if route.queue.count > 1 && !type.isAccessibilitySize && verticalSize != .compact {
+                            Text(verbatim: hint).font(.footnote).multilineTextAlignment(.trailing)
+                                .frame(maxWidth: 224, alignment: .trailing)
+                                .padding(.horizontal, 8).padding(.bottom, 10)
                         }
-                    }.frame(idealHeight: min(CGFloat(route.queue.count), 5) * rowHeight)
+                    }
                 }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 6).padding(.vertical, 3)
+                .controlGlass(in: RoundedRectangle(cornerRadius: 20, style: .continuous),
+                              tint: Color.black.opacity(playback.queueVisible ? 0.78 : 0.58))
+                .environment(\.colorScheme, .dark)
+                .transition(.opacity)
             }
-            .foregroundStyle(.white)
-            .padding(.horizontal, 4)
-            .background(Color.black.opacity(queueVisible ? 0.95 : 0.70), in: RoundedRectangle(cornerRadius: 12))
         }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: visible)
+    }
+
+    private var toolbar: some View {
+        HStack(spacing: 6) {
+            TextAction(L(playback.fillsScreen ? "Fit video" : "Fill screen"), color: .white) {
+                playback.fillsScreen.toggle()
+                setFill(playback.fillsScreen)
+                playback.scheduleHide()
+            }.padding(.horizontal, 8)
+            if route.queue.count > 1 {
+                Button { playback.showQueue(true) } label: {
+                    HStack(spacing: 8) {
+                        if let position = route.queuePosition, !type.isAccessibilitySize {
+                            Text(verbatim: position).font(.footnote.weight(.semibold)).monospacedDigit()
+                        }
+                        Glyph(name: "List", size: 20)
+                    }
+                    .padding(.horizontal, 8).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(BillowPress()).disabled(desk.busy)
+                .accessibilityLabel(Text(verbatim: L("Play queue")))
+                .accessibilityValue(Text(verbatim: route.queuePosition ?? ""))
+                .accessibilityHint(Text(verbatim: hint))
+            }
+        }
+    }
+
+    private var messages: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if desk.busy {
+                HStack(spacing: 10) {
+                    LoadingGlyph(color: .white)
+                    Text(verbatim: L("Opening file…"))
+                }.accessibilityElement(children: .combine)
+            } else if let notice = desk.notice {
+                Text(verbatim: notice)
+                TextAction(L("Done"), color: .white) { if desk.notice == notice { desk.notice = nil } }
+            } else if let problem = playback.problem {
+                Text(verbatim: problem)
+                TextAction(L("Retry"), color: .white) { desk.retryVideo(route) }
+            }
+        }
+        .font(.subheadline).fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, 10).padding(.bottom, 10)
+    }
+
+    private var queue: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Text(verbatim: L("Play queue")).font(.subheadline.weight(.semibold))
+                    .lineLimit(2).accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 0)
+                TextAction(L("Done"), color: .white, dismissQueue).layoutPriority(1)
+            }.padding(.horizontal, 10).protectedBar(atTop: true)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(spacing: 2) {
+                        ForEach(route.queue) { row in
+                            queueRow(row).id(row.id)
+                        }
+                    }
+                }
+                .frame(idealWidth: 320, idealHeight: min(CGFloat(route.queue.count), 5) * rowHeight)
+                .onAppear { proxy.scrollTo(route.originID, anchor: .center) }
+            }
+        }
+        .padding(.bottom, 4)
+        .accessibilityAction(.escape, dismissQueue)
+    }
+
+    private func dismissQueue() {
+        playback.showQueue(false)
+    }
+
+    private func queueRow(_ row: Entry) -> some View {
+        let current = row.id == route.originID
+        return Button {
+            guard !desk.busy, desk.media?.id == route.id else { return }
+            dismissQueue()
+            if !current { desk.open(row, queue: route.queue, parent: route.parent) }
+        } label: {
+            HStack(spacing: 10) {
+                Glyph(name: "Play", size: 13).opacity(current ? 1 : 0)
+                Text(verbatim: row.name).font(.subheadline.weight(current ? .semibold : .regular))
+                    .lineLimit(type.isAccessibilitySize ? nil : 2).truncationMode(.middle)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading).multilineTextAlignment(.leading)
+            }
+            .padding(.horizontal, 10).padding(.vertical, 6).frame(minHeight: rowHeight)
+            .background(current ? Color.white.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 12))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(BillowPress()).disabled(desk.busy)
+        .accessibilityAddTraits(current ? .isSelected : [])
     }
 }

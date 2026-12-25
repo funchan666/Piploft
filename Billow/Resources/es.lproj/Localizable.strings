@@ -443,3 +443,5 @@
 "View queue" = "Ver cola";
 "Waiting for confirmation…" = "Esperando confirmación…";
 "Only these records will be cleared. Your files will be kept." = "Solo se borrarán estos registros. Se conservarán tus archivos.";
+"Previous file" = "Archivo anterior";
+"Next file" = "Archivo siguiente";

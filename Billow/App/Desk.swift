@@ -487,6 +487,19 @@ final class Desk: ObservableObject {
               route.queue.indices.contains(current + offset) else { return }
         open(route.queue[current + offset], queue: route.queue, parent: route.parent)
     }
+    func retryVideo(_ route: MediaRoute) {
+        guard media?.id == route.id, route.item.kind == .video, drive.api.active, !busy else { return }
+        if route.originID.hasPrefix("url:"), route.item.id == route.originID,
+           let original = route.item.original, original == route.url, Wire.url(original.absoluteString) != nil {
+            // A direct link has no drive ID. Replace only the item already presented.
+            media = MediaRoute(item: route.item, url: original, queue: route.queue,
+                               originID: route.originID, parent: route.parent)
+        } else {
+            // Recheck access and obtain a fresh URL even for standalone history entries.
+            let source = route.queue.first(where: { $0.id == route.originID }) ?? route.item
+            open(source, queue: route.queue, parent: route.parent)
+        }
+    }
     func open(_ entry: Entry, queue: [Entry] = [], parent: Int64 = 0) {
         guard !busy else { return }
         let token = UUID()
@@ -603,12 +616,15 @@ final class Desk: ObservableObject {
             let snapshot = try await self.drive.refreshInventory()
             guard let row = snapshot.nodes[stamp.node] else { throw Issue("This saved file is no longer available.") }
             if row.kind == .folder {
+                guard !self.drive.isLocked(row) else { throw Issue("This file is locked.") }
                 self.push(.cloud(stamp.node, row.name))
             } else {
                 let token = UUID()
                 self.openID = token
                 let recent = self.currentPage == .history(false) ? self.drive.recentSaved : Array(self.drive.recentSaved.prefix(5))
-                let queue = recent.compactMap { snapshot.nodes[$0.node] }.filter { $0.kind != .folder }
+                let queue = recent.compactMap { snapshot.nodes[$0.node] }.filter {
+                    $0.kind != .folder && !self.drive.isLocked($0)
+                }
                 try await self.resolve(row, queue: queue, token: token)
             }
         }

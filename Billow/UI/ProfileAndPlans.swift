@@ -9,69 +9,21 @@ struct ProfileScreen: View {
     @EnvironmentObject var shop: Subscriptions
     @AppStorage(AppLanguage.preferenceKey) private var language = AppLanguage.defaultCode
     @State private var refreshing = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var type
 
     var body: some View {
-        Column(spacing: 24, header: ShelfHeader {
-            if !drive.api.owner.isEmpty {
-                VStack(alignment: .leading, spacing: 3) {
-                    let title = Text(verbatim: L("Account")).font(.subheadline.weight(.semibold))
-                    let owner = Text(verbatim: drive.api.owner).font(.subheadline).foregroundStyle(Color.secondaryInk)
-                        .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                    ViewThatFits(in: .horizontal) {
-                        HStack(alignment: .firstTextBaseline, spacing: 9) { title; owner }.fixedSize()
-                        VStack(alignment: .leading, spacing: 4) { title; owner }
-                    }
-                    if let providerName {
-                        Text(verbatim: String(format: L("Signed in with %@"), locale: appLocale, providerName))
-                            .font(.footnote).foregroundStyle(Color.secondaryInk)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-            }
+        Column(spacing: 22, header: ShelfHeader {
+            Text(verbatim: L("Profile")).font(.title2.weight(.semibold)).tracking(-0.5)
+                .accessibilityAddTraits(.isHeader)
         }) {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 8) {
-                    SectionLine(title: L("Cloud storage"), action: L("Refresh"), run: refreshStorage)
-                        .disabled(refreshing)
-                    if refreshing {
-                        LoadingGlyph(size: 18).accessibilityElement(children: .ignore)
-                            .accessibilityLabel(Text(verbatim: L("Checking space")))
-                    }
-                }
-                VStack(alignment: .leading, spacing: 12) {
-                    if let remaining = drive.remaining {
-                        ViewThatFits(in: .horizontal) {
-                            HStack(alignment: .lastTextBaseline, spacing: 8) { balance(remaining) }
-                                .fixedSize(horizontal: true, vertical: true)
-                            VStack(alignment: .leading, spacing: 2) { balance(remaining) }
-                        }
-                    } else {
-                        Text(verbatim: drive.availableSpaceLabel).font(.headline)
-                    }
-                    if let used = drive.inventory?.used, let capacity = drive.capacity, capacity > 0 {
-                        Meter(fraction: Double(used) / Double(capacity))
-                        let share = (Double(used) / Double(capacity)).formatted(.percent.precision(.fractionLength(0)).locale(appLocale))
-                        Text(verbatim: String(format: L("%@ of %@ used"), locale: appLocale,
-                                              formatBytes(used), formatBytes(capacity)) + " · " + share)
-                            .font(.footnote).monospacedDigit().foregroundStyle(Color.secondaryInk)
-                    } else if let base = drive.quota.base, drive.member == false {
-                        Text(verbatim: L("Base storage") + " · " + formatBytes(base))
-                            .font(.footnote).foregroundStyle(Color.secondaryInk)
-                    }
-                    if let error = drive.error { Problem(message: error, retry: refreshStorage).disabled(refreshing) }
-                    if drive.member == true {
-                        Text(verbatim: L("Plus is active.")).font(.subheadline.weight(.semibold)).foregroundStyle(Color.brand)
-                    }
-                    if !shop.busy && !shop.suppressesAds && ads.mayReward {
-                        TextAction(L("Get more space")) { showSpaceOptions() }
-                    }
-                }
-                .padding(18).frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.surface, in: RoundedRectangle(cornerRadius: 20))
+            account
+            storage
+            VStack(alignment: .leading, spacing: 0) {
+                RuleButton(title: L("My shares"), glyph: "FileStack") { desk.push(.myShares) }
+                RuleButton(title: L("Link inbox"), glyph: "ShareLink", showsDivider: false) { desk.showLinkInbox() }
             }
-            ProfileSection(title: L("Shared files")) {
-                RuleButton(title: L("My shares"), showsDivider: false) { desk.push(.myShares) }
-            }
+            .padding(.horizontal, 16).billowFrost(radius: 18)
             ProfileSection(title: L("Preferences")) {
                 RuleButton(title: L("Language"), value: language.isEmpty ? L("System language") :
                             (appLocale.localizedString(forIdentifier: language) ?? language)) { desk.panel = .language }
@@ -79,6 +31,68 @@ struct ProfileScreen: View {
                 RuleButton(title: ProfileGroup.settings.title, showsDivider: false) { desk.push(.profileSettings(.settings)) }
             }
         }
+    }
+
+    private var account: some View {
+        let layout = type.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
+            : AnyLayout(HStackLayout(spacing: 14))
+        return layout {
+            Image(decorative: "Mark").resizable().scaledToFit()
+                .frame(width: 56, height: 56).clipShape(RoundedRectangle(cornerRadius: 15))
+            VStack(alignment: .leading, spacing: 4) {
+                if !drive.api.owner.isEmpty {
+                    Text(verbatim: drive.api.owner).font(.headline)
+                        .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                        .privacySensitive()
+                } else {
+                    Text(verbatim: L("Account")).font(.headline)
+                }
+                if let providerName {
+                    Text(verbatim: String(format: L("Signed in with %@"), locale: appLocale, providerName))
+                        .font(.subheadline).foregroundStyle(Color.secondaryInk)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if drive.member == true {
+                    Text(verbatim: L("Plus is active.")).font(.subheadline.weight(.semibold)).foregroundStyle(Color.brand)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private var storage: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            let name = Text(verbatim: L("Cloud storage")).font(.headline).accessibilityAddTraits(.isHeader)
+            let reload = Button(L("Refresh"), action: refreshStorage)
+                .buttonStyle(BillowButton(isLoading: refreshing, compact: true))
+                .disabled(refreshing)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { name.fixedSize(); Spacer(minLength: 0); reload.fixedSize() }
+                VStack(alignment: .leading, spacing: 8) { name; reload }
+            }
+            if let remaining = drive.remaining {
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .lastTextBaseline, spacing: 8) { balance(remaining) }.fixedSize()
+                    VStack(alignment: .leading, spacing: 2) { balance(remaining) }
+                }
+            } else {
+                Text(verbatim: drive.availableSpaceLabel).font(.headline)
+            }
+            if let used = drive.inventory?.used, let capacity = drive.capacity, capacity > 0 {
+                StorageMeter(used: used, capacity: capacity)
+            } else if let base = drive.quota.base, drive.member == false {
+                Text(verbatim: L("Base storage") + " · " + formatBytes(base))
+                    .font(.footnote).foregroundStyle(Color.secondaryInk)
+            }
+            if let error = drive.error { Problem(message: error, retry: refreshStorage).disabled(refreshing) }
+            if !shop.busy && !shop.suppressesAds && ads.mayReward {
+                TextAction(L("Get more space")) { showSpaceOptions() }
+            }
+        }
+        .padding(.horizontal, 18).padding(.top, 14).padding(.bottom, 18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .billowFrost(radius: 24)
     }
 
     private func refreshStorage() {
@@ -99,7 +113,9 @@ struct ProfileScreen: View {
     }
 
     @ViewBuilder private func balance(_ bytes: Int64) -> some View {
-        Text(verbatim: formatBytes(bytes)).font(.largeTitle.weight(.bold)).monospacedDigit().tracking(-1.3)
+        Text(verbatim: formatBytes(bytes)).font(.largeTitle.weight(.semibold)).monospacedDigit().tracking(-0.9)
+            .contentTransition(reduceMotion ? .identity : .numericText(value: Double(bytes)))
+            .animation(reduceMotion ? nil : .smooth(duration: 0.22), value: bytes)
         Text(verbatim: L("Available")).font(.subheadline).foregroundStyle(Color.secondaryInk)
     }
 
@@ -130,7 +146,7 @@ private struct ProfileSection<Rows: View>: View {
             SectionLine(title: title)
             VStack(spacing: 0) { rows }
                 .padding(.horizontal, 16)
-                .background(Color.surface, in: RoundedRectangle(cornerRadius: 18))
+                .billowFrost(radius: 18)
         }
     }
 }
@@ -149,7 +165,7 @@ struct ProfileSettingsScreen: View {
             switch group {
             case .playback:
                 VStack(spacing: 0) { playbackRows }
-                    .padding(.horizontal, 16).background(Color.surface, in: RoundedRectangle(cornerRadius: 18))
+                    .padding(.horizontal, 16).billowFrost(radius: 18)
             case .settings:
                 ProfileSection(title: L("Help and privacy")) { supportRows }
                 ProfileSection(title: L("Account")) {
@@ -232,6 +248,8 @@ struct PlansScreen: View {
     @EnvironmentObject var drive: Drive
     @Environment(\.dynamicTypeSize) private var type
     @State private var selected: Term = .year
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var choiceTick = false
     @ScaledMetric(relativeTo: .largeTitle) private var titleSize: CGFloat = 38
 
     @State private var products: [Term: Product] = [:]
@@ -243,16 +261,17 @@ struct PlansScreen: View {
     @State private var managingSubscriptions = false
 
     private var feedback: String? {
-        if shop.restoring { return L("Restoring purchases…") }
-        if shop.busy { return L("Checking your purchase…") }
+        guard !shop.busy else { return nil }
         if let status = shop.status { return status }
         if planVerified, shop.plan?.owned == false { return L(shop.unlinked) }
         return shop.pendingMessage
     }
 
     private var restoreAction: some View {
-        TextAction(L("Restore purchases")) { Task { await shop.restore() } }
+        Button(L("Restore purchases")) { Task { await shop.restore() } }
+            .buttonStyle(BillowButton(isLoading: shop.restoring, compact: true))
             .disabled(shop.busy)
+            .accessibilityValue(Text(verbatim: shop.restoring ? L("Restoring purchases…") : ""))
     }
 
     var body: some View {
@@ -263,28 +282,25 @@ struct PlansScreen: View {
                 Spacer(minLength: 0)
                 if !type.isAccessibilitySize { restoreAction }
             }
-            .frame(maxWidth: 560).padding(.horizontal, 20).protectedBar(atTop: true)
+            .frame(maxWidth: 560).padding(.horizontal, 20).padding(.vertical, 6).protectedBar(atTop: true)
+            Hairline().accessibilityHidden(true)
 
             ScrollViewReader { scroll in
                 Column(width: 560, spacing: 22) {
                     if let feedback {
-                        Group {
-                            if shop.busy {
-                                ProgressMessage(line: feedback)
-                            } else {
-                                Text(verbatim: feedback).font(.subheadline.weight(.medium))
-                                    .fixedSize(horizontal: false, vertical: true)
-                                    .padding(.vertical, 14)
-                            }
-                        }
-                        .padding(.horizontal, 16).frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Color.tintPaper, in: RoundedRectangle(cornerRadius: 16))
-                        .id("purchase-feedback")
+                        Text(verbatim: feedback).font(.subheadline.weight(.medium))
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.vertical, 14).padding(.horizontal, 16)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color.tintPaper, in: RoundedRectangle(cornerRadius: 16))
+                            .id("purchase-feedback")
                     }
-                    benefits
                     if type.isAccessibilitySize { restoreAction }
-                    planChoices
-                    billingActions
+                    benefits
+                    VStack(alignment: .leading, spacing: 14) {
+                        planChoices
+                        billingActions
+                    }
                 }
                 .onChange(of: feedback) { _, message in
                     guard let message, shop.completion == nil else { return }
@@ -293,7 +309,8 @@ struct PlansScreen: View {
                 }
             }
         }
-        .background { Color.paper.ignoresSafeArea(.container) }
+        .background { BillowBackdrop() }
+        .sensoryFeedback(.selection, trigger: choiceTick)
         .task(id: catalogRequest) {
             loadingProducts = true
             planVerified = false
@@ -357,6 +374,7 @@ struct PlansScreen: View {
         .onChange(of: shop.catalogRevision) { _, _ in catalogRequest += 1 }
         .onChange(of: shop.plan?.original) { _, _ in selectCurrentPlan() }
         .onChange(of: shop.plan?.product) { _, _ in selectCurrentPlan() }
+        .onChange(of: shop.plan?.next) { _, _ in selectCurrentPlan() }
         .accessibilityAction(.escape) { desk.closePlans() }
     }
 
@@ -368,13 +386,17 @@ struct PlansScreen: View {
 
     private var benefits: some View {
         VStack(alignment: .leading, spacing: 12) {
+            let art = Image(decorative: "PlusCrown").resizable().scaledToFit()
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) {
+                HStack(spacing: 10) {
                     title.fixedSize()
                     Spacer(minLength: 0)
-                    Image(decorative: "TransferCloud").resizable().scaledToFit().frame(width: 122, height: 82)
+                    art.frame(width: 108, height: 78)
                 }
-                title
+                VStack(alignment: .leading, spacing: 8) {
+                    art.frame(width: 106, height: 72)
+                    title
+                }
             }
             benefit("BillowDrive", String(format: L("%@ of cloud storage"), locale: appLocale,
                                           formatBytes(10_000_000_000_000)))
@@ -390,6 +412,9 @@ struct PlansScreen: View {
                 .font(.subheadline).foregroundStyle(Color.secondaryInk)
                 .fixedSize(horizontal: false, vertical: true)
         }
+        .padding(.horizontal, 18).padding(.top, 12).padding(.bottom, 18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .billowFrost(radius: 24)
     }
 
     private func benefit(_ icon: String, _ label: String) -> some View {
@@ -410,16 +435,13 @@ struct PlansScreen: View {
                         .font(.headline)
                 }
                 if !products.isEmpty {
-                    VStack(spacing: 0) {
+                    VStack(spacing: 10) {
                         ForEach(Term.allCases) { term in
                             if let product = products[term] {
                                 planRow(term, product: product)
-                                if term == .month, products[.year] != nil { Hairline() }
                             }
                         }
                     }
-                    .clipShape(RoundedRectangle(cornerRadius: 18))
-                    .overlay { RoundedRectangle(cornerRadius: 18).strokeBorder(Color.hairline).allowsHitTesting(false) }
                 }
                 if let catalogError {
                     Text(verbatim: catalogError).font(.subheadline).foregroundStyle(Color.secondaryInk)
@@ -434,7 +456,11 @@ struct PlansScreen: View {
             Text(verbatim: L("Subscriptions renew automatically unless cancelled in your Apple account before renewal."))
                 .font(.footnote).foregroundStyle(Color.secondaryInk).fixedSize(horizontal: false, vertical: true)
             purchaseButton
-            if drive.member == true, feedback == nil {
+            if shop.busy {
+                Text(verbatim: L(shop.restoring ? "Restoring purchases…" : "Checking your purchase…"))
+                    .font(.subheadline.weight(.medium)).foregroundStyle(Color.secondaryInk)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if drive.member == true, feedback == nil {
                 Text(verbatim: L("Plus is active.")).font(.subheadline.weight(.semibold)).foregroundStyle(Color.brand)
             }
             TextAction(L("Manage subscriptions")) { managingSubscriptions = true }.disabled(shop.busy)
@@ -494,14 +520,18 @@ struct PlansScreen: View {
                     }.fixedSize(horizontal: false, vertical: true)
                 }
             }
-            .buttonStyle(BillowButton(primary: true)).disabled(shop.busy)
+            .buttonStyle(BillowButton(primary: true, isLoading: shop.busy && !shop.restoring))
+            .disabled(shop.busy)
+            .accessibilityValue(Text(verbatim: shop.busy && !shop.restoring ? L("Checking your purchase…") : ""))
         }
     }
 
     private func planRow(_ term: Term, product: Product) -> some View {
         let current = planVerified && shop.plan?.owned == true && shop.plan?.product == product.id
         let scheduled = planVerified && shop.plan?.owned == true && !current && shop.plan?.next == product.id
-        let checked = canChoose ? selected == term : current
+        let selectable = canChoose && (shop.plan == nil || current || canSwitch(to: product))
+        let checked = selectable ? selected == term : current
+        let outline = RoundedRectangle(cornerRadius: 18, style: .continuous)
         let name = VStack(alignment: .leading, spacing: 3) {
             Text(verbatim: product.displayName).font(.headline)
             if current || scheduled || (canChoose && canSwitch(to: product)) {
@@ -513,11 +543,13 @@ struct PlansScreen: View {
         let period = Text(verbatim: L(term == .month ? "per month" : "per year"))
             .font(.subheadline).foregroundStyle(Color.secondaryInk)
         return Button {
+            guard selected != term, !shop.busy, selectable else { return }
             selected = term
+            choiceTick.toggle()
             shop.status = nil
         } label: {
             HStack(spacing: 12) {
-                if canChoose { CheckField(selected: checked) }
+                if selectable { CheckField(selected: checked) }
                 ViewThatFits(in: .horizontal) {
                     HStack(alignment: .firstTextBaseline, spacing: 12) {
                         name.fixedSize()
@@ -529,11 +561,17 @@ struct PlansScreen: View {
             }
             .fixedSize(horizontal: false, vertical: true).multilineTextAlignment(.leading)
             .padding(.horizontal, 16).padding(.vertical, 14).frame(maxWidth: .infinity, minHeight: 62)
-            .background(checked ? Color.tintPaper : .surface).contentShape(Rectangle())
+            .background(checked ? Color.tintPaper : .surface, in: outline)
+            .overlay {
+                outline.strokeBorder(checked ? Color.brand : .hairline, lineWidth: checked ? 1.75 : 1)
+                    .allowsHitTesting(false)
+            }
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: checked)
+            .contentShape(outline)
         }
         .buttonStyle(BillowPress()).accessibilityElement(children: .combine)
         .accessibilityAddTraits(checked ? .isSelected : [])
-        .disabled(shop.busy || !canChoose)
+        .disabled(shop.busy || !selectable)
     }
 }
 

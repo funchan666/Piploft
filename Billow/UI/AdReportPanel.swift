@@ -6,6 +6,7 @@ struct AdReportPanel: View {
     let impression: AdImpression?
     @EnvironmentObject private var desk: Desk
     @Environment(\.openURL) private var openURL
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var reason = "Not appropriate for my age"
     @State private var includeDetails = false
     @State private var composing = false
@@ -30,17 +31,25 @@ struct AdReportPanel: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
-                Text(verbatim: L("Report an ad")).font(.title2.bold()).tracking(-0.45)
-                    .fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
-                Spacer(minLength: 0)
-                TextAction(L("Close"), color: .secondaryInk) { desk.panel = nil }
-            }
+        VStack(alignment: .leading, spacing: 16) {
             if delivery == .sent {
-                Text(verbatim: L("Report sent to Billow")).font(.headline).accessibilityAddTraits(.isHeader)
+                Text(verbatim: L("Report sent to Billow")).font(.title2.weight(.semibold)).tracking(-0.45)
+                    .fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
+                Text(verbatim: recipient).font(.subheadline).foregroundStyle(Color.secondaryInk)
+                    .fixedSize(horizontal: false, vertical: true)
                 Button(L("Done")) { desk.panel = nil }.buttonStyle(BillowButton(primary: true))
             } else {
+                let title = Text(verbatim: L("Report an ad")).font(.title2.weight(.semibold)).tracking(-0.45)
+                    .fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
+                let close = TextAction(L("Close"), color: .secondaryInk) { desk.panel = nil }
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .firstTextBaseline, spacing: 12) {
+                        title.fixedSize()
+                        Spacer(minLength: 0)
+                        close.fixedSize()
+                    }
+                    VStack(alignment: .leading, spacing: 2) { close; title }
+                }
                 reasonsList
                 if let impression { details(impression) }
                 VStack(alignment: .leading, spacing: 5) {
@@ -53,6 +62,11 @@ struct AdReportPanel: View {
             }
         }
         .disabled(delivery == .opening)
+        .sensoryFeedback(.selection, trigger: reason)
+        .sensoryFeedback(.selection, trigger: includeDetails)
+        .accessibilityAction(.escape) {
+            if !composing && delivery != .opening { desk.panel = nil }
+        }
         .onChange(of: report) { _, _ in
             copied = false
             delivery = .editing
@@ -75,22 +89,27 @@ struct AdReportPanel: View {
             Text(verbatim: L("Reason")).font(.subheadline.weight(.semibold)).accessibilityAddTraits(.isHeader)
             VStack(spacing: 0) {
                 ForEach(reasons, id: \.self) { option in
-                    if option != reasons.first { Hairline() }
+                    let selected = option == reason
+                    if option != reasons.first { Hairline().padding(.horizontal, 12) }
                     Button {
                         reason = option
                     } label: {
                         HStack(spacing: 10) {
                             Text(verbatim: L(option)).font(.body).fixedSize(horizontal: false, vertical: true)
+                                .foregroundStyle(selected ? Color.brand : Color.ink)
                             Spacer(minLength: 0)
-                            if option == reason { Glyph(name: "Selected", size: 16).foregroundStyle(Color.brand) }
+                            Glyph(name: "Selected", size: 16).foregroundStyle(Color.brand)
+                                .opacity(selected ? 1 : 0)
                         }
-                        .multilineTextAlignment(.leading).padding(.vertical, 8)
-                        .frame(minHeight: 46).contentShape(Rectangle())
+                        .multilineTextAlignment(.leading).padding(.vertical, 10).padding(.horizontal, 12)
+                        .frame(minHeight: 46).background(selected ? Color.tintPaper : Color.clear)
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: selected)
+                        .contentShape(Rectangle())
                     }
-                    .buttonStyle(BillowPress()).accessibilityAddTraits(reason == option ? .isSelected : [])
+                    .buttonStyle(BillowPress()).accessibilityAddTraits(selected ? .isSelected : [])
                 }
             }
-            .padding(.horizontal, 14).background(Color.insetSurface, in: RoundedRectangle(cornerRadius: 16))
+            .background(Color.insetSurface).clipShape(RoundedRectangle(cornerRadius: 16))
         }
     }
 
@@ -98,23 +117,24 @@ struct AdReportPanel: View {
         Button {
             includeDetails.toggle()
         } label: {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 10) {
+            HStack(alignment: .top, spacing: 12) {
+                CheckField(selected: includeDetails)
+                VStack(alignment: .leading, spacing: 5) {
                     Text(verbatim: L("Include details of the last ad")).font(.subheadline.weight(.semibold))
-                    Spacer(minLength: 0)
-                    Text(verbatim: L(includeDetails ? "On" : "Off")).font(.subheadline.weight(.semibold))
-                }.foregroundStyle(Color.brand)
-                let time = ad.shownAt.formatted(.dateTime.month().day().hour().minute().locale(appLocale))
-                Text(verbatim: L(ad.format.rawValue) + " · " + time)
-                if includeDetails, let id = ad.responseID {
-                    Text(verbatim: responseLabel(id)).privacySensitive()
+                        .foregroundStyle(Color.ink)
+                    let time = ad.shownAt.formatted(.dateTime.month().day().hour().minute().locale(appLocale))
+                    Text(verbatim: L(ad.format.rawValue) + " · " + time)
+                    if includeDetails, let id = ad.responseID {
+                        Text(verbatim: responseLabel(id)).privacySensitive()
+                    }
                 }
             }
             .font(.footnote).foregroundStyle(Color.secondaryInk).multilineTextAlignment(.leading)
-            .fixedSize(horizontal: false, vertical: true).padding(14).contentShape(Rectangle())
-            .background(Color.insetSurface, in: RoundedRectangle(cornerRadius: 16))
+            .fixedSize(horizontal: false, vertical: true).padding(.vertical, 4)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
         }
         .buttonStyle(BillowPress()).accessibilityAddTraits(includeDetails ? .isSelected : [])
+        .accessibilityValue(Text(verbatim: L(includeDetails ? "On" : "Off")))
     }
 
     private var actions: some View {
@@ -138,7 +158,7 @@ struct AdReportPanel: View {
                 }.buttonStyle(BillowButton(primary: true))
             }
             Button(L(fallback ? "Open email app" : "Report by email"), action: email)
-                .buttonStyle(BillowButton(primary: !fallback))
+                .buttonStyle(BillowButton(primary: !fallback, isLoading: delivery == .opening))
         }
     }
 

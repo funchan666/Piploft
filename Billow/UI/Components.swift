@@ -29,8 +29,8 @@ private struct PressFeedback: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .scaleEffect(pressed && !reduceMotion ? 0.982 : 1)
-            .opacity(pressed ? 0.76 : 1)
+            .scaleEffect(pressed && !reduceMotion ? 0.985 : 1)
+            .opacity(pressed ? (reduceMotion ? 0.74 : 0.89) : 1)
             .animation(reduceMotion ? nil : (pressed ? .easeOut(duration: 0.07) : .smooth(duration: 0.2)), value: pressed)
     }
 }
@@ -42,31 +42,64 @@ struct BillowPress: ButtonStyle {
 }
 
 struct BillowButton: ButtonStyle {
-    var primary = false
-    var destructive = false
-    var isLoading = false
+    let primary: Bool
+    let destructive: Bool
+    let compact: Bool
+    // A supplied state reserves room for activity even before the operation starts.
+    let isLoading: Bool?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var opaque
+    @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.isEnabled) private var enabled
-    init(primary: Bool = false, destructive: Bool = false, isLoading: Bool = false) {
+    init(primary: Bool = false, destructive: Bool = false, isLoading: Bool? = nil, compact: Bool = false) {
         self.primary = primary
         self.destructive = destructive
         self.isLoading = isLoading
+        self.compact = compact
     }
     func makeBody(configuration: Configuration) -> some View {
-        let fill: Color = primary ? (destructive ? .dangerFill : .actionFill) : .surface
-        let label: Color = primary ? .actionLabel : (destructive ? .ember : .ink)
-        let face = RoundedRectangle(cornerRadius: 16, style: .continuous)
-        return HStack(spacing: 10) {
-            if isLoading { LoadingGlyph(color: label) }
-            configuration.label
-        }
-        .font(.body.weight(.semibold)).multilineTextAlignment(.center)
+        let loading = isLoading == true
+        let active = enabled || loading
+        let fill: Color = destructive ? .dangerFill : .actionFill
+        let label: Color = primary ? .actionLabel : (destructive ? .ember : .brand)
+        let face = RoundedRectangle(cornerRadius: compact ? 14 : 17, style: .continuous)
+        let inset: CGFloat = isLoading == nil ? (compact ? 14 : 16) : (compact ? 32 : 38)
+        return configuration.label
+        .font((compact ? Font.subheadline : .body).weight(.semibold)).multilineTextAlignment(.center)
         .fixedSize(horizontal: false, vertical: true)
-        .padding(.horizontal, 16).padding(.vertical, 13).frame(maxWidth: .infinity, minHeight: 52)
-        .foregroundStyle(enabled || isLoading ? label : .secondaryInk)
-        .background(enabled || isLoading ? fill : .insetSurface, in: face)
-        .overlay { if !primary { face.strokeBorder(Color.hairline).allowsHitTesting(false) } }
+        .padding(.horizontal, inset).padding(.vertical, compact ? 8 : 12)
+        .frame(minWidth: 44, maxWidth: compact ? nil : .infinity, minHeight: compact ? 44 : 52)
+        .foregroundStyle(active ? label : .secondaryInk)
+        .overlay(alignment: .leading) {
+            if loading {
+                LoadingGlyph(size: compact ? 16 : 19, color: label)
+                    .padding(.leading, compact ? 10 : 13).transition(.opacity)
+            }
+        }
+        .background {
+            if !active {
+                face.fill(Color.insetSurface)
+            } else if opaque || contrast == .increased {
+                face.fill(primary ? fill : .surface)
+            } else if #available(iOS 26.0, *) {
+                Color.clear.glassEffect(.regular.tint(primary ? fill : label.opacity(0.065))
+                    .interactive(enabled && !loading && !reduceMotion), in: face)
+            } else if primary {
+                face.fill(fill)
+                    .shadow(color: fill.opacity(configuration.isPressed ? 0.04 : 0.15), radius: 6, y: 3)
+            } else {
+                face.fill(.regularMaterial).overlay { face.fill(label.opacity(0.055)) }
+            }
+        }
+        .overlay {
+            if !primary || !active {
+                face.strokeBorder(contrast == .increased ? Color.secondaryInk :
+                                    (active ? label.opacity(0.19) : Color.hairline), lineWidth: 1)
+                    .allowsHitTesting(false)
+            }
+        }
         .contentShape(face)
-        .modifier(PressFeedback(pressed: configuration.isPressed && !isLoading))
+        .modifier(PressFeedback(pressed: configuration.isPressed && enabled && !loading))
     }
 }
 
@@ -105,9 +138,10 @@ struct IconAction: View {
     let label: String
     var color: Color = .ink
     let action: () -> Void
+    @Environment(\.isEnabled) private var enabled
     var body: some View {
         Button(action: action) {
-            Glyph(name: glyph, size: glyph == "More" ? 21 : 18).foregroundStyle(color)
+            Glyph(name: glyph, size: glyph == "More" ? 21 : 18).foregroundStyle(enabled ? color : .secondaryInk)
                 .frame(width: 44, height: 44).contentShape(Rectangle())
         }.buttonStyle(BillowPress()).accessibilityLabel(Text(verbatim: label))
     }
@@ -179,7 +213,8 @@ struct PageHead: View {
 
     @ViewBuilder private var heading: some View {
         if let title {
-            Text(verbatim: title).font(.headline).fixedSize(horizontal: false, vertical: true)
+            Text(verbatim: title).font(.title3.weight(.semibold)).tracking(-0.35)
+                .fixedSize(horizontal: false, vertical: true)
                 .multilineTextAlignment(.leading).accessibilityAddTraits(.isHeader)
         }
     }
@@ -195,12 +230,10 @@ struct BackAction: View {
     let action: () -> Void
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 6) {
-                Glyph(name: "Back", size: 12)
-                Text(verbatim: L("Back")).font(.subheadline.weight(.semibold))
-            }.foregroundStyle(enabled ? color : .secondaryInk)
-                .frame(minWidth: 44, minHeight: 44, alignment: .leading).contentShape(Rectangle())
-        }.buttonStyle(BillowPress())
+            Glyph(name: "Back", size: 18).foregroundStyle(enabled ? color : .secondaryInk)
+                .frame(width: 44, height: 44)
+                .controlGlass(in: Circle(), interactive: enabled).contentShape(Circle())
+        }.buttonStyle(BillowPress()).accessibilityLabel(Text(verbatim: L("Back")))
     }
 }
 
@@ -220,43 +253,57 @@ struct ShelfHeader<Accessory: View>: View {
     }
 
     var body: some View {
-        let layout = type.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
-            : AnyLayout(HStackLayout(spacing: 10))
+        let home = Accessory.self == EmptyView.self
+        let layout = type >= .xxLarge
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(spacing: 12))
         VStack(alignment: .leading, spacing: 12) {
             layout {
-                if showsSearch {
+                if home {
+                    Text(verbatim: "Billow")
+                        .font(.system(.largeTitle, design: .serif, weight: .semibold))
+                        .tracking(-0.9).frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityAddTraits(.isHeader)
+                } else if showsSearch {
                     searchButton
                 } else {
                     accessory.frame(maxWidth: .infinity, alignment: .leading)
                 }
-                Button { desk.openPlans() } label: {
-                    HStack(spacing: 7) {
-                        Text(verbatim: L("Billow Plus")).font(.subheadline.weight(.bold))
-                        Glyph(name: "Back", size: 10, forward: true)
-                    }
-                    .padding(.horizontal, 15).padding(.vertical, 8).frame(minHeight: 46)
-                    .foregroundStyle(Color.actionLabel).background(Color.actionFill, in: RoundedRectangle(cornerRadius: 15))
-                    .contentShape(Rectangle())
-                }.buttonStyle(BillowPress()).accessibilityHint(Text(verbatim: L("View membership plans")))
+                plansButton
             }
-            if showsSearch { accessory }
+            if home && showsSearch { searchButton }
+            if !home && showsSearch { accessory }
         }
+    }
+
+    private var plansButton: some View {
+        Button { desk.openPlans() } label: {
+            HStack(spacing: 6) {
+                Text(verbatim: L("Billow Plus")).font(.subheadline.weight(.semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+                Glyph(name: "Back", size: 10, forward: true)
+            }
+            .foregroundStyle(Color.brand)
+            .padding(.horizontal, 14).padding(.vertical, 8).frame(minHeight: 44)
+            .controlGlass(in: Capsule(), interactive: true, tint: Color.brand.opacity(0.08))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(BillowPress()).layoutPriority(1)
+        .accessibilityHint(Text(verbatim: L("View membership plans")))
     }
 
     private var searchButton: some View {
         Button { desk.push(.search) } label: {
-            HStack(spacing: 9) {
-                Glyph(name: "Search", size: 17).foregroundStyle(Color.brand)
-                Text(verbatim: L("Search files")).font(.subheadline.weight(.medium))
-            }.padding(.horizontal, 13).padding(.vertical, 8)
-                .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
-                .foregroundStyle(Color.ink).background(Color.surface, in: RoundedRectangle(cornerRadius: 15))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 15).strokeBorder(Color.hairline)
-                        .allowsHitTesting(false)
-                }
-                .contentShape(Rectangle())
+            HStack(spacing: 10) {
+                Glyph(name: "Search", size: 18).foregroundStyle(Color.brand)
+                Text(verbatim: L("Search files")).font(.body)
+                    .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.horizontal, 16).padding(.vertical, 8)
+            .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
+            .foregroundStyle(Color.secondaryInk)
+            .controlGlass(in: RoundedRectangle(cornerRadius: 17, style: .continuous), interactive: true)
+            .contentShape(Rectangle())
         }.buttonStyle(BillowPress())
     }
 }
@@ -266,39 +313,88 @@ struct ViewSwitcher<Value: Hashable>: View {
     @Binding var selection: Value
     let title: (Value) -> String
     @Environment(\.dynamicTypeSize) private var type
+    @Environment(\.layoutDirection) private var direction
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var opaque
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.isEnabled) private var enabled
     @Namespace private var indicator
     @State private var selectionTick = false
+    @State private var width: CGFloat = 0
+    @GestureState private var preview: Value?
+    private var stacked: Bool { type.isAccessibilitySize }
+    private var solid: Bool { opaque || contrast == .increased }
+    private var highlighted: Value { preview ?? selection }
+
     init(values: [Value], selection: Binding<Value>, title: @escaping (Value) -> String) {
         self.values = values
         self._selection = selection
         self.title = title
     }
+
     var body: some View {
-        let layout =
-            type.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 2)) : AnyLayout(HStackLayout(spacing: 2))
-        layout {
+        Group {
+            if #available(iOS 26.0, *), !solid {
+                GlassEffectContainer(spacing: 3) { buttons }
+            } else { buttons }
+        }
+        .padding(4)
+        .background(Color.insetSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        .simultaneousGesture(slide, including: stacked || !enabled ? .subviews : .all)
+        .sensoryFeedback(.selection, trigger: selectionTick)
+    }
+
+    private var buttons: some View {
+        let layout = stacked ? AnyLayout(VStackLayout(spacing: 2)) : AnyLayout(HStackLayout(spacing: 2))
+        return layout {
             ForEach(values, id: \.self) { value in
-                Button {
-                    guard selection != value else { return }
-                    selection = value
-                    selectionTick.toggle()
-                } label: {
-                    Text(verbatim: title(value)).font(.subheadline.weight(selection == value ? .semibold : .medium))
+                let active = value == highlighted
+                Button { choose(value) } label: {
+                    Text(verbatim: title(value)).font(.subheadline.weight(active ? .semibold : .medium))
                         .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
-                        .foregroundStyle(selection == value ? Color.brand : .secondaryInk)
+                        .foregroundStyle(active ? Color.brand : .secondaryInk)
                         .padding(.horizontal, 6).padding(.vertical, 5).frame(maxWidth: .infinity, minHeight: 44)
-                        .background {
-                            if selection == value {
-                                RoundedRectangle(cornerRadius: 13).fill(Color.surface)
-                                    .matchedGeometryEffect(id: "selection", in: indicator)
-                            }
-                        }.contentShape(Rectangle())
+                        .background { if active { lens } }
+                        .contentShape(Rectangle())
                 }.buttonStyle(BillowPress()).accessibilityAddTraits(selection == value ? .isSelected : [])
             }
-        }.padding(4).controlGlass(in: RoundedRectangle(cornerRadius: 17))
-            .animation(reduceMotion ? nil : .snappy(duration: 0.23), value: selection)
-            .sensoryFeedback(.selection, trigger: selectionTick)
+        }
+        .animation(reduceMotion ? nil : .snappy(duration: preview == nil ? 0.22 : 0.13), value: highlighted)
+    }
+
+    @ViewBuilder private var lens: some View {
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        if #available(iOS 26.0, *), !solid {
+            Color.clear.glassEffect(.regular.interactive(!reduceMotion), in: shape)
+                .glassEffectID("selector", in: indicator)
+        } else {
+            shape.fill(Color.surface)
+                .overlay { shape.strokeBorder(solid ? Color.brand : Color.hairline, lineWidth: solid ? 1 : 0.5) }
+                .matchedGeometryEffect(id: "selector", in: indicator)
+        }
+    }
+
+    // Preview while scrubbing. Do not launch data loads until the user lifts a finger.
+    private var slide: some Gesture {
+        DragGesture(minimumDistance: 14, coordinateSpace: .local)
+            .updating($preview) { drag, value, _ in value = hit(drag) }
+            .onEnded { drag in if let value = hit(drag) { choose(value) } }
+    }
+
+    private func hit(_ drag: DragGesture.Value) -> Value? {
+        guard enabled, !stacked, width > 8, !values.isEmpty,
+              abs(drag.translation.width) > 1.4 * abs(drag.translation.height),
+              abs(drag.translation.height) < 44 else { return nil }
+        let fraction = min(1, max(0, (drag.location.x - 4) / (width - 8)))
+        let slot = min(values.count - 1, Int(fraction * CGFloat(values.count)))
+        return values[direction == .rightToLeft ? values.count - 1 - slot : slot]
+    }
+
+    private func choose(_ value: Value) {
+        guard enabled, selection != value else { return }
+        selection = value
+        selectionTick.toggle()
     }
 }
 
@@ -343,80 +439,82 @@ struct EmptyShelf: View {
     let detail: String
     let compact: Bool
     let actionTitle: String?
+    let artwork: String?
     let action: (() -> Void)?
     @Environment(\.columnHeight) private var columnHeight
     @Environment(\.dynamicTypeSize) private var type
+    @Environment(\.verticalSizeClass) private var verticalSize
 
     init(
         _ glyph: String, title: String, detail: String = "", compact: Bool = false,
-        actionTitle: String? = nil, action: (() -> Void)? = nil
+        actionTitle: String? = nil, artwork: String? = nil, action: (() -> Void)? = nil
     ) {
         self.glyph = glyph
         self.title = title
         self.detail = detail
         self.compact = compact
         self.actionTitle = actionTitle
+        self.artwork = artwork
         self.action = action
     }
 
     var body: some View {
         if compact {
-            let layout =
-                type.isAccessibilitySize
-                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
-                : AnyLayout(HStackLayout(alignment: .top, spacing: 14))
+            let layout = type.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+                : AnyLayout(HStackLayout(alignment: .center, spacing: 14))
             layout {
-                emblem
-                VStack(alignment: .leading, spacing: 4) {
-                    message
-                    if let actionTitle, let action { TextAction(actionTitle, action) }
-                }.frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .padding(.vertical, 12).frame(maxWidth: .infinity, alignment: .leading)
+                emblem(width: 84)
+                labels(centered: false)
+            }.padding(.vertical, 10).frame(maxWidth: .infinity, alignment: .leading)
         } else {
-            VStack(alignment: .leading, spacing: 0) {
-                emblem.padding(.bottom, 22)
-                VStack(alignment: .leading, spacing: 7) { message }
-                    .multilineTextAlignment(.leading).frame(maxWidth: 330, alignment: .leading)
-                if let actionTitle, let action {
-                    Button(action: action) {
-                        Text(verbatim: actionTitle).font(.subheadline.weight(.semibold))
-                            .multilineTextAlignment(.center).padding(.horizontal, 18).padding(.vertical, 7)
-                            .frame(minWidth: 44, minHeight: 44).foregroundStyle(Color.brand)
-                            .controlGlass(in: Capsule(), interactive: true, tint: Color.brand.opacity(0.13))
-                    }.buttonStyle(BillowPress()).padding(.top, 18)
+            ViewThatFits(in: .horizontal) {
+                if verticalSize == .compact && !type.isAccessibilitySize {
+                    HStack(spacing: 24) {
+                        emblem(width: 148)
+                        labels(centered: false).frame(width: 288)
+                    }.fixedSize(horizontal: true, vertical: true)
+                }
+                VStack(spacing: 16) {
+                    emblem(width: type.isAccessibilitySize ? 108 : min(210, max(132, columnHeight * 0.26)))
+                    labels(centered: true).frame(maxWidth: 332)
                 }
             }
-            .padding(24)
-            .frame(maxWidth: .infinity, minHeight: min(222, columnHeight * 0.30), alignment: .leading)
-            .background(Color.surface, in: RoundedRectangle(cornerRadius: 22))
-            .overlay { RoundedRectangle(cornerRadius: 22).strokeBorder(Color.hairline, lineWidth: 0.75).allowsHitTesting(false) }
+            .padding(.vertical, verticalSize == .compact ? 6 : 22)
+            .frame(maxWidth: .infinity)
         }
     }
 
-    private var emblem: some View {
-        Glyph(name: glyph, size: compact ? 23 : 29)
-            .foregroundStyle(Color.brand)
-            .padding(.top, compact ? 0 : 5)
-            .frame(width: compact ? 46 : 62, height: compact ? 46 : 48)
-            .background {
+    @ViewBuilder private func emblem(width: CGFloat) -> some View {
+        if let artwork {
+            Image(decorative: artwork).resizable().scaledToFit()
+                .frame(maxWidth: width, maxHeight: width * 0.72)
+                .accessibilityHidden(true)
+        } else {
+            Glyph(name: glyph, size: compact ? 24 : 36).foregroundStyle(Color.brand)
+        }
+    }
+
+    private func labels(centered: Bool) -> some View {
+        VStack(alignment: centered ? .center : .leading, spacing: 6) {
+            Text(verbatim: title).font(compact ? .headline : .title2.weight(.semibold))
+                .tracking(compact ? -0.2 : -0.5).foregroundStyle(Color.ink)
+                .fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
+            if !detail.isEmpty {
+                Text(verbatim: detail).font(.subheadline).foregroundStyle(Color.secondaryInk)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let actionTitle, let action {
                 if compact {
-                    RoundedRectangle(cornerRadius: 13).fill(Color.tintPaper)
+                    TextAction(actionTitle, action)
                 } else {
-                    IndexTabFace(color: .tintPaper)
+                    Button(action: action) { Text(verbatim: actionTitle) }
+                        .buttonStyle(BillowButton(compact: true)).padding(.top, 10)
                 }
             }
-            .accessibilityHidden(true)
-    }
-
-    @ViewBuilder private var message: some View {
-        Text(verbatim: title).font(compact ? .headline : .title2.weight(.semibold)).tracking(compact ? -0.2 : -0.6)
-            .foregroundStyle(Color.ink).fixedSize(horizontal: false, vertical: true)
-            .accessibilityAddTraits(.isHeader)
-        if !detail.isEmpty {
-            Text(verbatim: detail).font(.subheadline).foregroundStyle(Color.secondaryInk)
-                .fixedSize(horizontal: false, vertical: true)
         }
+        .multilineTextAlignment(centered ? .center : .leading)
+        .frame(maxWidth: .infinity, alignment: centered ? .center : .leading)
     }
 }
 
@@ -424,16 +522,24 @@ private actor CoverImages {
     static let shared = CoverImages()
     private let cache = NSCache<NSString, UIImage>()
     private let session = URLSession(configuration: .ephemeral)
-    init() { cache.countLimit = 180 }
+    init() {
+        cache.countLimit = 150
+        cache.totalCostLimit = 32 * 1024 * 1024
+    }
+
+    private func cacheImage(_ image: UIImage, key: NSString) {
+        let cost = image.cgImage.map { $0.bytesPerRow * $0.height } ?? 288 * 288 * 4
+        cache.setObject(image, forKey: key, cost: cost)
+    }
 
     func load(_ url: URL, scope: String) async -> UIImage? {
         let key = (scope + "|" + url.absoluteString) as NSString
         if let image = cache.object(forKey: key) { return image }
         if url.isFileURL {
-            let request = QLThumbnailGenerator.Request(fileAt: url, size: CGSize(width: 144, height: 144),
+            let request = QLThumbnailGenerator.Request(fileAt: url, size: CGSize(width: 288, height: 288),
                                                        scale: 1, representationTypes: .thumbnail)
             guard let image = try? await QLThumbnailGenerator.shared.generateBestRepresentation(for: request).uiImage else { return nil }
-            cache.setObject(image, forKey: key)
+            cacheImage(image, key: key)
             return image
         }
         guard Wire.url(url.absoluteString) != nil else { return nil }
@@ -449,11 +555,11 @@ private actor CoverImages {
                 data.append(byte)
             }
             let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceThumbnailMaxPixelSize: 144]
+                kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceThumbnailMaxPixelSize: 288]
             guard let source = CGImageSourceCreateWithData(data as CFData, nil),
                   let thumb = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
             let image = UIImage(cgImage: thumb)
-            cache.setObject(image, forKey: key)
+            cacheImage(image, key: key)
             return image
         } catch { return nil }
     }
@@ -466,6 +572,8 @@ struct FileBadge: View {
 
     let item: Entry
     var format: String? = nil
+    var gallery = false
+    var previewSize: CGSize? = nil
     private var current: Entry { item.node.flatMap { drive.inventory?.nodes[$0] } ?? item }
     private var ext: String { format ?? (item.name as NSString).pathExtension.uppercased() }
     private var symbol: String? { item.kind == .folder ? "Folder" : (ext.isEmpty || ext.count > 5 ? "Document" : nil) }
@@ -478,16 +586,21 @@ struct FileBadge: View {
     var body: some View {
         Group {
             if let symbol {
-                Glyph(name: symbol, size: 20)
+                Glyph(name: symbol, size: gallery ? 36 : 21)
             } else {
-                Text(verbatim: ext).font(.system(size: 11, weight: .bold, design: .monospaced)).tracking(-0.25)
+                Text(verbatim: ext).font(.system(size: gallery ? 15 : 11, weight: .bold, design: .monospaced))
+                    .lineLimit(1).minimumScaleFactor(0.75).tracking(-0.25)
             }
-        }.frame(width: 46, height: 44).foregroundStyle(colors.ink)
+        }.frame(width: gallery ? nil : (previewSize?.width ?? 46), height: gallery ? 106 : (previewSize?.height ?? 44))
+            .frame(maxWidth: gallery ? .infinity : nil).foregroundStyle(colors.ink)
             .background(colors.fill, in: RoundedRectangle(cornerRadius: 12))
             .overlay {
                 if let thumbnail {
-                    Image(uiImage: thumbnail).resizable().scaledToFill().frame(width: 46, height: 44)
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                    GeometryReader { proxy in
+                        Image(uiImage: thumbnail).resizable().scaledToFill()
+                            .frame(width: proxy.size.width, height: proxy.size.height)
+                            .clipShape(RoundedRectangle(cornerRadius: 12))
+                    }.allowsHitTesting(false)
                 }
             }
             .accessibilityHidden(true)
@@ -588,15 +701,17 @@ struct SelectionControl: View {
 
 struct RuleButton: View {
     let title: String
+    let glyph: String?
     var value = ""
     var destructive = false
     var showsDisclosure = true
     var showsDivider = true
     var action: () -> Void
     @Environment(\.dynamicTypeSize) private var type
-    init(title: String, value: String = "", destructive: Bool = false, showsDisclosure: Bool = true,
+    init(title: String, glyph: String? = nil, value: String = "", destructive: Bool = false, showsDisclosure: Bool = true,
          showsDivider: Bool = true, action: @escaping () -> Void) {
         self.title = title
+        self.glyph = glyph
         self.value = value
         self.destructive = destructive
         self.showsDisclosure = showsDisclosure
@@ -604,24 +719,31 @@ struct RuleButton: View {
         self.action = action
     }
     var body: some View {
-        let layout = type.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 3))
-            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
+        let name = Text(verbatim: title).font(.body).foregroundStyle(destructive ? Color.ember : .ink)
+        let detail = Text(verbatim: value).font(.subheadline).monospacedDigit().foregroundStyle(Color.secondaryInk)
         VStack(spacing: 0) {
             Button(action: action) {
-                HStack(spacing: 10) {
-                    layout {
-                        Text(verbatim: title).font(.body).foregroundStyle(destructive ? Color.ember : .ink)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        if !value.isEmpty {
-                            Text(verbatim: value).font(.subheadline).foregroundStyle(Color.secondaryInk)
-                        }
+                HStack(spacing: 12) {
+                    if let glyph { Glyph(name: glyph, size: 20).foregroundStyle(Color.brand) }
+                    if value.isEmpty {
+                        name.frame(maxWidth: .infinity, alignment: .leading)
+                    } else {
+                        ViewThatFits(in: .horizontal) {
+                            if !type.isAccessibilitySize {
+                                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                                    name.fixedSize()
+                                    Spacer(minLength: 0)
+                                    detail.fixedSize()
+                                }
+                            }
+                            VStack(alignment: .leading, spacing: 4) { name; detail }
+                        }.frame(maxWidth: .infinity, alignment: .leading)
                     }
                     if showsDisclosure { Glyph(name: "Back", size: 11, forward: true).foregroundStyle(Color.secondaryInk) }
                 }.fixedSize(horizontal: false, vertical: true).multilineTextAlignment(.leading)
-                    .padding(.vertical, 8).frame(minHeight: 50).contentShape(Rectangle())
+                    .padding(.vertical, 10).frame(minHeight: 54).contentShape(Rectangle())
             }.buttonStyle(BillowPress())
-            if showsDivider { Hairline() }
+            if showsDivider { Hairline().padding(.leading, glyph == nil ? 0 : 32) }
         }
     }
 }
@@ -638,6 +760,49 @@ struct Meter: View {
                     width: geometry.size.width * CGFloat(min(1, max(0, fraction.isFinite ? fraction : 0))))
             }
         }.frame(height: 5).accessibilityHidden(true)
+    }
+}
+
+struct AvailableSpace: View {
+    let bytes: Int64
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(verbatim: formatBytes(bytes)).font(.largeTitle.weight(.semibold)).monospacedDigit()
+                .tracking(-0.8).fixedSize(horizontal: false, vertical: true)
+                .contentTransition(reduceMotion ? .identity : .numericText(value: Double(bytes)))
+                .animation(reduceMotion ? nil : .smooth(duration: 0.22), value: bytes)
+            Text(verbatim: L("Available")).font(.subheadline).foregroundStyle(Color.secondaryInk)
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+// Storage bars consistently represent space used, including after a quota change.
+struct StorageMeter: View {
+    let used: Int64
+    let capacity: Int64
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let fraction = Double(used) / Double(max(1, capacity))
+        let amount = String(format: L("%@ of %@ used"), locale: appLocale,
+                            formatBytes(used), formatBytes(capacity))
+        let share = fraction.formatted(.percent.precision(.fractionLength(0...1)).locale(appLocale))
+        VStack(alignment: .leading, spacing: 8) {
+            Meter(fraction: fraction, tint: used > capacity ? .ember : .brand, track: Color.secondaryInk.opacity(0.14))
+                .animation(reduceMotion ? nil : .smooth(duration: 0.24), value: fraction)
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(verbatim: amount).fixedSize()
+                    Spacer(minLength: 0)
+                    Text(verbatim: share).fontWeight(.medium).fixedSize()
+                }
+                Text(verbatim: amount + " · " + share).fixedSize(horizontal: false, vertical: true)
+            }
+            .font(.footnote).monospacedDigit().foregroundStyle(Color.secondaryInk)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading).accessibilityElement(children: .combine)
     }
 }
 
@@ -719,12 +884,40 @@ struct Problem: View {
     let message: String
     let retry: () -> Void
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(verbatim: message).font(.subheadline).foregroundStyle(Color.ember)
-            TextAction(L("Retry"), retry)
+        let issue = Text(verbatim: message).font(.subheadline).foregroundStyle(Color.ember)
+            .fixedSize(horizontal: false, vertical: true)
+        let button = Button(L("Retry"), action: retry).buttonStyle(BillowButton(compact: true))
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) {
+                issue.fixedSize()
+                Spacer(minLength: 0)
+                button.fixedSize()
+            }
+            VStack(alignment: .leading, spacing: 10) { issue; button }
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
 }
+// A faint reflection from the same cover across the workspace gives the
+// foreground glass some depth without putting artwork behind individual rows.
+struct BillowBackdrop: View {
+    var intensity: Double = 0.045
+    @Environment(\.accessibilityReduceTransparency) private var opaque
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.colorScheme) private var scheme
+    var body: some View {
+        Color.paper.overlay {
+            if !opaque && contrast != .increased {
+                GeometryReader { geometry in
+                    Image(decorative: "GlassCover").resizable().scaledToFill()
+                        .frame(width: geometry.size.width, height: geometry.size.height)
+                        .clipped().opacity(scheme == .dark ? 1.5 * intensity : intensity)
+                }
+            }
+        }
+        .ignoresSafeArea(.container).allowsHitTesting(false).accessibilityHidden(true)
+    }
+}
+
 struct Column<Content: View, Header: View>: View {
     @Environment(\.dockClearance) private var dockClearance
     let width: CGFloat
@@ -763,14 +956,13 @@ struct Column<Content: View, Header: View>: View {
                             header
                                 .frame(maxWidth: width, alignment: .leading)
                                 .padding(.leading, leading).padding(.trailing, trailing)
-                                .padding(.top, safe.top + 12).padding(.bottom, 20)
+                                .padding(.top, safe.top + 8).padding(.bottom, 8)
                                 .frame(maxWidth: .infinity)
-                                .background(canvas, ignoresSafeAreaEdges: [])
                         }
                         VStack(alignment: .leading, spacing: spacing) { content }
                             .frame(maxWidth: width, alignment: .leading)
                             .padding(.leading, leading).padding(.trailing, trailing)
-                            .padding(.top, header == nil ? safe.top + 12 : 22)
+                            .padding(.top, header == nil ? safe.top + 10 : 12)
                             .padding(.bottom, bottom + 20)
                             .frame(maxWidth: .infinity)
                     }
@@ -786,7 +978,10 @@ struct Column<Content: View, Header: View>: View {
             }
             .ignoresSafeArea(.container, edges: edges)
         }.scrollDismissesKeyboard(.interactively)
-            .background { canvas.ignoresSafeArea(.container) }.foregroundStyle(Color.ink)
+            .background {
+                if canvas == Color.paper { BillowBackdrop() }
+                else { canvas.ignoresSafeArea(.container) }
+            }.foregroundStyle(Color.ink)
     }
 }
 
@@ -862,12 +1057,59 @@ private struct BarProtection: ViewModifier {
         return inset
     }
 }
+// Flat frosted content stays legible behind the interactive controls.
+private struct BillowFrost: ViewModifier {
+    let radius: CGFloat
+    @Environment(\.accessibilityReduceTransparency) private var opaque
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.colorScheme) private var scheme
+
+    func body(content: Content) -> some View {
+        let outline = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        content.background {
+            if opaque || contrast == .increased {
+                outline.fill(Color.surface)
+            } else {
+                outline.fill(.regularMaterial)
+                    .overlay { outline.fill(Color.surface.opacity(scheme == .dark ? 0.56 : 0.68)) }
+                    .shadow(color: Color.ink.opacity(scheme == .dark ? 0 : 0.045), radius: 12, y: 5)
+            }
+        }
+        .overlay {
+            outline.strokeBorder(contrast == .increased ? Color.secondaryInk : Color.hairline.opacity(0.78),
+                                 lineWidth: contrast == .increased ? 1 : 0.75)
+                .allowsHitTesting(false)
+        }
+    }
+}
+
+private struct FieldSurface: ViewModifier {
+    let focused: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    func body(content: Content) -> some View {
+        let outline = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        let border = contrast == .increased ? Color.secondaryInk : .hairline
+        content.padding(.horizontal, 15).padding(.vertical, 4).frame(minHeight: 54)
+            .background {
+                outline.fill(focused ? Color.surface : .insetSurface)
+                    .shadow(color: Color.brand.opacity(focused ? 0.09 : 0), radius: 7, y: 2)
+                    .overlay { outline.strokeBorder(focused ? Color.brand : border, lineWidth: focused ? 1.75 : 1) }
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: focused)
+            }
+            .tint(.brand)
+    }
+}
+
 private struct ControlGlass<Outline: InsettableShape>: ViewModifier {
     let shape: Outline
     let interactive: Bool
     let tint: Color?
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    @Environment(\.colorSchemeContrast) private var contrast
 
     init(shape: Outline, interactive: Bool, tint: Color?) {
         self.shape = shape
@@ -876,9 +1118,12 @@ private struct ControlGlass<Outline: InsettableShape>: ViewModifier {
     }
 
     @ViewBuilder func body(content: Content) -> some View {
-        if reduceTransparency {
+        if reduceTransparency || contrast == .increased {
             content.background(tint == nil ? Color.surface : .tintPaper, in: shape)
-                .overlay { shape.strokeBorder(Color.hairline).allowsHitTesting(false) }
+                .overlay {
+                    shape.strokeBorder(contrast == .increased ? Color.secondaryInk : Color.hairline)
+                        .allowsHitTesting(false)
+                }
         } else if #available(iOS 26.0, *) {
             content.glassEffect(.regular.tint(tint).interactive(interactive && !reduceMotion), in: shape)
         } else {
@@ -890,27 +1135,15 @@ private struct ControlGlass<Outline: InsettableShape>: ViewModifier {
 }
 
 extension View {
-    func billowCover(cornerRadius: CGFloat) -> some View {
-        background {
-            GeometryReader { geometry in
-                Color.feature.overlay {
-                    Image("GlassCover").resizable().scaledToFill()
-                        .frame(width: geometry.size.width, height: geometry.size.height).clipped()
-                }.allowsHitTesting(false).accessibilityHidden(true)
-            }
-        }.clipShape(RoundedRectangle(cornerRadius: cornerRadius))
+    func billowFrost(radius: CGFloat) -> some View {
+        modifier(BillowFrost(radius: radius))
     }
+
     func controlGlass<S: InsettableShape>(in shape: S, interactive: Bool = false, tint: Color? = nil) -> some View {
         modifier(ControlGlass(shape: shape, interactive: interactive, tint: tint))
     }
     func fieldSurface(focused: Bool = false) -> some View {
-        padding(.horizontal, 16).padding(.vertical, 3).frame(minHeight: 54)
-            .background(focused ? Color.surface : .insetSurface, in: RoundedRectangle(cornerRadius: 15))
-            .overlay {
-                RoundedRectangle(cornerRadius: 15).strokeBorder(
-                    focused ? Color.brand : .hairline, lineWidth: focused ? 1.5 : 1)
-                    .allowsHitTesting(false)
-            }
+        modifier(FieldSurface(focused: focused))
     }
     func protectedBar(atTop: Bool = false) -> some View { modifier(BarProtection(atTop: atTop)) }
 }

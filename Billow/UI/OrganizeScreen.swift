@@ -5,7 +5,11 @@ struct OrganizeScreen: View {
     @EnvironmentObject private var drive: Drive
 
     var body: some View {
-        Column(header: ShelfHeader {
+        Column(header: VStack(spacing: 10) {
+            ShelfHeader {
+                Text(verbatim: L("Organize")).font(.title2.weight(.semibold)).tracking(-0.5)
+                    .accessibilityAddTraits(.isHeader)
+            }
             ViewSwitcher(values: OrganizeSection.allCases, selection: $desk.organizeSection) {
                 L($0 == .storage ? "Storage" : "Link inbox")
             }
@@ -19,30 +23,18 @@ struct OrganizeScreen: View {
                         EmptyShelf(
                             "Organizer", title: L("Your drive is empty"),
                             detail: L("Create a folder or save files from a share."),
-                            actionTitle: L("Link inbox")
+                            actionTitle: L("Link inbox"), artwork: "FilesEmpty"
                         ) { desk.showLinkInbox() }
                     } else {
                         if !report.typeTotals.isEmpty {
-                            VStack(alignment: .leading, spacing: 6) {
-                                SectionLine(title: L("Files by type"))
-                                Text(verbatim: L("Totals include files with a known size."))
-                                    .font(.footnote).foregroundStyle(Color.secondaryInk)
-                                VStack(spacing: 0) {
-                                    ForEach(report.typeTotals, id: \.kind) { total in
-                                        let count = total.count.formatted(.number.locale(appLocale))
-                                        RuleButton(title: fileTypeTitle(total.kind) + " (" + count + ")",
-                                                   value: total.bytes.map(formatBytes) ?? L("Size unavailable"),
-                                                   showsDivider: total.kind != report.typeTotals.last?.kind) {
-                                            desk.push(.storage(.fileType(total.kind)))
-                                        }
-                                    }
-                                }.padding(.horizontal, 16)
-                                    .background(Color.surface, in: RoundedRectangle(cornerRadius: 18))
-                            }
+                            StorageTypes(totals: report.typeTotals)
                         }
-                        RuleButton(title: L("Same-source copies"), value: report.groups.count.formatted(.number.locale(appLocale))) {
+                        StorageCoverage(report: report)
+                        RuleButton(title: L("Same-source copies"), glyph: "FileStack",
+                                   value: report.groups.count.formatted(.number.locale(appLocale)), showsDivider: false) {
                             desk.push(.storage(.groups))
                         }
+                        .padding(.horizontal, 16).billowFrost(radius: 18)
                         VStack(alignment: .leading, spacing: 0) {
                             SectionLine(
                                 title: L("Largest files"), action: report.files.count > 5 ? L("View all") : nil
@@ -52,7 +44,6 @@ struct OrganizeScreen: View {
                                 StorageFileRow(item: item, inventory: inventory, queue: Array(report.files.prefix(5)))
                             }
                         }
-                        StorageCoverage(report: report)
                     }
                 }
             }
@@ -88,32 +79,97 @@ private struct StorageUsage: View {
     let used: Int64?
     let available: Int64?
     let capacity: Int64?
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 8) {
-                Glyph(name: "Organizer", size: 18)
-                Text(verbatim: L("Cloud storage")).font(.subheadline.weight(.semibold))
-            }
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .lastTextBaseline, spacing: 36) { amounts }.fixedSize(horizontal: true, vertical: true)
-                VStack(alignment: .leading, spacing: 10) { amounts }
-            }
+        VStack(alignment: .leading, spacing: 12) {
+            DriveArtworkHeader(artwork: "StorageBox", heading: heading, detail: balance)
             if let used, let capacity, capacity > 0 {
-                Meter(fraction: Double(used) / Double(capacity), tint: .white, track: .white.opacity(0.32))
+                StorageMeter(used: used, capacity: capacity)
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .top, spacing: 20) {
+                        amount(L("Used"), used).fixedSize()
+                        Spacer(minLength: 0)
+                        amount(L("Total"), capacity).fixedSize()
+                    }
+                    VStack(alignment: .leading, spacing: 10) {
+                        amount(L("Used"), used)
+                        amount(L("Total"), capacity)
+                    }
+                }
             }
-        }.padding(20).padding(.top, 8).frame(maxWidth: .infinity, alignment: .leading)
-            .foregroundStyle(Color.white).background { IndexTabFace(color: .actionFill) }
+        }
+        .padding(18).frame(maxWidth: .infinity, alignment: .leading)
+        .billowFrost(radius: 24)
     }
-    @ViewBuilder private var amounts: some View {
-        amount(L("Used"), used, prominent: true)
-        amount(L("Available"), available, prominent: false)
+
+    private var heading: some View {
+        Text(verbatim: L("Cloud storage")).font(.headline)
+            .fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
     }
-    private func amount(_ label: String, _ bytes: Int64?, prominent: Bool) -> some View {
+
+    @ViewBuilder private var balance: some View {
+        if let available {
+            AvailableSpace(bytes: available)
+        } else {
+            Text(verbatim: L("Size unavailable")).font(.subheadline).foregroundStyle(Color.secondaryInk)
+        }
+    }
+
+    private func amount(_ label: String, _ bytes: Int64?) -> some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(verbatim: label).font(.subheadline)
+            Text(verbatim: label).font(.footnote).foregroundStyle(Color.secondaryInk)
             Text(verbatim: bytes.map(formatBytes) ?? L("Size unavailable"))
-                .font(prominent ? .title.weight(.semibold) : .title3.weight(.medium)).monospacedDigit()
+                .font(.headline).monospacedDigit().fixedSize(horizontal: false, vertical: true)
         }.accessibilityElement(children: .combine)
+    }
+}
+
+private struct StorageTypes: View {
+    let totals: [StorageReport.TypeTotal]
+    @EnvironmentObject private var desk: Desk
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            SectionLine(title: L("Files by type"))
+            Text(verbatim: L("Totals include files with a known size."))
+                .font(.footnote).foregroundStyle(Color.secondaryInk)
+                .fixedSize(horizontal: false, vertical: true).padding(.bottom, 8)
+            ForEach(totals, id: \.kind) { total in
+                Button { desk.push(.storage(.fileType(total.kind))) } label: {
+                    HStack(spacing: 12) {
+                        Glyph(name: glyph(total.kind), size: 20).foregroundStyle(Color.brand)
+                        let name = Text(verbatim: fileTypeTitle(total.kind) + " · " +
+                                        total.count.formatted(.number.locale(appLocale)))
+                            .font(.body.weight(.medium))
+                        let size = Text(verbatim: total.bytes.map(formatBytes) ?? L("Size unavailable"))
+                            .font(.subheadline).monospacedDigit().foregroundStyle(Color.secondaryInk)
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 12) {
+                                name.fixedSize()
+                                Spacer(minLength: 0)
+                                size.fixedSize()
+                            }
+                            VStack(alignment: .leading, spacing: 4) { name; size }
+                                .fixedSize(horizontal: false, vertical: true)
+                        }.frame(maxWidth: .infinity, alignment: .leading)
+                        Glyph(name: "Back", size: 11, forward: true).foregroundStyle(Color.secondaryInk)
+                    }
+                    .multilineTextAlignment(.leading).padding(.vertical, 10)
+                    .frame(minHeight: 52).contentShape(Rectangle())
+                }.buttonStyle(BillowPress())
+                if total.kind != totals.last?.kind { Hairline().padding(.leading, 32) }
+            }
+        }
+    }
+
+    private func glyph(_ kind: FileKind) -> String {
+        switch kind {
+        case .video: "Play"
+        case .image: "PhotoImport"
+        case .document: "Document"
+        case .folder: "Folder"
+        }
     }
 }
 
@@ -135,22 +191,32 @@ private struct StorageCoverage: View {
     let report: StorageReport
     var showSizeNote = true
     @EnvironmentObject private var drive: Drive
+    @Environment(\.dynamicTypeSize) private var type
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            if showSizeNote && report.hasUnknownSizes && !report.files.isEmpty {
-                Text(verbatim: L("Files with an unknown size are left out of the ranking."))
-                    .font(.footnote).foregroundStyle(Color.secondaryInk)
-            }
-            if let count = drive.scannedFolders {
-                ProgressMessage(line: L("Folders scanned") + " · " + count.formatted(.number.locale(appLocale)))
-                TextAction(L("Cancel")) { drive.cancelStorageScan() }
-            } else if report.hasUnopenedFolders {
-                Text(verbatim: L("Scan unopened shared folders to include their files and copies."))
-                    .font(.footnote).foregroundStyle(Color.secondaryInk)
-                TextAction(L("Scan shared folders")) { drive.scanSharedFolders() }
-            }
-            if let message = drive.scanError {
-                Text(verbatim: message).font(.footnote).foregroundStyle(Color.ember)
+        let sizeNote = showSizeNote && report.hasUnknownSizes && !report.files.isEmpty
+        if sizeNote || drive.scannedFolders != nil || report.hasUnopenedFolders || drive.scanError != nil {
+            VStack(alignment: .leading, spacing: 4) {
+                if sizeNote {
+                    Text(verbatim: L("Files with an unknown size are left out of the ranking."))
+                        .font(.footnote).foregroundStyle(Color.secondaryInk)
+                }
+                if let count = drive.scannedFolders {
+                    let layout = type.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+                        : AnyLayout(HStackLayout(spacing: 10))
+                    layout {
+                        ProgressMessage(line: L("Folders scanned") + " · " + count.formatted(.number.locale(appLocale)))
+                        TextAction(L("Cancel")) { drive.cancelStorageScan() }
+                    }
+                } else if report.hasUnopenedFolders {
+                    Text(verbatim: L("Scan unopened shared folders to include their files and copies."))
+                        .font(.footnote).foregroundStyle(Color.secondaryInk)
+                    Button(L("Scan shared folders")) { drive.scanSharedFolders() }
+                        .buttonStyle(BillowButton(compact: true)).disabled(drive.writing).padding(.top, 6)
+                }
+                if let message = drive.scanError {
+                    Text(verbatim: message).font(.footnote).foregroundStyle(Color.ember)
+                }
             }
         }
     }
@@ -175,22 +241,26 @@ struct StorageListScreen: View {
             StorageContent { inventory, report in
                 switch list {
                 case .largest:
+                    StorageCoverage(report: report)
                     if report.files.isEmpty { noRankedFiles }
                     LazyVStack(spacing: 0) {
                         ForEach(report.files) { item in StorageFileRow(item: item, inventory: inventory, queue: report.files) }
                     }
-                    StorageCoverage(report: report)
                 case .fileType(let kind):
+                    StorageCoverage(report: report)
                     let files = report.files.filter { $0.kind == kind }
                     if files.isEmpty { noRankedFiles }
                     LazyVStack(spacing: 0) {
                         ForEach(files) { item in StorageFileRow(item: item, inventory: inventory, queue: files) }
                     }
-                    StorageCoverage(report: report)
                 case .groups:
+                    StorageCoverage(report: report, showSizeNote: false)
                     if report.groups.isEmpty {
-                        EmptyShelf("FileStack", title: L("No same-source copies"),
-                            detail: L("Copies appear here when more than one item has the same share source."))
+                        if drive.scannedFolders == nil {
+                            EmptyShelf("FileStack", title: L(report.hasUnopenedFolders ? "No matches" : "No same-source copies"),
+                                detail: L("Copies appear here when more than one item has the same share source."),
+                                artwork: "CleanShelf")
+                        }
                     } else {
                         LazyVStack(spacing: 0) {
                             ForEach(report.groups) { group in
@@ -201,7 +271,6 @@ struct StorageListScreen: View {
                             }
                         }
                     }
-                    StorageCoverage(report: report, showSizeNote: false)
                 case .copies(let source):
                     if let group = report.groups.first(where: { $0.id == source }) {
                         RuleButton(title: L("Source link"), value: source.code) { desk.push(.share(source.code, nil)) }
@@ -212,7 +281,8 @@ struct StorageListScreen: View {
                         }
                     } else {
                         EmptyShelf("FileStack", title: L("No same-source copies"),
-                            detail: L("This group no longer has multiple copies."), actionTitle: L("Back")) { desk.pop() }
+                            detail: L("This group no longer has multiple copies."), actionTitle: L("Back"),
+                            artwork: "CleanShelf") { desk.pop() }
                     }
                 }
             }
@@ -238,7 +308,8 @@ private struct StorageFileRow: View {
     var body: some View {
         let path = inventory.directoryPath(for: item)
         EntryRow(
-            item: item, subtitle: item.displaySize + " · " + path, open: {
+            item: item, subtitle: (drive.isLocked(item) ? L("Locked") + " · " : "") + item.displaySize + " · " + path,
+            open: {
                 if item.kind == .folder {
                     do {
                         guard let id = item.node, let limit = drive.capacity else {
@@ -248,7 +319,7 @@ private struct StorageFileRow: View {
                         desk.push(.cloud(id, item.name))
                     } catch { desk.notice = error.localizedDescription }
                 } else {
-                    desk.open(item, queue: queue.filter { $0.kind != .folder })
+                    desk.open(item, queue: queue.filter { $0.kind != .folder && !drive.isLocked($0) })
                 }
             }, trailing: { desk.folderOptions(item, directory: path, requireCopy: requireCopy) },
             optionsLabel: L("More") + " · " + item.name + " · " + path)

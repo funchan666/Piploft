@@ -93,6 +93,111 @@ struct CloudScreen: View {
     }
 }
 
+// One view preference for both libraries. Let very large text use the full row
+// without overwriting the user's choice for regular sizes.
+private struct LibraryListing<Rows: View>: View {
+    let title: String
+    let actionTitle: String?
+    let action: () -> Void
+    let rows: (Bool) -> Rows
+    @AppStorage("billow.library.grid") private var prefersGrid = false
+    @Environment(\.dynamicTypeSize) private var type
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var layoutTick = false
+
+    init(title: String, actionTitle: String?, action: @escaping () -> Void, @ViewBuilder rows: @escaping (Bool) -> Rows) {
+        self.title = title
+        self.actionTitle = actionTitle
+        self.action = action
+        self.rows = rows
+    }
+
+    var body: some View {
+        let grid = prefersGrid && type < .xxLarge
+        let heading = Text(verbatim: title).font(.headline).monospacedDigit()
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityAddTraits(.isHeader)
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) {
+                heading.fixedSize()
+                Spacer(minLength: 0)
+                tools(expanded: false).fixedSize()
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                heading
+                tools(expanded: true)
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .sensoryFeedback(.selection, trigger: layoutTick)
+
+        if grid {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 136), spacing: 16, alignment: .topLeading)],
+                      alignment: .leading, spacing: 16) {
+                rows(true)
+            }.padding(.top, 8)
+        } else {
+            LazyVStack(spacing: 0) { rows(false) }
+        }
+    }
+
+    private func tools(expanded: Bool) -> some View {
+        HStack(spacing: 6) {
+            if let actionTitle {
+                Button(action: action) {
+                    Text(verbatim: actionTitle).fixedSize(horizontal: false, vertical: true)
+                }
+                .buttonStyle(BillowButton(compact: true))
+                if expanded && type < .xxLarge { Spacer(minLength: 0) }
+            }
+            if type < .xxLarge {
+                IconAction(glyph: prefersGrid ? "List" : "Grid", label: L(prefersGrid ? "List view" : "Grid view")) {
+                    prefersGrid.toggle()
+                    layoutTick.toggle()
+                }
+                .contentTransition(.opacity)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: layoutTick)
+            }
+        }
+    }
+}
+
+private struct LibraryItem: View {
+    let entry: Entry
+    let grid: Bool
+    var format: String? = nil
+    var subtitle: String? = nil
+    let open: () -> Void
+    let options: () -> Void
+
+    var body: some View {
+        if grid {
+            Button(action: open) {
+                VStack(alignment: .leading, spacing: 8) {
+                    FileBadge(item: entry, format: format, gallery: true)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(verbatim: entry.name).font(.subheadline.weight(.medium))
+                            .lineLimit(2, reservesSpace: true).truncationMode(.middle)
+                        Text(verbatim: subtitle ?? entry.displaySize).font(.caption)
+                            .foregroundStyle(Color.secondaryInk).monospacedDigit()
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(minHeight: 44, alignment: .leading).padding(.trailing, 48)
+                    }
+                }
+                .multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(BillowPress())
+            .overlay(alignment: .bottomTrailing) {
+                IconAction(glyph: "More", label: L("More") + " · " + entry.name,
+                           color: .secondaryInk, action: options)
+            }
+        } else {
+            EntryRow(item: entry, format: format, subtitle: subtitle, open: open, trailing: options)
+        }
+    }
+}
+
 private struct CloudDirectory: View {
     let parent: Int64
     @ObservedObject var listing: CloudListing
@@ -104,75 +209,94 @@ private struct CloudDirectory: View {
     @State private var order: DirectoryOrder = .original
 
     var body: some View {
+        let empty = listing.problem == nil && listing.rows?.isEmpty == true
         VStack(alignment: .leading, spacing: 0) {
-            if parent == 0 {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text(verbatim: L("Available")).font(.subheadline).foregroundStyle(Color.secondaryInk)
-                    Text(verbatim: drive.availableSpaceLabel)
-                        .font(.title2.weight(.semibold)).monospacedDigit().tracking(-0.5)
-                    if let available = drive.remaining, let capacity = drive.capacity, capacity > 0 {
-                        Meter(fraction: Double(available) / Double(capacity))
-                    }
-                }.padding(.bottom, 20).frame(maxWidth: .infinity, alignment: .leading)
+            if parent == 0 { storage.padding(.bottom, 12) }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) { actions(empty: empty, compact: true) }
+                VStack(spacing: 8) { actions(empty: empty, compact: false) }
             }
-            if Settings.value("uploadHost") == nil {
-                Text(verbatim: L("Cloud upload is currently unavailable."))
-                    .font(.subheadline).foregroundStyle(Color.secondaryInk)
-                    .fixedSize(horizontal: false, vertical: true).padding(.bottom, 12)
-            } else {
-                Button { desk.push(.upload(parent)) } label: {
-                    HStack(spacing: 10) {
-                        Glyph(name: "UploadMark", size: 21)
-                        Text(verbatim: L("Upload files"))
-                    }
-                }.buttonStyle(BillowButton(primary: true)).padding(.bottom, 12)
-            }
-            if listing.problem == nil && listing.rows?.isEmpty == true {
+            .padding(.bottom, 18)
+            if empty {
                 EmptyShelf(
                     parent == 0 ? "BillowDrive" : "FileStack",
                     title: L(parent == 0 ? "Your drive is empty" : "This folder is empty"),
                     detail: L("Create a folder or save files from a share."),
-                    actionTitle: L("New folder"), action: createFolder)
+                    actionTitle: L("New folder"), artwork: "FilesEmpty"
+                ) { createFolder() }
             } else {
-                if rows.count > 1 {
-                    let sort = TextAction(L("Sort by") + " · " + order.title) {
-                        desk.note(L("Sort by"), "", DirectoryOrder.allCases.map { option in
-                            Choice(option.title, primary: option == order) {
-                                order = option
-                                desk.panel = nil
-                            }
-                        } + [desk.cancel])
-                    }
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 12) {
-                            sort.fixedSize()
-                            Spacer(minLength: 0)
-                            TextAction(L("New folder"), createFolder).fixedSize()
-                        }
-                        VStack(alignment: .leading, spacing: 0) {
-                            sort
-                            TextAction(L("New folder"), createFolder)
-                        }
-                    }
-                } else {
-                    SectionLine(title: L("Cloud files"), action: L("New folder"), run: createFolder)
-                }
                 if let issue = listing.problem { Problem(message: issue) { retry += 1 } }
                 if listing.loading == .automatic && visible && listing.rows == nil {
                     ProgressMessage(line: L("Loading files…"))
                 }
             }
-            LazyVStack(spacing: 0) {
-                ForEach(order.arrange(rows)) { row in
-                    EntryRow(
-                        item: row, subtitle: drive.isLocked(row) ? L("Locked") + " · " + row.displaySize : row.displaySize,
-                        open: { open(row) }, trailing: { desk.folderOptions(row) })
+            if !rows.isEmpty {
+                let sort = order == .original ? L("Sort by") : L("Sort by") + " · " + order.title
+                LibraryListing(title: L("Cloud files") + " · " + rows.count.formatted(.number.locale(appLocale)),
+                               actionTitle: rows.count > 1 ? sort : nil, action: chooseOrder) { grid in
+                    ForEach(order.arrange(rows)) { row in
+                        let details = row.kind == .folder && row.size == nil ? L("Folder") : row.displaySize
+                        LibraryItem(entry: row, grid: grid, subtitle: drive.isLocked(row) ? L("Locked") + " · " + details : details,
+                                    open: { open(row) }, options: { desk.folderOptions(row) })
+                    }
                 }
             }
         }.task(id: "\(parent):\(drive.revision):\(retry):\(visible)") {
             guard visible else { return }
             await listing.load(parent, drive: drive)
         }
+    }
+
+    private var storage: some View {
+        let available = Text(verbatim: L("Available")).font(.subheadline.weight(.medium))
+        let amount = Text(verbatim: drive.availableSpaceLabel).font(.title2.weight(.semibold)).tracking(-0.5)
+        return VStack(alignment: .leading, spacing: 12) {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    available.fixedSize()
+                    Spacer(minLength: 0)
+                    amount.fixedSize()
+                }
+                VStack(alignment: .leading, spacing: 4) { available; amount }
+            }.accessibilityElement(children: .combine)
+            if let used = drive.inventory?.used, let capacity = drive.capacity, capacity > 0 {
+                StorageMeter(used: used, capacity: capacity)
+            }
+        }.monospacedDigit().frame(maxWidth: .infinity, alignment: .leading)
+            .padding(16)
+            .billowFrost(radius: 20)
+    }
+
+    @ViewBuilder private func actions(empty: Bool, compact: Bool) -> some View {
+        if Settings.value("uploadHost") == nil {
+            Text(verbatim: L("Cloud upload is currently unavailable."))
+                .font(.subheadline).foregroundStyle(Color.secondaryInk)
+                .fixedSize(horizontal: compact, vertical: true)
+        } else {
+            Button { desk.push(.upload(parent)) } label: {
+                HStack(spacing: 8) {
+                    Glyph(name: "UploadMark", size: 20)
+                    Text(verbatim: L("Upload files")).fixedSize(horizontal: compact, vertical: true)
+                }
+            }.buttonStyle(BillowButton(primary: true))
+        }
+        if !empty {
+            Button(action: createFolder) {
+                HStack(spacing: 8) {
+                    Glyph(name: "Folder", size: 20)
+                    Text(verbatim: L("New folder")).fixedSize(horizontal: compact, vertical: true)
+                }
+            }.buttonStyle(BillowButton())
+        }
+    }
+
+    private func chooseOrder() {
+        desk.note(L("Sort by"), "", DirectoryOrder.allCases.map { option in
+            Choice(option.title, primary: option == order) {
+                order = option
+                desk.panel = nil
+            }
+        } + [desk.cancel])
     }
     private func createFolder() {
         desk.panel = .name(L("New folder"), "") { name in
@@ -275,37 +399,49 @@ private struct LocalDirectory: View {
     @State private var photoPicker = false
     @State private var photos: [PhotosPickerItem] = []
     @State private var export: ExportFile?
-    var items: [DeviceFile] { device.book.files.filter { !favorites || $0.favorite } }
     var body: some View {
+        let items = favorites ? device.book.files.filter(\.favorite) : device.book.files
         VStack(alignment: .leading, spacing: 0) {
-            if !items.isEmpty || device.error != nil {
-                SectionLine(title: L(favorites ? "Favorites" : "On this device"), action: L("Import"), run: showImport)
-                TextAction(L(favorites ? "Show all files" : "Favorites")) { favorites.toggle() }
+            if let issue = device.error {
+                Problem(message: issue) { desk.activity(message: L("Loading files…")) { await device.reconnect() } }
             }
-            if let issue = device.error { Text(verbatim: issue).font(.callout).foregroundStyle(Color.ember) }
             if items.isEmpty && device.error == nil {
                 if favorites {
                     EmptyShelf(
                         "FavoriteMark", title: L("No favorites yet"),
                         detail: L("Mark a file as a favorite to find it here."),
-                        actionTitle: L("Show all files")
+                        actionTitle: L("Show all files"), artwork: "FavoritesEmpty"
                     ) { favorites = false }
                 } else {
                     EmptyShelf(
                         "DeviceMark", title: L("No files on this device"),
                         detail: L("Import files or download a saved cloud file."),
-                        actionTitle: L("Import"), action: showImport)
+                        actionTitle: L("Import"), artwork: "DeviceEmpty"
+                    ) { showImport() }
+                }
+            } else {
+                Button(action: showImport) {
+                    HStack(spacing: 8) {
+                        Glyph(name: "Document", size: 20)
+                        Text(verbatim: L("Import"))
+                    }
+                }.buttonStyle(BillowButton(primary: true)).padding(.bottom, 18)
+                if !items.isEmpty || favorites {
+                    let title = L(favorites ? "Favorites" : "Files") + " · " + items.count.formatted(.number.locale(appLocale))
+                    LibraryListing(title: title, actionTitle: L(favorites ? "Show all files" : "Favorites"),
+                                   action: { favorites.toggle() }) { grid in
+                        ForEach(items) { file in
+                            LibraryItem(entry: file.entry, grid: grid, format: file.package ? "HLS" : nil,
+                                        subtitle: file.favorite && !favorites ? L("Favorites") + " · " + file.entry.displaySize : nil,
+                                        open: { desk.open(file.entry, queue: items.map(\.entry)) },
+                                        options: { options(file) })
+                        }
+                    }
                 }
             }
-            LazyVStack(spacing: 0) {
-                ForEach(items) { file in
-                    EntryRow(
-                        item: file.entry, format: file.package ? "HLS" : nil,
-                        open: { desk.open(file.entry, queue: items.map(\.entry)) },
-                        trailing: { options(file) })
-                }
-            }
-        }.fileImporter(isPresented: $importing, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+        }
+        .sensoryFeedback(.selection, trigger: favorites)
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
             do {
                 let urls = try result.get()
                 importItems(urls, name: { _, url in url.lastPathComponent }) { url in
@@ -514,11 +650,17 @@ private struct TransferPlaceholder: View {
             VStack(spacing: 4) {
                 switch state {
                 case .firstTransfer, .emptyHistory:
-                    Button(L("Upload files")) { desk.push(.upload(0)) }
-                    TextAction(L("Browse files")) { desk.push(.cloud(0, L("My drive"))) }
+                    if Settings.value("uploadHost") != nil {
+                        Button(L("Upload files")) { desk.push(.upload(0)) }
+                        TextAction(L("Browse files")) { desk.push(.cloud(0, L("My drive"))) }
+                    } else {
+                        Button(L("Browse files")) { desk.push(.cloud(0, L("My drive"))) }
+                    }
                 case .idle, .finished:
                     Button(L("View completed transfers")) { desk.transferScope = .completed }
-                    TextAction(L("Upload files")) { desk.push(.upload(0)) }
+                    if Settings.value("uploadHost") != nil {
+                        TextAction(L("Upload files")) { desk.push(.upload(0)) }
+                    }
                 case .awaitingResults:
                     Button(L("View queue")) { desk.transferScope = .queue }
                 }
@@ -529,16 +671,73 @@ private struct TransferPlaceholder: View {
     }
 }
 
+// Selections and in-flight transfers share a type-only badge. Fetching a
+// thumbnail here could request an original already being downloaded.
+struct TransferFileLine<Control: View>: View {
+    let item: Entry
+    let detail: String?
+    let format: String?
+    let warning: String?
+    let control: Control
+    @Environment(\.dynamicTypeSize) private var type
+
+    init(item: Entry, detail: String? = nil, format: String? = nil, warning: String? = nil,
+         @ViewBuilder control: () -> Control) {
+        self.item = item
+        self.detail = detail
+        self.format = format
+        self.warning = warning
+        self.control = control()
+    }
+
+    var body: some View {
+        let stacked = VStack(alignment: .leading, spacing: 6) {
+            file
+            control
+        }
+        if type < .xxLarge {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) {
+                    // Reserve room for the file name before measuring the localized action.
+                    file.frame(minWidth: 164, idealWidth: 164, maxWidth: .infinity, alignment: .leading)
+                    control.fixedSize()
+                }
+                stacked
+            }
+        } else {
+            stacked
+        }
+    }
+
+    private var file: some View {
+        HStack(spacing: 12) {
+            FileBadge(item: Entry(id: item.id, name: item.name, kind: item.kind), format: format)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(verbatim: item.name).font(.body.weight(.medium))
+                    .lineLimit(type.isAccessibilitySize ? nil : 3).truncationMode(.middle)
+                if let detail {
+                    Text(verbatim: detail).font(.footnote).monospacedDigit().foregroundStyle(Color.secondaryInk)
+                        .lineLimit(type.isAccessibilitySize ? nil : 2).truncationMode(.middle)
+                }
+                if let warning {
+                    Text(verbatim: warning).font(.footnote.weight(.medium)).foregroundStyle(Color.ember)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading)
+        }.accessibilityElement(children: .combine)
+    }
+}
+
 struct TransfersScreen: View {
     @EnvironmentObject var desk: Desk
     @EnvironmentObject var device: DeviceLibrary
     @EnvironmentObject private var uploads: UploadQueue
     @EnvironmentObject private var drive: Drive
-    @Environment(\.dynamicTypeSize) private var type
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     // History alone cannot distinguish a successful batch from removal of a failed task.
     @State private var batchIDs = Set<UUID>()
     @State private var successTick = false
+    @State private var reviewOnly = false
     @Environment(\.scenePhase) private var phase
     private var scope: TransferScope { desk.transferScope }
     private var completed: [Transfer] { device.book.transfers.filter { $0.state == .complete } }
@@ -564,15 +763,15 @@ struct TransfersScreen: View {
             ViewSwitcher(values: TransferScope.allCases, selection: $desk.transferScope) { scope in
                 let count = scope == .queue ? pendingCount : finishedCount
                 let name = L(scope == .queue ? "Queue" : "Completed")
-                return count == 0 ? name : name + " · " + String(count)
+                return count == 0 ? name : name + " · " + count.formatted(.number.locale(appLocale))
             }
             if let issue = uploads.error {
-                transferError(L("Uploads"), issue)
-                TextAction(L("Retry")) { uploads.foreground() }
+                Problem(message: L("Uploads") + " · " + issue) { uploads.foreground() }
             }
             if let issue = device.error {
-                transferError(L("Downloads"), issue)
-                TextAction(L("Retry")) { desk.activity { await device.reconnect() } }
+                Problem(message: L("Downloads") + " · " + issue) {
+                    desk.activity(message: L("Loading files…")) { await device.reconnect() }
+                }
             }
             if scope == .queue {
                 if pendingCount == 0 {
@@ -584,19 +783,7 @@ struct TransfersScreen: View {
                         }
                     }
                 } else {
-                    if !pendingUploads.isEmpty {
-                        LazyVStack(alignment: .leading, spacing: 0) {
-                            SectionLine(title: L("Uploads"), action: L("Upload files")) { desk.push(.upload(0)) }
-                            ForEach(pendingUploads) { job in uploadRow(job) }
-                        }
-                    }
-                    if !pendingDownloads.isEmpty {
-                        // Keep a task in place when its state changes under the user's finger.
-                        LazyVStack(alignment: .leading, spacing: 0) {
-                            SectionLine(title: L("Downloads"))
-                            ForEach(pendingDownloads) { row in transferRow(row) }
-                        }
-                    }
+                    queue(uploads: pendingUploads, downloads: pendingDownloads)
                 }
             } else if finishedCount == 0 {
                 if device.error == nil && uploads.error == nil {
@@ -605,7 +792,7 @@ struct TransfersScreen: View {
             } else {
                 if !finishedUploads.isEmpty {
                     LazyVStack(alignment: .leading, spacing: 0) {
-                        SectionLine(title: L("Uploads"), action: L("Clear records")) {
+                        SectionLine(title: groupTitle("Uploads", finishedUploads.count), action: L("Clear records")) {
                             confirmClear("Uploads", ids: Set(finishedUploads.map(\.id)), clear: uploads.clearCompleted)
                         }
                         ForEach(finishedUploads) { job in uploadRow(job) }
@@ -613,7 +800,7 @@ struct TransfersScreen: View {
                 }
                 if !finishedDownloads.isEmpty {
                     LazyVStack(alignment: .leading, spacing: 0) {
-                        SectionLine(title: L("Downloads"), action: L("Clear records")) {
+                        SectionLine(title: groupTitle("Downloads", finishedDownloads.count), action: L("Clear records")) {
                             confirmClear("Downloads", ids: Set(finishedDownloads.map(\.id)), clear: device.clearCompleted)
                         }
                         ForEach(finishedDownloads) { row in transferRow(row) }
@@ -621,27 +808,80 @@ struct TransfersScreen: View {
                 }
             }
         }
+        .onChange(of: scope) { _, _ in reviewOnly = false }
+        .onChange(of: desk.tab) { _, _ in reviewOnly = false }
         .onChange(of: pendingIDs, initial: true) { previous, current in
             if current.isEmpty {
+                reviewOnly = false
                 guard !previous.isEmpty, batchComplete, phase == .active, desk.tab == .transfers,
                       scope == .queue, desk.currentPage == nil, desk.panel == nil, desk.media == nil else { return }
                 successTick.toggle()
                 UIAccessibility.post(notification: .announcement, argument: L("All transfers complete"))
                 return
             }
+            if !current.isSubset(of: previous) { reviewOnly = false }
             if previous.isEmpty { batchIDs = current }
             else if !current.isSubset(of: batchIDs) { batchIDs.formUnion(current) }
         }
         .sensoryFeedback(.success, trigger: successTick)
     }
 
-    private func transferError(_ title: String, _ issue: String) -> some View {
-        Text(verbatim: title + " · " + issue).font(.subheadline).foregroundStyle(Color.ember)
+    private func groupTitle(_ key: String, _ count: Int) -> String {
+        L(key) + " · " + count.formatted(.number.locale(appLocale))
+    }
+
+    private func queue(uploads: [UploadJob], downloads: [Transfer]) -> some View {
+        // Preserve queue order. Only narrow it on request, and return to the full
+        // queue as soon as there is nothing left for the user to resolve.
+        let flaggedUploads = uploads.filter {
+            $0.state == .failed || $0.state == .uncertain || ($0.state == .syncing && $0.problem != nil)
+        }
+        let flaggedDownloads = downloads.filter { $0.state == .failed }
+        let flaggedCount = flaggedUploads.count + flaggedDownloads.count
+        let filtering = reviewOnly && flaggedCount > 0
+        let visibleUploads = filtering ? flaggedUploads : uploads
+        let visibleDownloads = filtering ? flaggedDownloads : downloads
+        return VStack(alignment: .leading, spacing: 16) {
+            if flaggedCount > 0 && (filtering || flaggedCount < uploads.count + downloads.count) {
+                Button { reviewOnly.toggle() } label: {
+                    HStack(spacing: 10) {
+                        CheckField(selected: filtering)
+                        Text(verbatim: groupTitle("Needs review", flaggedCount))
+                            .font(.subheadline.weight(.semibold)).foregroundStyle(Color.ember)
+                            .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(.horizontal, 14).padding(.vertical, 8).frame(minHeight: 44)
+                    .controlGlass(in: RoundedRectangle(cornerRadius: 15), interactive: true, tint: Color.ember.opacity(0.06))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(BillowPress())
+                .accessibilityAddTraits(filtering ? .isSelected : [])
+                .accessibilityHint(Text(verbatim: filtering ? L("View queue") : L("Needs review")))
+            }
+            if !visibleUploads.isEmpty {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    SectionLine(title: groupTitle("Uploads", visibleUploads.count),
+                                action: Settings.value("uploadHost") == nil || filtering ? nil : L("Upload files")) {
+                        desk.push(.upload(0))
+                    }
+                    ForEach(visibleUploads) { job in uploadRow(job) }
+                }
+            }
+            if !visibleDownloads.isEmpty {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    SectionLine(title: groupTitle("Downloads", visibleDownloads.count))
+                    ForEach(visibleDownloads) { row in transferRow(row) }
+                }
+            }
+        }
+        .onChange(of: flaggedCount, initial: true) { _, count in
+            if count == 0 { reviewOnly = false }
+        }
     }
 
     private func confirmClear(_ group: String, ids: Set<UUID>, clear: @escaping (Set<UUID>) -> Void) {
         // Keep any files that finish while the confirmation is on screen in history.
-        desk.note(L(group) + " · " + String(ids.count), L("Only these records will be cleared. Your files will be kept."), [
+        desk.note(groupTitle(group, ids.count), L("Only these records will be cleared. Your files will be kept."), [
             Choice(L("Clear records"), destructive: true) {
                 desk.panel = nil
                 clear(ids)
@@ -650,62 +890,45 @@ struct TransfersScreen: View {
         ])
     }
 
-    private func transferHeading<Control: View>(_ item: Entry, detail: String? = nil, format: String? = nil,
-                                                @ViewBuilder control: () -> Control) -> some View {
-        let layout = type >= .xxLarge
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
-            : AnyLayout(HStackLayout(alignment: .center, spacing: 12))
-        return layout {
-            HStack(spacing: 12) {
-                // FileBadge may fetch an image's original for a thumbnail. Pending rows
-                // only need the type. The transfer owns the single remote request.
-                FileBadge(item: Entry(id: item.id, name: item.name, kind: item.kind), format: format)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(verbatim: item.name).font(.body.weight(.semibold))
-                        .lineLimit(type.isAccessibilitySize ? nil : 3).truncationMode(.middle)
-                    if let detail {
-                        Text(verbatim: detail).font(.footnote).foregroundStyle(Color.secondaryInk)
-                            .lineLimit(type.isAccessibilitySize ? nil : 2).truncationMode(.middle)
-                    }
-                }.frame(maxWidth: .infinity, alignment: .leading)
-            }.accessibilityElement(children: .combine)
-            control()
-        }
-    }
-
-    private func transferControl(_ title: String, file: String, action: @escaping () -> Void) -> some View {
+    private func transferControl(_ title: String, file: String, primary: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Text(verbatim: title).font(.subheadline.weight(.semibold)).multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, 14).padding(.vertical, 8).frame(minWidth: 72, minHeight: 44)
-                .foregroundStyle(Color.brand).background(Color.tintPaper, in: RoundedRectangle(cornerRadius: 13))
-                .contentShape(Rectangle())
-        }.buttonStyle(BillowPress()).accessibilityLabel(Text(verbatim: title + ", " + file))
+            Text(verbatim: title).frame(minWidth: 52)
+        }
+        .buttonStyle(BillowButton(primary: primary, compact: true))
+        .accessibilityLabel(Text(verbatim: title + ", " + file))
     }
 
     @ViewBuilder private func transferProgress(_ status: String, amount: String?, fraction: Double?, tint: Color) -> some View {
         let progress: Double? = fraction.flatMap { $0.isFinite ? min(1, max(0, $0)) : nil }
-        VStack(alignment: .leading, spacing: 7) {
+        VStack(alignment: .leading, spacing: 8) {
+            let summary = Text(verbatim: status).foregroundStyle(tint).fontWeight(.semibold)
+            let percent = Group {
+                if let progress, progress < 1 {
+                    Text(min(0.99, progress), format: .percent.precision(.fractionLength(0)).locale(appLocale))
+                        .fontWeight(.semibold).foregroundStyle(tint)
+                }
+            }
+            let bytes = amount.map { Text(verbatim: $0).foregroundStyle(Color.secondaryInk) }
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    summary.fixedSize()
+                    Spacer(minLength: 0)
+                    if let bytes { bytes.fixedSize() }
+                    percent.fixedSize()
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        summary
+                        Spacer(minLength: 0)
+                        percent.layoutPriority(1)
+                    }
+                    if let bytes { bytes }
+                }
+            }.font(.subheadline).monospacedDigit().fixedSize(horizontal: false, vertical: true)
             if let progress {
                 Meter(fraction: progress, tint: tint)
                     .animation(reduceMotion ? nil : .linear(duration: 0.14), value: progress)
             }
-            let summary = Text(verbatim: status).foregroundStyle(tint).fontWeight(.semibold)
-            let values = Group {
-                if let amount { Text(verbatim: amount).foregroundStyle(Color.secondaryInk) }
-                if let progress, progress < 1 {
-                    Text(min(0.99, progress), format: .percent.precision(.fractionLength(0)))
-                        .fontWeight(.semibold).foregroundStyle(tint)
-                }
-            }
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .firstTextBaseline, spacing: 12) {
-                    summary
-                    Spacer(minLength: 0)
-                    values
-                }.fixedSize(horizontal: false, vertical: true)
-                VStack(alignment: .leading, spacing: 4) { summary; values }
-            }.font(.footnote).monospacedDigit()
         }.accessibilityElement(children: .combine)
     }
 
@@ -728,20 +951,20 @@ struct TransfersScreen: View {
                          subtitle: folder + " · " + formatBytes(job.bytes), open: { openDestination(job) }, showsDisclosure: true)
                     .accessibilityHint(Text(verbatim: L("Show in folder")))
             } else {
-                transferHeading(entry, detail: folder) {
+                TransferFileLine(item: entry, detail: folder) {
                     if canPause {
                         transferControl(L("Pause"), file: entry.name) { uploads.pause(job.id) }
                     } else if job.state == .paused || job.state == .failed || job.canRestart {
-                        transferControl(L(job.state == .paused ? "Resume" : "Retry"), file: entry.name) {
+                        transferControl(L(job.state == .paused ? "Resume" : "Retry"), file: entry.name, primary: true) {
                             uploads.retry(job.id)
                         }
                     } else if job.state == .syncing && issue != nil {
-                        transferControl(L("Retry sync"), file: entry.name) { uploads.retry(job.id) }
+                        transferControl(L("Retry sync"), file: entry.name, primary: true) { uploads.retry(job.id) }
                     }
-                }.padding(.top, 12)
+                }.padding(.top, 16)
                 transferProgress(job.transferStatus, amount: amount, fraction: showMeter ? job.progress : nil, tint: tint)
                 if let issue {
-                    Text(verbatim: issue).font(.footnote).foregroundStyle(Color.ember)
+                    Text(verbatim: issue).font(.subheadline).foregroundStyle(Color.ink)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if job.state == .paused || job.state == .failed || job.state == .uncertain || job.state == .syncing {
@@ -759,7 +982,7 @@ struct TransfersScreen: View {
                         }
                     }
                 }
-                Hairline().padding(.top, 3)
+                Hairline().padding(.top, 6)
             }
         }
     }
@@ -839,22 +1062,23 @@ struct TransfersScreen: View {
             let amount = formatBytes(row.received) + (total.map { " / " + formatBytes($0) } ?? "")
             let progress = row.fraction ?? total.map { Double(row.received) / Double($0) }
             VStack(alignment: .leading, spacing: 10) {
-                transferHeading(row.source, format: row.fraction != nil || row.packagePath != nil ? "HLS" : nil) {
+                TransferFileLine(item: row.source, format: row.fraction != nil || row.packagePath != nil ? "HLS" : nil) {
                     if row.state == .active {
                         transferControl(L("Pause"), file: name) { device.pause(row.id) }
                     } else {
-                        transferControl(L(row.state == .paused ? "Resume" : "Retry"), file: name) {
+                        transferControl(L(row.state == .paused ? "Resume" : "Retry"), file: name, primary: true) {
                             desk.activity(message: L("Preparing download…")) {
                                 // Retrying one file must not hide other paused or failed tasks.
                                 _ = try await device.download(row.source, retry: row.id)
                             }
                         }.disabled(desk.busy)
                     }
-                }.padding(.top, 12)
+                }.padding(.top, 16)
                 transferProgress(L(status), amount: row.fraction == nil ? amount : nil, fraction: progress, tint: tint)
                 if row.state == .failed {
-                    Text(verbatim: row.problem ?? L("Download interrupted. Retry to continue.")).font(.footnote)
-                        .foregroundStyle(Color.ember).fixedSize(horizontal: false, vertical: true)
+                    let issue = row.problem?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    Text(verbatim: issue.isEmpty ? L("Download interrupted. Retry to continue.") : issue).font(.subheadline)
+                        .foregroundStyle(Color.ink).fixedSize(horizontal: false, vertical: true)
                 }
                 if row.state == .paused || row.state == .failed {
                     TextAction(L("Remove from queue"), color: .ember) {
@@ -865,7 +1089,7 @@ struct TransfersScreen: View {
                         }
                     }.accessibilityLabel(Text(verbatim: L("Remove from queue") + ", " + name))
                 }
-                Hairline().padding(.top, 3)
+                Hairline().padding(.top, 6)
             }
         }
     }

@@ -443,3 +443,5 @@
 "View queue" = "대기열 보기";
 "Waiting for confirmation…" = "확인 대기 중…";
 "Only these records will be cleared. Your files will be kept." = "선택한 기록만 지웁니다. 파일은 그대로 유지됩니다.";
+"Previous file" = "이전 파일";
+"Next file" = "다음 파일";

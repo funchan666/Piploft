@@ -219,8 +219,10 @@ final class Drive: ObservableObject {
         return max(0, total - used)
     }
     func isLocked(_ entry: Entry) -> Bool {
-        guard let limit = capacity, let id = entry.node else { return false }
-        return (try? inventory?.locked(id, limit: limit)) == true
+        guard let limit = capacity, let id = entry.node, let inventory else { return false }
+        // A complete inventory within the limit cannot have an over-quota suffix.
+        if let used = inventory.used, used <= limit { return false }
+        return (try? inventory.locked(id, limit: limit)) == true
     }
     var canReward: Bool {
         canGrantReward(on: Quota.day, bytes: quota.reward)

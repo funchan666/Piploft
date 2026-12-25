@@ -443,3 +443,5 @@
 "View queue" = "キューを見る";
 "Waiting for confirmation…" = "確認待ち…";
 "Only these records will be cleared. Your files will be kept." = "これらの履歴だけを消去します。ファイルは削除されません。";
+"Previous file" = "前のファイル";
+"Next file" = "次のファイル";

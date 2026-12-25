@@ -61,7 +61,9 @@ struct LoginScreen: View {
     @EnvironmentObject private var identity: Identity
     @Environment(\.authorizationController) private var authorizationController
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @ScaledMetric(relativeTo: .largeTitle) private var introductionTitleSize: CGFloat = 62
+    @ScaledMetric(relativeTo: .largeTitle) private var introductionTitleSize: CGFloat = 50
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var introduced = false
     @ScaledMetric(relativeTo: .body) private var providerFontSize: CGFloat = 20.5
     @State private var agreed = false
     @State private var agreementRequest: UUID?
@@ -70,60 +72,51 @@ struct LoginScreen: View {
     var body: some View {
         ScrollViewReader { scroll in
             ZStack {
-                backdrop
+                BillowBackdrop(intensity: 0.1)
                 landingPage
             }
             .onChange(of: agreementRequest) { _, request in
                 guard request != nil else { return }
-                scroll.scrollTo("login-agreement", anchor: .center)
+                scroll.scrollTo("login-agreement", anchor: .top)
                 agreementFocused = true
             }
+            .onChange(of: identity.message, initial: true) { _, message in
+                guard let message else { return }
+                scroll.scrollTo("login-error", anchor: .top)
+                UIAccessibility.post(notification: .announcement, argument: message)
+            }
         }
-        .foregroundStyle(.white)
-        .preferredColorScheme(.dark)
+        .foregroundStyle(Color.ink)
+        .onAppear { introduced = true }
+        .sensoryFeedback(.warning, trigger: agreementRequest) { _, next in next != nil }
         .fullScreenCover(item: $policy) { document in
             WebPage(title: document.title, url: document.url) { policy = nil }
         }
-        .onChange(of: identity.message) { _, message in
-            if let message { UIAccessibility.post(notification: .announcement, argument: message) }
-        }
     }
-    private var backdrop: some View {
-        GeometryReader { screen in
-            Image("GlassCover")
-                .resizable().scaledToFill()
-                .frame(width: screen.size.width, height: screen.size.height).clipped()
-                .overlay {
-                    LinearGradient(stops: [
-                        .init(color: .clear, location: 0.38),
-                        .init(color: .black.opacity(0.18), location: 0.60),
-                        .init(color: .black.opacity(0.52), location: 1)
-                    ], startPoint: .top, endPoint: .bottom)
-                }
-        }
-        .ignoresSafeArea().allowsHitTesting(false).accessibilityHidden(true)
-    }
-
     private var landingPage: some View {
         GeometryReader { geometry in
             let margins = geometry.billowContentMargins
-            let leading = max(28, margins.leading)
-            let trailing = max(28, margins.trailing)
+            let compact = geometry.size.width - margins.leading - margins.trailing < 360
+            let gutter: CGFloat = compact ? 16 : 20
+            let leading = max(gutter, margins.leading)
+            let trailing = max(gutter, margins.trailing)
             let usesColumns = geometry.size.width - leading - trailing >= 650 && !dynamicTypeSize.isAccessibilitySize
-            let verticalInset = usesColumns || dynamicTypeSize.isAccessibilitySize
-                ? 24 : min(88, max(24, (geometry.size.height - 480) * 0.25))
+            let spacing = min(44, max(20, geometry.size.height * 0.05))
             let layout = usesColumns
                 ? AnyLayout(HStackLayout(alignment: .center, spacing: 40))
-                : AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+                : AnyLayout(VStackLayout(alignment: .leading, spacing: spacing))
             ScrollView {
                 layout {
-                    introduction.frame(maxWidth: .infinity, alignment: .leading)
-                    if !usesColumns { Spacer(minLength: 36) }
-                    signInActions.frame(maxWidth: usesColumns ? 390 : .infinity)
+                    introduction(height: geometry.size.height, wide: usesColumns)
+                    signInActions
+                        .padding(.horizontal, compact ? 12 : 16)
+                        .padding(.top, 16).padding(.bottom, 12)
+                        .frame(maxWidth: usesColumns ? 420 : .infinity)
+                        .billowFrost(radius: 24)
                 }
-                .frame(maxWidth: usesColumns ? 940 : 410,
-                       minHeight: max(0, geometry.size.height - 2 * verticalInset))
-                .padding(.vertical, verticalInset)
+                .frame(maxWidth: usesColumns ? 940 : (dynamicTypeSize.isAccessibilitySize ? 520 : 410),
+                       minHeight: max(0, geometry.size.height - 32))
+                .padding(.vertical, 16)
                 .padding(.leading, leading).padding(.trailing, trailing)
                 .frame(maxWidth: .infinity)
             }
@@ -131,19 +124,26 @@ struct LoginScreen: View {
         }
     }
 
-    private var introduction: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text(verbatim: L("A place for your files."))
-                .font(dynamicTypeSize.isAccessibilitySize
-                      ? .system(.largeTitle, design: .serif, weight: .medium)
-                      : .system(size: introductionTitleSize, weight: .medium, design: .serif))
-                .tracking(-1.5).fixedSize(horizontal: false, vertical: true)
-                .accessibilityAddTraits(.isHeader)
+    private func introduction(height: CGFloat, wide: Bool) -> some View {
+        let small = dynamicTypeSize.isAccessibilitySize || height < 560
+        let artHeight = small ? min(110, height * 0.25) : min(242, height * 0.29)
+        return VStack(alignment: wide ? .leading : .center, spacing: 8) {
+            Image(decorative: "SkyVoyage").resizable().scaledToFit()
+                .frame(maxWidth: 360, maxHeight: artHeight)
+                .padding(.bottom, small ? 0 : 8)
+                .offset(x: reduceMotion || introduced ? 0 : -10, y: reduceMotion || introduced ? 0 : 8)
+                .opacity(reduceMotion || introduced ? 1 : 0.65)
+                .animation(reduceMotion ? nil : .smooth(duration: 0.42), value: introduced)
+            Text(verbatim: "Billow")
+                .font(.system(size: min(introductionTitleSize, small ? 48 : 68), weight: .semibold, design: .serif))
+                .tracking(-1.2).accessibilityAddTraits(.isHeader)
             Text(verbatim: L("Save shared files and resume videos where you left off."))
-                .font(.body).foregroundStyle(.white.opacity(0.90))
+                .font(.body).foregroundStyle(Color.secondaryInk)
                 .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : 252, alignment: .leading)
+                .frame(maxWidth: 320, alignment: wide ? .leading : .center)
         }
+        .multilineTextAlignment(wide ? .leading : .center)
+        .frame(maxWidth: .infinity, alignment: wide ? .leading : .center)
     }
 
     private var signInActions: some View {
@@ -151,20 +151,23 @@ struct LoginScreen: View {
             errorNotice
             if identity.activity == .restoring {
                 HStack(spacing: 10) {
-                    LoadingGlyph(color: .white)
-                    Text(verbatim: L("Signing in…")).font(.headline)
-                }.frame(minHeight: 52)
+                    LoadingGlyph()
+                    Text(verbatim: L("Signing in…")).font(.headline).fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, minHeight: 52)
+                .accessibilityElement(children: .combine)
             } else if let recovery = identity.recovery {
                 if recovery == .retryable {
                     Button(L("Retry")) { identity.retrySavedLogin() }.buttonStyle(BillowButton(primary: true))
-                    TextAction(L("Authorize again"), color: .white) { identity.beginReauthorization() }
+                    Button(L("Authorize again")) { identity.beginReauthorization() }.buttonStyle(BillowButton())
                     if identity.canUseSavedSession {
-                        TextAction(L("Use saved session"), color: .white) { identity.useSavedSession() }
+                        TextAction(L("Use saved session")) { identity.useSavedSession() }
+                            .frame(maxWidth: .infinity)
                     }
                 } else {
                     Button(L("Authorize again")) { identity.beginReauthorization() }.buttonStyle(BillowButton(primary: true))
                     if recovery == .accessDenied {
-                        TextAction(L("Retry"), color: .white) { identity.retrySavedLogin() }
+                        Button(L("Retry")) { identity.retrySavedLogin() }.buttonStyle(BillowButton())
                     }
                 }
             } else {
@@ -175,15 +178,15 @@ struct LoginScreen: View {
     }
     @ViewBuilder private var errorNotice: some View {
         if let message = identity.message {
-            Text(verbatim: message).font(.callout.weight(.medium)).foregroundStyle(.white)
+            Text(verbatim: message).font(.callout.weight(.medium)).foregroundStyle(Color.ember)
                 .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, 16).padding(.vertical, 12)
+                .padding(.horizontal, 4).padding(.vertical, 6)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .controlGlass(in: RoundedRectangle(cornerRadius: 16), tint: .black.opacity(0.45))
+                .id("login-error")
         }
     }
     private var providers: some View {
-        LoginButtonColumn(spacing: 10) {
+        LoginButtonColumn(spacing: 12) {
             providerButton(.apple) {
                 performAfterAgreement(.signIn(.apple)) { try await identity.apple(using: authorizationController) }
             }
@@ -194,12 +197,11 @@ struct LoginScreen: View {
     }
 
     private func providerButton(_ method: SignInMethod, action: @escaping () -> Void) -> some View {
-        let rowHeight = max(48, (providerFontSize * 2.33).rounded())
-        let columnWidth = min(rowHeight, 72)
-        let markSize = min(providerFontSize, 29)
+        let columnWidth = min(56, max(48, (providerFontSize * 2.33).rounded()))
+        let markSize = min(providerFontSize, 24)
         let signingIn = identity.activity == .signIn(method)
         return Button(action: action) {
-            HStack(spacing: 2) {
+            HStack(spacing: 0) {
                 Group {
                     switch method {
                     case .apple:
@@ -210,22 +212,23 @@ struct LoginScreen: View {
                     }
                 }
                 .frame(width: columnWidth, height: columnWidth).accessibilityHidden(true)
-                Text(verbatim: method.title)
-                    .font(.system(size: providerFontSize, weight: .medium))
-                    .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .padding(.leading, 12).padding(.trailing, 42)
-            .frame(maxWidth: .infinity, minHeight: rowHeight, maxHeight: .infinity)
-            .foregroundStyle(Color.black)
-            .background(Color.white, in: Capsule())
-            .clipShape(Capsule()).contentShape(Capsule())
-            .overlay(alignment: .trailing) {
-                if signingIn {
-                    LoadingGlyph(size: 18, color: .black)
-                        .padding(.trailing, 16).allowsHitTesting(false).accessibilityHidden(true)
+                // Measure both states together so starting authorization never moves either button.
+                ZStack(alignment: .leading) {
+                    Text(verbatim: method.title).opacity(signingIn ? 0 : 1)
+                    Text(verbatim: L("Signing in…"))
+                        .padding(.trailing, 26)
+                        .overlay(alignment: .trailing) {
+                            if signingIn { LoadingGlyph(size: 18, color: .black) }
+                        }
+                        .opacity(signingIn ? 1 : 0)
                 }
+                .font(.system(size: providerFontSize, weight: .medium))
+                .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                .padding(.vertical, 10)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .padding(.leading, 4).padding(.trailing, 12)
+            .frame(maxWidth: .infinity, minHeight: 52, maxHeight: .infinity)
         }
         .buttonStyle(SignInPressStyle())
         .accessibilityLabel(Text(verbatim: method.title))
@@ -254,7 +257,7 @@ struct LoginScreen: View {
     }
 
     private var agreementRow: some View {
-        HStack(alignment: .center, spacing: 4) {
+        HStack(alignment: dynamicTypeSize.isAccessibilitySize ? .top : .center, spacing: 4) {
             Button {
                 agreed.toggle()
                 agreementRequest = nil
@@ -268,8 +271,8 @@ struct LoginScreen: View {
             .accessibilityFocused($agreementFocused)
 
             Text(agreementCopy).font(.subheadline.weight(.medium))
-                .foregroundStyle(Color.white)
-                .tint(.white)
+                .foregroundStyle(agreementRequest == nil ? Color.ink : .ember)
+                .tint(Color.brand)
                 .fixedSize(horizontal: false, vertical: true)
                 .environment(\.openURL, OpenURLAction { url in
                     guard url.scheme == "billow-policy", let host = url.host,
@@ -294,11 +297,24 @@ private extension SignInMethod {
 }
 
 private struct SignInPressStyle: ButtonStyle {
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label.overlay {
-            Capsule().fill(.gray.opacity(configuration.isPressed ? 0.18 : 0))
-                .allowsHitTesting(false).accessibilityHidden(true)
-        }
+        let face = RoundedRectangle(cornerRadius: 15, style: .continuous)
+        return configuration.label
+            .foregroundStyle(Color.black)
+            .background(Color.white, in: face)
+            .overlay {
+                face.strokeBorder(Color.black.opacity(contrast == .increased ? 0.8 : 0.46), lineWidth: 1)
+                    .allowsHitTesting(false)
+            }
+            .overlay {
+                face.fill(Color.black.opacity(configuration.isPressed ? 0.08 : 0)).allowsHitTesting(false)
+            }
+            .contentShape(face)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.985 : 1)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: configuration.isPressed)
     }
 }
 
@@ -395,7 +411,7 @@ struct DeskSurface: View {
                         .font(.headline).multilineTextAlignment(.center)
                 }
                 .padding(24).frame(maxWidth: 340)
-                .background(Color.surface, in: RoundedRectangle(cornerRadius: 24))
+                .billowFrost(radius: 24)
                 .padding(.horizontal, 20).accessibilityElement(children: .combine).accessibilityAddTraits(.isModal)
             } else if desk.busy && desk.panel == nil {
                 ActivityOverlay(message: drive.saveProgress ?? desk.activityMessage ?? L("Working…"))
@@ -493,8 +509,7 @@ struct DeskSurface: View {
             }
             TextAction(L("Done")) { dismissNotice(text) }.layoutPriority(1)
         }.padding(.horizontal, 14).padding(.vertical, 4).foregroundStyle(Color.ink)
-            .background(Color.surface, in: RoundedRectangle(cornerRadius: 12))
-            .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Color.hairline).allowsHitTesting(false) }
+            .controlGlass(in: RoundedRectangle(cornerRadius: 19, style: .continuous))
             .accessibilityAction(.escape) { dismissNotice(text) }
     }
     private func stack<Content: View>(_ tab: ShelfTab, path: Binding<[Page]>, @ViewBuilder root: () -> Content)
@@ -577,8 +592,7 @@ private struct ActivityOverlay: View {
                         .monospacedDigit().fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(.horizontal, 20).padding(.vertical, 18).frame(maxWidth: 340)
-                .background(Color.surface, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-                .shadow(color: .black.opacity(0.09), radius: 16, y: 7)
+                .billowFrost(radius: 22)
                 .padding(.horizontal, 20)
                 .accessibilityElement(children: .combine).accessibilityAddTraits(.isModal)
             }
@@ -596,7 +610,6 @@ private struct DriveDock: View {
     @Binding var selection: ShelfTab
     let search: () -> Void
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.dynamicTypeSize) private var type
 
     init(selection: Binding<ShelfTab>, search: @escaping () -> Void) {
         self._selection = selection
@@ -617,19 +630,18 @@ private struct DriveDock: View {
     private var controls: some View {
         HStack(spacing: 10) {
             ViewThatFits(in: .horizontal) {
-                if type.isAccessibilitySize {
-                    DockTabs(selection: $selection, showAllNames: true)
-                        .fixedSize(horizontal: true, vertical: true)
-                }
-                DockTabs(selection: $selection, showAllNames: false)
+                // Keep tab locations independent of which localized label is selected.
+                DockTabs(selection: $selection, showNames: true)
                     .fixedSize(horizontal: true, vertical: true)
-                // Keep every destination reachable without a sideways swipe on narrow displays.
-                // Each icon retains its VoiceOver label and large content viewer.
-                DockTabs(selection: $selection, showAllNames: false, showSelectedName: false)
+                DockTabs(selection: $selection, showNames: true, compact: true)
+                    .fixedSize(horizontal: true, vertical: true)
+                DockTabs(selection: $selection, showNames: false)
+                    .fixedSize(horizontal: true, vertical: true)
+                DockTabs(selection: $selection, showNames: false, compact: true)
                     .fixedSize(horizontal: true, vertical: true)
                 ScrollViewReader { proxy in
                     ScrollView(.horizontal, showsIndicators: false) {
-                        DockTabs(selection: $selection, showAllNames: false, showSelectedName: false)
+                        DockTabs(selection: $selection, showNames: false, compact: true)
                     }
                     .onAppear { proxy.scrollTo(selection, anchor: .center) }
                     .onChange(of: selection) { _, tab in proxy.scrollTo(tab, anchor: .center) }
@@ -650,43 +662,41 @@ private struct DriveDock: View {
 
 private struct DockTabs: View {
     @Binding var selection: ShelfTab
-    let showAllNames: Bool
-    let showSelectedName: Bool
+    let showNames: Bool
+    var compact = false
     @Namespace private var indicator
     @State private var selectionTick = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    init(selection: Binding<ShelfTab>, showAllNames: Bool, showSelectedName: Bool = true) {
-        self._selection = selection
-        self.showAllNames = showAllNames
-        self.showSelectedName = showSelectedName
-    }
-
     var body: some View {
-        HStack(spacing: 2) {
+        HStack(spacing: compact ? 0 : 2) {
             ForEach(ShelfTab.allCases, id: \.self) { tab in
                 let active = tab == selection
-                let named = showAllNames || (active && showSelectedName)
                 Button {
                     guard !active else { return }
                     selection = tab
                     selectionTick.toggle()
                 } label: {
-                    HStack(spacing: 7) {
-                        Glyph(name: tab.art, size: 23)
-                        if named {
-                            Text(verbatim: tab.label).font(.subheadline.weight(.semibold))
-                                .fixedSize(horizontal: true, vertical: true)
+                    VStack(spacing: 2) {
+                        Glyph(name: tab.art, size: showNames ? 20 : 23)
+                        if showNames {
+                            Text(verbatim: tab.label).font(.caption2.weight(.semibold)).fixedSize()
                         }
                     }
-                    .padding(.horizontal, named ? 12 : 6).padding(.vertical, 6)
-                    .padding(.top, active ? 4 : 0)
-                    .frame(minWidth: active && !named ? 56 : 44, minHeight: 44)
+                    .padding(.horizontal, compact ? 3 : 5).padding(.vertical, 4)
+                    .padding(.top, compact ? 0 : 4)
+                    .frame(minWidth: compact ? 44 : 55, minHeight: showNames ? 50 : 44)
                     .foregroundStyle(active ? Color.actionLabel : .ink)
                     .background {
                         if active {
-                            IndexTabFace(color: .actionFill).padding(.vertical, 2).padding(.horizontal, 2)
-                                .matchedGeometryEffect(id: "tab", in: indicator)
+                            Group {
+                                if compact {
+                                    Capsule().fill(Color.actionFill)
+                                } else {
+                                    IndexTabFace(color: .actionFill)
+                                }
+                            }
+                            .matchedGeometryEffect(id: "tab", in: indicator)
                         }
                     }.contentShape(Rectangle())
                 }
@@ -695,8 +705,8 @@ private struct DockTabs: View {
                 .accessibilityShowsLargeContentViewer { Text(verbatim: tab.label) }
             }
         }
-        .padding(5)
-        .animation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.86), value: selection)
+        .padding(compact ? 4 : 5)
+        .animation(reduceMotion ? nil : .snappy(duration: 0.26), value: selection)
         .sensoryFeedback(.selection, trigger: selectionTick)
     }
 }

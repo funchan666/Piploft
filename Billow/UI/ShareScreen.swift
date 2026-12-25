@@ -6,7 +6,9 @@ struct ShareScreen: View {
     @EnvironmentObject var desk: Desk
     @EnvironmentObject var drive: Drive
     @Environment(\.dynamicTypeSize) var type
+    @Environment(\.horizontalSizeClass) private var horizontalSize
     @Environment(\.verticalSizeClass) private var verticalSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var root: Entry?
     @State private var rows: [Entry] = []
     @State private var unchecked: Set<String> = []
@@ -16,9 +18,9 @@ struct ShareScreen: View {
     @State private var target: Int64 = 0
     @State private var refresh = UUID()
     @State private var selectionTick = false
+    @State private var linkSaved = false
     @AppStorage("billow.grid") private var grid = false
-    var choices: [Entry] { rows.filter { !unchecked.contains($0.id) } }
-    var selectedBytes: String {
+    private func selectedBytes(_ choices: [Entry]) -> String {
         var seen = Set<String>()
         var bytes: Int64 = 0
         for row in choices {
@@ -31,15 +33,19 @@ struct ShareScreen: View {
         return formatBytes(bytes)
     }
     private var showsSaveBar: Bool { loaded && !rows.isEmpty }
-    private var inlineSaveBar: Bool { type.isAccessibilitySize || verticalSize == .compact }
 
     var body: some View {
-        VStack(spacing: 0) {
-            fileList
-            if showsSaveBar && !inlineSaveBar { saveBar }
+        let selection = showsSaveBar ? rows.filter { !unchecked.contains($0.id) } : []
+        GeometryReader { geometry in
+            let inline = type.isAccessibilitySize || verticalSize == .compact || geometry.size.height < 480
+            VStack(spacing: 0) {
+                fileList(selection, inline: inline)
+                if showsSaveBar && !inline { saveBar(selection, inline: false) }
+            }
         }
         .background { Color.paper.ignoresSafeArea(.container) }
         .sensoryFeedback(.selection, trigger: selectionTick)
+        .sensoryFeedback(.success, trigger: linkSaved)
         .task(id: refresh) {
             guard !loaded || problem != nil else { return }
             loading = true
@@ -80,8 +86,8 @@ struct ShareScreen: View {
         }
     }
 
-    private var fileList: some View {
-        Column(spacing: 14) {
+    private func fileList(_ selection: [Entry], inline: Bool) -> some View {
+        Column(spacing: 12) {
             PageHead(
                 title: root?.name ?? folder?.name ?? L("Shared files"),
                 backRowAction: L(drive.index.inbox.contains { $0.code == code } ? "View in inbox" : "Keep link"),
@@ -95,39 +101,14 @@ struct ShareScreen: View {
                 EmptyShelf(
                     "ShareLink", title: L("This folder is empty"),
                     detail: L("Go back to open another folder or share link."),
-                    actionTitle: L("Back")
+                    actionTitle: L("Back"), artwork: "FilesEmpty"
                 ) { desk.pop() }
             }
             if !rows.isEmpty {
-                let allSelected = rows.allSatisfy { !unchecked.contains($0.id) }
-                VStack(spacing: 0) {
-                    HStack(spacing: 8) {
-                        Button {
-                            if allSelected {
-                                unchecked = Set(rows.map(\.id))
-                            } else {
-                                unchecked.removeAll()
-                            }
-                            selectionTick.toggle()
-                        } label: {
-                            HStack(spacing: 8) {
-                                CheckField(selected: allSelected)
-                                Text(verbatim: L(allSelected ? "Deselect all" : "Select all"))
-                                    .font(.subheadline.weight(.semibold))
-                                    .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
-                            }.frame(minHeight: 44).contentShape(Rectangle())
-                        }.buttonStyle(BillowPress()).disabled(!loaded)
-                        Spacer()
-                        if !type.isAccessibilitySize {
-                            IconAction(glyph: grid ? "List" : "Grid", label: L(grid ? "List view" : "Grid view")) {
-                                grid.toggle()
-                            }
-                        }
-                    }
-                    Hairline()
-                }
+                selectionTools(selected: selection.count, inline: inline)
                 if grid && !type.isAccessibilitySize {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 142), spacing: 10)], spacing: 10) {
+                    let width: CGFloat = type >= .xxLarge ? 180 : 138
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: width), spacing: 12)], spacing: 16) {
                         ForEach(rows) { item in tile(item) }
                     }
                 } else {
@@ -140,15 +121,56 @@ struct ShareScreen: View {
                     }
                 }
             }
-            if showsSaveBar && inlineSaveBar { saveBar }
+            if showsSaveBar && inline { saveBar(selection, inline: true) }
         }
     }
 
-    private var saveBar: some View {
+    private func selectionTools(selected: Int, inline: Bool) -> some View {
+        let all = loaded ? selected == rows.count : rows.allSatisfy { !unchecked.contains($0.id) }
+        let title = L(all ? "Deselect all" : "Select all")
+        return HStack(spacing: 8) {
+            Button {
+                unchecked = all ? Set(rows.map(\.id)) : []
+                selectionTick.toggle()
+            } label: {
+                HStack(spacing: 10) {
+                    CheckField(selected: all)
+                    ZStack(alignment: .leading) {
+                        Text(verbatim: L("Deselect all")).opacity(all ? 1 : 0)
+                        Text(verbatim: L("Select all")).opacity(all ? 0 : 1)
+                    }
+                    .font(.subheadline.weight(.semibold)).multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                }.frame(minHeight: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(BillowPress()).disabled(!loaded)
+            .accessibilityLabel(Text(verbatim: title))
+            .accessibilityValue(Text(verbatim: loaded ? selectionCount(selected) : ""))
+            .foregroundStyle(loaded ? Color.brand : Color.secondaryInk)
+            .opacity(loaded ? 1 : 0.65)
+            Spacer(minLength: 0)
+            if inline && loaded && !type.isAccessibilitySize {
+                Text(verbatim: selectionCount(selected))
+                    .font(.subheadline.weight(.medium)).monospacedDigit().foregroundStyle(Color.secondaryInk)
+                    .fixedSize(horizontal: false, vertical: true).accessibilityHidden(true)
+            }
+            if !type.isAccessibilitySize {
+                IconAction(glyph: grid ? "List" : "Grid", label: L(grid ? "List view" : "Grid view"), color: .brand) {
+                    grid.toggle()
+                }
+            }
+        }
+        .overlay(alignment: .bottom) { Hairline().allowsHitTesting(false) }
+    }
+
+    private func saveBar(_ selection: [Entry], inline: Bool) -> some View {
         let destinationLayout = type.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 5))
             : AnyLayout(HStackLayout(spacing: 10))
-        return VStack(alignment: .leading, spacing: 6) {
+        let summary = totals(selection)
+        let save = saveButton(selection)
+        let destination = target == 0 ? L("My drive") : drive.inventory?.nodes[target]?.name ?? L("Destination")
+        return VStack(alignment: .leading, spacing: 0) {
             Button {
                 desk.panel = .destination(
                     FolderPickerRequest(title: L("Save to"), initial: target) { id in
@@ -160,84 +182,117 @@ struct ShareScreen: View {
                     Text(verbatim: L("Save to")).foregroundStyle(Color.secondaryInk).layoutPriority(1)
                     HStack(spacing: 8) {
                         Glyph(name: "Folder", size: 17).foregroundStyle(Color.brand)
-                        Text(verbatim: target == 0 ? L("My drive") : drive.inventory?.nodes[target]?.name ?? L("Destination"))
+                        Text(verbatim: destination)
                             .fontWeight(.semibold).lineLimit(type.isAccessibilitySize ? nil : 2).truncationMode(.middle)
+                            .fixedSize(horizontal: false, vertical: true)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                        Glyph(name: "Back", size: 12, forward: true).foregroundStyle(Color.secondaryInk)
+                        Glyph(name: "Back", size: 12, forward: true).foregroundStyle(Color.brand)
                     }
-                }.font(.subheadline).multilineTextAlignment(.leading).frame(minHeight: 44).contentShape(
-                    Rectangle())
-            }.buttonStyle(BillowPress())
+                }
+                .font(.subheadline).multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .padding(.vertical, 4).contentShape(Rectangle())
+            }
+            .buttonStyle(BillowPress())
+            .accessibilityLabel(Text(verbatim: L("Save to")))
+            .accessibilityValue(Text(verbatim: destination))
             Hairline()
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: 16) {
-                    totals.fixedSize(horizontal: true, vertical: true)
-                    Spacer(minLength: 0)
-                    saveButton.fixedSize(horizontal: true, vertical: false)
+                if (horizontalSize == .regular || inline) && !type.isAccessibilitySize {
+                    HStack(spacing: 16) {
+                        summary.fixedSize()
+                        Spacer(minLength: 0)
+                        save.fixedSize(horizontal: true, vertical: false)
+                    }
                 }
-                VStack(alignment: .leading, spacing: 8) {
-                    totals
-                    saveButton
+                VStack(alignment: .leading, spacing: 12) {
+                    summary
+                    save
                 }
             }
+            .padding(.top, 12)
         }
-        .padding(.horizontal, 16).padding(.top, 3).padding(.bottom, 12)
-        .frame(maxWidth: 680)
-        .controlGlass(in: RoundedRectangle(cornerRadius: 23))
-        .padding(.horizontal, inlineSaveBar ? 0 : 12).padding(.vertical, 6).protectedBar()
+        .padding(.horizontal, 16).padding(.bottom, 14)
+        .frame(maxWidth: 720)
+        .billowFrost(radius: 24)
+        .padding(.horizontal, inline ? 0 : 12).padding(.vertical, 6).protectedBar()
     }
 
     private func keepLink() {
         if drive.index.inbox.contains(where: { $0.code == code }) {
             desk.showLinkInbox()
         } else {
-            do { try drive.keepLink(code, sourceTitle: root?.name ?? folder?.name) } catch {
+            do {
+                if try drive.keepLink(code, sourceTitle: root?.name ?? folder?.name) {
+                    linkSaved.toggle()
+                    UIAccessibility.post(notification: .announcement, argument: L("Saved"))
+                }
+            } catch {
                 desk.notice = error.localizedDescription
             }
         }
     }
     private func tile(_ item: Entry) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .center) {
-                Button {
-                    open(item)
-                } label: {
-                    FileBadge(item: item).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
-                }
-                .buttonStyle(BillowPress()).accessibilityHidden(true)
-                Spacer(minLength: 0)
-                SelectionControl(selected: !unchecked.contains(item.id), name: item.name) { toggle(item) }
-            }
-            Button {
-                open(item)
-            } label: {
+        let selected = !unchecked.contains(item.id)
+        let outline = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        return ZStack(alignment: .topTrailing) {
+            Button { open(item) } label: {
                 VStack(alignment: .leading, spacing: 5) {
-                    Text(verbatim: item.name).font(.subheadline.weight(.semibold)).lineLimit(2, reservesSpace: true)
-                    Text(verbatim: item.displaySize).font(.caption).monospacedDigit().foregroundStyle(
-                        Color.secondaryInk)
-                }.frame(maxWidth: .infinity, minHeight: 46, alignment: .leading).multilineTextAlignment(.leading)
-                    .contentShape(Rectangle())
+                    FileBadge(item: item, gallery: true)
+                        .overlay {
+                            outline.strokeBorder(selected ? Color.brand.opacity(0.68) : Color.hairline,
+                                                 lineWidth: selected ? 1.5 : 1)
+                                .allowsHitTesting(false)
+                        }
+                        .padding(.bottom, 3)
+                    Text(verbatim: item.name).font(.subheadline.weight(.medium))
+                        .lineLimit(2, reservesSpace: true).truncationMode(.middle)
+                    Text(verbatim: item.displaySize).font(.caption).monospacedDigit()
+                        .foregroundStyle(Color.secondaryInk)
+                }
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, alignment: .leading).contentShape(outline)
             }.buttonStyle(BillowPress())
-        }.padding(12).background(Color.surface, in: RoundedRectangle(cornerRadius: 12))
-            .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Color.hairline).allowsHitTesting(false) }
+            SelectionControl(selected: selected, name: item.name) { toggle(item) }
+                .background(Color.surface.clipShape(RoundedRectangle(cornerRadius: 8)).padding(8))
+                .padding(.top, 1).padding(.trailing, 1)
+        }
     }
-    private var totals: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(verbatim: L("Selected") + " " + choices.count.formatted(.number.locale(appLocale)) + " · " + selectedBytes)
-                .font(.subheadline.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
+    private func selectionCount(_ selected: Int) -> String {
+        let count = selected.formatted(.number.locale(appLocale))
+        let total = rows.count.formatted(.number.locale(appLocale))
+        return L("Selected") + " " + count + " / " + total
+    }
+    private func totals(_ selection: [Entry]) -> some View {
+        let count = Text(verbatim: selectionCount(selection.count))
+            .font(.subheadline.weight(.semibold))
+            .contentTransition(reduceMotion ? .identity : .numericText(value: Double(selection.count)))
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: selection.count)
+        let size = Text(verbatim: selectedBytes(selection)).font(.subheadline.weight(.medium))
+        return VStack(alignment: .leading, spacing: 5) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) {
+                    count.fixedSize()
+                    Spacer(minLength: 0)
+                    size.fixedSize()
+                }
+                VStack(alignment: .leading, spacing: 4) { count; size }
+            }
             Text(verbatim: L("Available") + " · " + drive.availableSpaceLabel)
                 .font(.caption).foregroundStyle(Color.secondaryInk)
-        }.monospacedDigit()
+        }
+        .monospacedDigit().fixedSize(horizontal: false, vertical: true)
+        .accessibilityElement(children: .combine)
     }
-    private var saveButton: some View {
+    private func saveButton(_ captured: [Entry]) -> some View {
         Button(L("Save selection")) {
-            let captured = choices
-            let whole = loaded && captured.count == rows.count && root?.kind == .folder ? root : nil
+            guard loaded, !loading, !captured.isEmpty, !desk.busy else { return }
+            let whole = captured.count == rows.count && root?.kind == .folder ? root : nil
             desk.beginSave(captured, parent: target, completeFolder: whole) { confirmed in
-                for row in captured where confirmed[row.id] != nil { unchecked.insert(row.id) }
+                unchecked.formUnion(captured.lazy.map(\.id).filter { confirmed[$0] != nil })
                 return false
             }
-        }.buttonStyle(BillowButton(primary: true)).disabled(choices.isEmpty || problem != nil || loading)
+        }.buttonStyle(BillowButton(primary: true)).disabled(captured.isEmpty || problem != nil || loading || desk.busy)
     }
     func toggle(_ entry: Entry) {
         if !unchecked.insert(entry.id).inserted { unchecked.remove(entry.id) }
