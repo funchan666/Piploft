@@ -384,9 +384,23 @@ struct DeskSurface: View {
     @State private var dockHeight: CGFloat = 0
     @Environment(\.scenePhase) private var phase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var viewingShare: Bool {
+        switch desk.currentPage {
+        case .launch, .share: return true
+        default: return false
+        }
+    }
     private var rewardUnit: String? {
-        guard phase == .active, case .note(let note) = desk.panel, note.rewardBytes == drive.quota.reward else { return nil }
-        return ads.preloadUnit(5)
+        guard phase == .active, desk.media == nil else { return nil }
+        switch desk.panel {
+        case .note(let note) where note.rewardBytes == drive.quota.reward:
+            return ads.mayReward ? ads.preloadUnit(5) : nil
+        case nil where viewingShare:
+            // Start before the first tap, independently of the storage reward quota.
+            return ads.preloadUnit(5)
+        default:
+            return nil
+        }
     }
     private var workspace: some View {
         ZStack {
@@ -453,6 +467,10 @@ struct DeskSurface: View {
             .task(id: rewardUnit) {
                 if rewardUnit != nil { await ads.maintainReward() }
             }
+            .task(id: viewingShare) {
+                // An incoming link can interrupt cold-launch consent setup.
+                if viewingShare { await desk.prepareConsent(retry: true) }
+            }
             .simultaneousGesture(DragGesture(minimumDistance: 8).onChanged { _ in desk.interacted() })
             .onChange(of: identity.working) { _, working in
                 if !working {
@@ -472,7 +490,12 @@ struct DeskSurface: View {
                     Task { await desk.prepareConsent() }
                 } else { desk.interacted() }
             }
-            .onChange(of: desk.busy) { _, busy in if !busy { desk.checkGuide() } }
+            .onChange(of: desk.busy) { _, busy in
+                if !busy {
+                    desk.checkGuide()
+                    if viewingShare && desk.panel == nil { Task { await desk.prepareConsent() } }
+                }
+            }
             .onChange(of: drive.member) { _, _ in desk.membershipChanged() }
             .onChange(of: shop.suppressesAds) { _, _ in desk.membershipChanged() }
             .onChange(of: shop.checkingAdEligibility) { _, _ in desk.membershipChanged() }

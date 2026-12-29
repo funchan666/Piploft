@@ -23,7 +23,7 @@ struct PanelHost: View {
         ZStack {
             switch panel {
             case .welcome: WelcomeScreen()
-            case .adGuide(let before): AdFreeGuide(beforeAd: before)
+            case .adGuide(let before, _): AdFreeGuide(beforeAd: before)
             case .web(let title, let url, let privacyPolicy, let back):
                 WebPage(title: title, url: url, back: back)
                     .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -243,7 +243,14 @@ private struct PreviewOfferView: View {
     @EnvironmentObject private var drive: Drive
     @EnvironmentObject private var shop: Subscriptions
     @Environment(\.scenePhase) private var phase
-    @State private var readyUnit: String?
+    @State private var availability: Advertising.PreviewAvailability = .loading
+    @State private var displayedUnit: String?
+    @State private var retry = 0
+
+    private struct RequestKey: Equatable {
+        let unit: String?
+        let retry: Int
+    }
 
     private var unit: String? {
         guard offer.canReward, phase == .active, drive.member == false, !shop.suppressesAds,
@@ -264,29 +271,50 @@ private struct PreviewOfferView: View {
                 .font(.subheadline).foregroundStyle(Color.secondaryInk).fixedSize(horizontal: false, vertical: true)
             Button(action: offer.upgrade) { Text(verbatim: L("Get Plus")) }
                 .buttonStyle(BillowButton(primary: true))
-            if let unit, readyUnit == unit {
-                Button(action: offer.watch) { Text(verbatim: L("Watch ad to preview once")) }
-                    .buttonStyle(BillowButton())
+            if let unit {
+                switch displayedUnit == unit ? availability : .loading {
+                case .loading:
+                    watchButton(loading: true)
+                case .ready:
+                    watchButton(loading: false)
+                case .retry:
+                    VStack(spacing: 4) {
+                        Text(verbatim: L("The ad couldn’t be shown. Try again."))
+                            .font(.footnote).foregroundStyle(Color.secondaryInk)
+                        TextAction(L("Retry")) { retry += 1 }
+                    }.frame(maxWidth: .infinity)
+                case .unavailable:
+                    EmptyView()
+                }
             }
             TextAction(L("Save to my drive"), offer.save).frame(maxWidth: .infinity)
         }
-        .task(id: unit) {
-            readyUnit = nil
-            guard let unit else { return }
-            // A swipe into a gated file may still be dismissing the previous player.
-            for _ in 0..<10 {
-                if ads.presenter?() != nil { break }
-                do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
+        .task(id: RequestKey(unit: unit, retry: retry)) {
+            displayedUnit = nil
+            guard let unit else {
+                if offer.canReward { ads.traceBlocked(at: .sharePreview, type: 5, fallback: "inactive_scene") }
+                return
             }
             while !Task.isCancelled, self.unit == unit {
-                guard await ads.preparePreviewReward(), !Task.isCancelled else { return }
-                readyUnit = unit
-                guard let expiry = ads.previewExpiry(for: unit) else { readyUnit = nil; return }
+                availability = .loading
+                let result = await ads.preparePreviewReward(for: unit)
+                guard !Task.isCancelled, self.unit == unit else { return }
+                displayedUnit = unit
+                availability = result
+                guard case .ready(let expiry) = result else { return }
+                ads.trace("watch_available", at: .sharePreview, type: 5)
                 do { try await Task.sleep(until: expiry, clock: .continuous) } catch { return }
-                readyUnit = nil
             }
         }
         .accessibilityAction(.escape) { desk.panel = nil }
+    }
+
+    private func watchButton(loading: Bool) -> some View {
+        Button(action: offer.watch) { Text(verbatim: L("Watch ad to preview once")) }
+            .buttonStyle(BillowButton(isLoading: loading))
+            .disabled(loading || desk.busy)
+            .accessibilityIdentifier("share.watchAdToPreview")
+            .accessibilityValue(Text(verbatim: loading ? L("Loading…") : ""))
     }
 }
 
