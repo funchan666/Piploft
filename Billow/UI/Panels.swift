@@ -23,7 +23,7 @@ struct PanelHost: View {
         ZStack {
             switch panel {
             case .welcome: WelcomeScreen()
-            case .adGuide(let before, _): AdFreeGuide(beforeAd: before)
+            case .adGuide: AdFreeGuide()
             case .web(let title, let url, let privacyPolicy, let back):
                 WebPage(title: title, url: url, back: back)
                     .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -335,7 +335,6 @@ private struct PreviewOfferView: View {
 }
 
 private struct AdFreeGuide: View {
-    let beforeAd: Bool
     @EnvironmentObject private var desk: Desk
     @Environment(\.scenePhase) private var phase
     @Environment(\.dynamicTypeSize) private var type
@@ -354,12 +353,6 @@ private struct AdFreeGuide: View {
             VStack(spacing: 0) {
                 HStack(spacing: 8) {
                     Spacer(minLength: 0)
-                    if beforeAd && remaining == 0 {
-                        Text(verbatim: L("Continue with an ad"))
-                            .font(.footnote.weight(.medium)).foregroundStyle(.white)
-                            .shadow(color: .black.opacity(0.45), radius: 2, y: 1)
-                            .accessibilityHidden(true)
-                    }
                     close
                 }
                 .padding(.top, 5).padding(.leading, max(20, margin.leading))
@@ -443,7 +436,7 @@ private struct AdFreeGuide: View {
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: remaining)
         }
         .buttonStyle(BillowPress()).disabled(remaining > 0)
-        .accessibilityLabel(Text(verbatim: L(beforeAd ? "Continue with an ad" : "Close")))
+        .accessibilityLabel(Text(verbatim: L("Close")))
         .accessibilityValue(Text(verbatim: remaining == 0 ? "" : String(remaining)))
     }
 }

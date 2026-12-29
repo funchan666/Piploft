@@ -167,7 +167,7 @@ final class Advertising: NSObject, ObservableObject, FullScreenContentDelegate {
         else { return nil }
         return Slot(unit: unit, interval: interval(row["displayInterval"]), hourly: Wire.quotaCount(row["maxHourlyImps"]) ?? 0)
     }
-    // Frequency limits apply across accounts and unit rotations. The second-ad guide is per account.
+    // Frequency limits apply across accounts and unit rotations.
     private func historyKey(_ type: Int) -> String {
         let mode = appID == Self.demoApp ? "demo" : "production"
         return Settings.namespace + ".ad." + mode + "." + String(type)
@@ -211,12 +211,13 @@ final class Advertising: NSObject, ObservableObject, FullScreenContentDelegate {
         UserDefaults.standard.set(count + 1, forKey: key + ".count")
     }
 
-    // The delivery cap spans all placements and accounts. The two guides belong to the signed-in user.
+    // The delivery cap spans all placements and accounts. Guide history is per account.
     private var deliveryKey: String { historyKey(3) + ".delivered" }
     private var watchedKey: String { dailyKey + ".watched" }
     private var postGuideKey: String { dailyKey + ".postGuide" }
 
-    private func showedSecondGuide(on day: Date) -> Bool {
+    // Honor a guide already seen today before updating from an older build.
+    private func showedLegacyGuide(on day: Date) -> Bool {
         guard let date = UserDefaults.standard.object(forKey: dailyKey + ".guide") as? Date else { return false }
         return Calendar.current.isDate(date, inSameDayAs: day)
     }
@@ -225,7 +226,7 @@ final class Advertising: NSObject, ObservableObject, FullScreenContentDelegate {
         let defaults = UserDefaults.standard
         let last = defaults.object(forKey: postGuideKey) as? Date ?? .distantPast
         return dailyCount(watchedKey, now: now) >= 3 && defaults.integer(forKey: postGuideKey + ".total") < 3
-            && now.timeIntervalSince(last) >= 72 * 3600 && !showedSecondGuide(on: now)
+            && now.timeIntervalSince(last) >= 72 * 3600 && !showedLegacyGuide(on: now)
     }
 
     func claimPostGuide() -> Bool {
@@ -249,15 +250,6 @@ final class Advertising: NSObject, ObservableObject, FullScreenContentDelegate {
         if type == 3, dailyCount(deliveryKey, now: now) >= 6 { return false }
         if seconds > 0, let last, now.timeIntervalSince(last) < seconds { return false }
         return slot.hourly == 0 || Int64(history(type, unit: slot.unit, now: now).count) < slot.hourly
-    }
-    func claimSecondGuide() -> Bool {
-        let defaults = UserDefaults.standard
-        let now = Date()
-        let lastPost = defaults.object(forKey: postGuideKey) as? Date ?? .distantPast
-        guard verifiedFreeUser, !busy, !Calendar.current.isDate(lastPost, inSameDayAs: now),
-              dailyCount(dailyKey, now: now) == 1, !showedSecondGuide(on: now) else { return false }
-        defaults.set(now, forKey: dailyKey + ".guide")
-        return true
     }
     private var impressionUnit: String?
     private(set) var openImpressions = 0
@@ -572,7 +564,7 @@ final class Advertising: NSObject, ObservableObject, FullScreenContentDelegate {
         try drive.api.check()
         return earned
     }
-    func interstitialReady(at point: Placement) -> Bool {
+    private func interstitialReady(at point: Placement) -> Bool {
         guard !busy, UIApplication.shared.applicationState == .active,
               let placement = eligibleSlot(3), due(3, placement) else {
             traceBlocked(at: point, type: 3, fallback: "frequency_cap")
@@ -666,10 +658,7 @@ final class Advertising: NSObject, ObservableObject, FullScreenContentDelegate {
         let key = historyKey(type)
         defaults.set(history(type, unit: unit, now: now) + [now.timeIntervalSince1970], forKey: key)
         defaults.set(now, forKey: key + ".last")
-        if type == 3 {
-            increment(deliveryKey, now: now)
-            increment(dailyKey, now: now)
-        }
+        if type == 3 { increment(deliveryKey, now: now) }
     }
     func adDidDismissFullScreenContent(_ ad: FullScreenPresentingAd) {
         guard activeAd === ad else { return }

@@ -4,6 +4,55 @@ import OSLog
 import StoreKit
 import SwiftUI
 
+// StoreKit can describe the same weekly plan as either seven days or one week.
+struct BillingCycle: Equatable {
+    let unit: Calendar.Component
+    let count: Int
+
+    private init(_ unit: Calendar.Component, _ count: Int) {
+        if unit == .day && count.isMultiple(of: 7) {
+            self.unit = .weekOfYear
+            self.count = count / 7
+        } else {
+            self.unit = unit
+            self.count = count
+        }
+    }
+
+    init?(_ period: Product.SubscriptionPeriod) {
+        guard period.value > 0 else { return nil }
+        switch period.unit {
+        case .day: self.init(.day, period.value)
+        case .week: self.init(.weekOfYear, period.value)
+        case .month: self.init(.month, period.value)
+        case .year: self.init(.year, period.value)
+        @unknown default: return nil
+        }
+    }
+
+    init?(_ period: SKProductSubscriptionPeriod) {
+        guard period.numberOfUnits > 0 else { return nil }
+        switch period.unit {
+        case .day: self.init(.day, period.numberOfUnits)
+        case .week: self.init(.weekOfYear, period.numberOfUnits)
+        case .month: self.init(.month, period.numberOfUnits)
+        case .year: self.init(.year, period.numberOfUnits)
+        @unknown default: return nil
+        }
+    }
+
+    static let monthly = BillingCycle(.month, 1)
+    static let yearly = BillingCycle(.year, 1)
+}
+
+extension Product {
+    var billingCycle: BillingCycle? {
+        guard let subscription else { return nil }
+        return BillingCycle(subscription.subscriptionPeriod)
+    }
+}
+
+// The raw values are historical Info.plist keys. Only StoreKit defines the billing period.
 enum Term: String, CaseIterable, Identifiable {
     case month, year
     var id: String { rawValue }
@@ -11,14 +60,16 @@ enum Term: String, CaseIterable, Identifiable {
     func accepts(_ product: Product) -> Bool {
         guard product.id == productID, product.type == .autoRenewable, product.price > 0,
             let subscription = product.subscription else { return false }
-        let period = subscription.subscriptionPeriod
-        return !subscription.subscriptionGroupID.isEmpty && period.value == 1
-            && period.unit == (self == .month ? .month : .year)
+        return !subscription.subscriptionGroupID.isEmpty && product.billingCycle != nil
+    }
+
+    static func monthly(in products: [Term: Product]) -> Term? {
+        allCases.first { products[$0]?.billingCycle == .monthly }
     }
 
     // Eligibility is group-wide. It does not prove this SKU has the advertised offer.
     static func trialPrice(for product: Product?) async -> String? {
-        guard let product, Term.month.accepts(product), let info = product.subscription,
+        guard let product, product.billingCycle == .monthly, let info = product.subscription,
               let offer = info.introductoryOffer, offer.paymentMode == .freeTrial, offer.price == 0,
               offer.period.unit == .day, offer.period.value == 3, offer.periodCount == 1,
               await info.isEligibleForIntroOffer else { return nil }
@@ -47,7 +98,6 @@ enum Term: String, CaseIterable, Identifiable {
             log.notice("Apple catalog: \(product.id, privacy: .public), type \(product.type.rawValue, privacy: .public), period \(period, privacy: .public)")
             if term.accepts(product) { products[term] = product }
         }
-        guard Set(products.values.compactMap { $0.subscription?.subscriptionGroupID }).count <= 1 else { throw Issue.setup }
         return products
     }
 }
@@ -620,6 +670,7 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
                                storefront: String?, expectingTrial: Bool) async throws {
         let catalog = try await Term.loadProducts()
         guard let latest = catalog[term], latest.id == displayed.id,
+              latest.billingCycle == displayed.billingCycle,
               latest.subscription?.subscriptionGroupID == displayed.subscription?.subscriptionGroupID,
               latest.price == displayed.price, latest.displayPrice == displayed.displayPrice,
               latest.priceFormatStyle.currencyCode == displayed.priceFormatStyle.currencyCode else {
@@ -635,7 +686,7 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
             throw Issue("The trial offer changed. Review the updated plans.")
         }
         if expectingTrial {
-            guard term == .month, let intro = payment.introductoryPrice,
+            guard latest.billingCycle == .monthly, let intro = payment.introductoryPrice,
                   intro.paymentMode == .freeTrial, intro.price.decimalValue == 0, intro.numberOfPeriods == 1,
                   intro.subscriptionPeriod.unit == .day, intro.subscriptionPeriod.numberOfUnits == 3 else {
                 throw Issue("The trial offer changed. Review the updated plans.")
@@ -656,17 +707,17 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
             await startupRecovery?.value
             try drive.api.check()
             guard observing else { return }
-            guard let id = term.productID, let usd = Settings.value(term.rawValue + "USD"),
+            guard let id = term.productID, let configuredUSD = Settings.value(term.rawValue + "USD"),
                 let package = Settings.value("package"),
-                Decimal(string: usd, locale: Locale(identifier: "en_US_POSIX")) != nil
+                Decimal(string: configuredUSD, locale: Locale(identifier: "en_US_POSIX")) != nil
             else { throw Issue.setup }
             guard SKPaymentQueue.canMakePayments() else { throw Issue("Purchases are unavailable on this device.") }
             guard term.accepts(product) else { throw Issue("This subscription is unavailable in your store. Try again.") }
             if await processExistingPayment(for: id) { return }
             stage = "Apple product"
             let paymentProduct = try await StoreProductRequest(id).load()
-            guard let period = paymentProduct.subscriptionPeriod, period.numberOfUnits == 1,
-                  period.unit == (term == .month ? .month : .year),
+            guard paymentProduct.productIdentifier == id, let period = paymentProduct.subscriptionPeriod,
+                  let cycle = BillingCycle(period), cycle == product.billingCycle,
                   paymentProduct.subscriptionGroupIdentifier == product.subscription?.subscriptionGroupID,
                   paymentProduct.price.decimalValue == product.price,
                   paymentProduct.priceLocale.currency?.identifier == product.priceFormatStyle.currencyCode else {
@@ -712,6 +763,9 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
                 throw Issue("Your current Apple subscription could not be confirmed.")
             }
             stage = "create order"
+            // The order API expects USD cents even on non-US storefronts.
+            let usd = product.priceFormatStyle.currencyCode == "USD"
+                ? NSDecimalNumber(decimal: product.price * 100).stringValue : configuredUSD
             let raw = try await drive.api.call(
                 "/app-api/flow/rights-order/buy", "POST",
                 body: [

@@ -83,7 +83,7 @@ enum Panel {
     case welcome
     case deleteAccount(sessionID: UUID)
     case note(Note)
-    case adGuide(beforeAd: Bool, placement: Advertising.Placement)
+    case adGuide(placement: Advertising.Placement)
     case preview(PreviewOffer)
     case destination(FolderPickerRequest)
     case name(String, String, prompt: String? = nil, allowsEmpty: Bool = false, lockExtension: Bool = false, returnTo: FolderPickerRequest? = nil, (String) -> Void)
@@ -526,44 +526,17 @@ final class Desk: ObservableObject {
         }
         if canShowGuide && ads.claimPostGuide() {
             ads.trace("post_guide", at: placement)
-            panel = .adGuide(beforeAd: false, placement: placement)
+            panel = .adGuide(placement: placement)
             return
         }
-        guard allowInterstitial, !transferBusy, !drive.writing, shop.pendingMessage == nil,
-              ads.interstitialReady(at: placement) else { resumeContent(); return }
-        if ads.claimSecondGuide() {
-            ads.trace("pre_guide", at: placement)
-            panel = .adGuide(beforeAd: true, placement: placement)
-        } else {
-            showInterstitial(at: placement, checkPostGuide: true)
-        }
-    }
-
-    func finishAdGuide(upgrade: Bool) {
-        guard case .adGuide(let beforeAd, let placement) = panel else { return }
-        ads.trace(upgrade ? "guide_upgrade" : "guide_close", at: placement)
-        panel = nil
-        if upgrade && drive.api.active && drive.member != true && !shop.busy {
-            openPlans { [weak self] in self?.resumeContent() }
-        } else if beforeAd && !upgrade {
-            showInterstitial(at: placement)
-        } else {
+        guard allowInterstitial, !transferBusy, !drive.writing, shop.pendingMessage == nil else {
             resumeContent()
-        }
-    }
-
-    private func showInterstitial(at placement: Advertising.Placement, checkPostGuide: Bool = false) {
-        guard afterInterstitial != nil else { return }
-        guard drive.api.active, identity?.incoming == nil, panel == nil, media == nil, currentPage != .plans else {
-            afterInterstitial = nil
             return
         }
-        let page = currentPage
-        let origin = tab
         let generation = launchID
         ads.presentInterstitial(at: placement) { [weak self] in
             guard let self, self.afterInterstitial != nil else { return }
-            guard checkPostGuide, self.ads.postGuideDue() else { self.resumeContent(); return }
+            guard self.ads.postGuideDue() else { self.resumeContent(); return }
             // Some adapters dismiss before UIKit detaches their controller. Do not
             // consume a guide impression while it is covered or in a subsequent task.
             Task { @MainActor [weak self] in
@@ -573,7 +546,7 @@ final class Desk: ObservableObject {
                           self.currentPage == page, self.panel == nil, self.media == nil else { break }
                     if self.canShowGuide, self.ads.claimPostGuide() {
                         self.ads.trace("post_guide", at: placement)
-                        self.panel = .adGuide(beforeAd: false, placement: placement)
+                        self.panel = .adGuide(placement: placement)
                         return
                     }
                     do { try await Task.sleep(for: .milliseconds(60)) } catch { break }
@@ -582,6 +555,18 @@ final class Desk: ObservableObject {
             }
         }
     }
+
+    func finishAdGuide(upgrade: Bool) {
+        guard case .adGuide(let placement) = panel else { return }
+        ads.trace(upgrade ? "guide_upgrade" : "guide_close", at: placement)
+        panel = nil
+        if upgrade && drive.api.active && drive.member != true && !shop.busy {
+            openPlans { [weak self] in self?.resumeContent() }
+        } else {
+            resumeContent()
+        }
+    }
+
     private func resumeContent() {
         guard afterInterstitial != nil else { return }
         guard UIApplication.shared.applicationState == .active else { waitingForForeground = true; return }
@@ -636,7 +621,7 @@ final class Desk: ObservableObject {
         // Do not follow the guide with an automatic fallback paywall.
         UserDefaults.standard.set(today, forKey: scope + ".offerDay")
         ads.trace("cold_guide", at: .appOpen)
-        panel = .adGuide(beforeAd: false, placement: .appOpen)
+        panel = .adGuide(placement: .appOpen)
     }
     func finishWelcome(viewPlans: Bool) {
         awaitingWelcome = false

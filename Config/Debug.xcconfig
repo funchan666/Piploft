@@ -1,4 +1,2 @@
-#include "Production.xcconfig"
-// Use the local install identifier without changing the Billow API package or StoreKit products.
-PRODUCT_BUNDLE_IDENTIFIER = im.seex.lobo
+#include "Testing.xcconfig"
 #include? "Debug.local.xcconfig"
