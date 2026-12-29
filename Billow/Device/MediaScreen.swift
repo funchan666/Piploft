@@ -1,4 +1,5 @@
 import AVKit
+import ImageIO
 import QuickLook
 import SwiftUI
 
@@ -320,6 +321,78 @@ private final class FileSwipe: NSObject, UIGestureRecognizerDelegate {
     }
 }
 
+// Quick Look can render in another process and never deliver pans to its host.
+// Keep local touch handling for still-image queues, not animated or large originals.
+private struct PhotoPage: UIViewRepresentable {
+    let image: UIImage
+    let step: (Int) -> Void
+
+    static func load(_ file: URL) async -> UIImage? {
+        await Task.detached(priority: .userInitiated) { () -> UIImage? in
+            guard let source = CGImageSourceCreateWithURL(file as CFURL, nil),
+                  CGImageSourceGetCount(source) == 1,
+                  let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+                  let width = properties[kCGImagePropertyPixelWidth] as? Int,
+                  let height = properties[kCGImagePropertyPixelHeight] as? Int,
+                  width > 0, height > 0, width <= 16_000_000 / height else { return nil }
+            return UIImage(contentsOfFile: file.path)?.preparingForDisplay()
+        }.value
+    }
+
+    final class ZoomView: UIScrollView, UIScrollViewDelegate {
+        let photo = UIImageView()
+        var swipe: FileSwipe?
+        private var viewport = CGSize.zero
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            guard viewport != bounds.size, !bounds.isEmpty, let size = photo.image?.size else { return }
+            viewport = bounds.size
+            zoomScale = 1
+            let fit = min(viewport.width / size.width, viewport.height / size.height)
+            photo.frame = CGRect(x: 0, y: 0, width: size.width * fit, height: size.height * fit)
+            contentSize = photo.bounds.size
+            scrollViewDidZoom(self)
+        }
+
+        func viewForZooming(in scrollView: UIScrollView) -> UIView? { photo }
+        func scrollViewDidZoom(_ scrollView: UIScrollView) {
+            photo.center = CGPoint(x: max(bounds.width, contentSize.width) / 2,
+                                   y: max(bounds.height, contentSize.height) / 2)
+        }
+
+        @objc func doubleTap(_ tap: UITapGestureRecognizer) {
+            if zoomScale > 1 {
+                setZoomScale(1, animated: true)
+            } else {
+                let p = tap.location(in: photo)
+                zoom(to: CGRect(x: p.x - bounds.width / 4, y: p.y - bounds.height / 4,
+                                width: bounds.width / 2, height: bounds.height / 2), animated: true)
+            }
+        }
+    }
+
+    func makeUIView(context: Context) -> ZoomView {
+        let view = ZoomView()
+        view.backgroundColor = .black
+        view.contentInsetAdjustmentBehavior = .never
+        view.showsVerticalScrollIndicator = false
+        view.showsHorizontalScrollIndicator = false
+        view.maximumZoomScale = 5
+        view.delegate = view
+        view.photo.image = image
+        view.addSubview(view.photo)
+        let swipe = FileSwipe(vertical: false, rightToLeft: context.environment.layoutDirection == .rightToLeft, move: step)
+        swipe.install(on: view)
+        view.swipe = swipe
+        let tap = UITapGestureRecognizer(target: view, action: #selector(ZoomView.doubleTap(_:)))
+        tap.numberOfTapsRequired = 2
+        view.addGestureRecognizer(tap)
+        return view
+    }
+    func updateUIView(_ view: ZoomView, context: Context) {}
+}
+
 struct QuickPreview: UIViewControllerRepresentable {
     let url: URL
     let step: ((Int) -> Void)?
@@ -380,6 +453,7 @@ struct MediaScreen: View {
     @Environment(\.dynamicTypeSize) private var type
     @Environment(\.verticalSizeClass) private var verticalSize
     @State private var local: URL?
+    @State private var photo: UIImage?
     @State private var problem: String?
     @State private var unsupported = false
     @State private var progress: Double?
@@ -402,7 +476,13 @@ struct MediaScreen: View {
             if route.item.isAudio {
                 AudioPreview(route: route, drive: drive)
             } else if let local {
-                QuickPreview(url: local, step: route.queueIndex == nil ? nil : step)
+                Group {
+                    if let photo {
+                        PhotoPage(image: photo, step: step)
+                    } else {
+                        QuickPreview(url: local, step: route.queueIndex == nil ? nil : step)
+                    }
+                }
                     .onAppear { desk.imageDisplayed(route) }
                     .ignoresSafeArea(.container, edges: .bottom)
                     .overlay(alignment: .bottom) {
@@ -454,6 +534,14 @@ struct MediaScreen: View {
                         unsupported = true
                         throw Issue("This file format cannot be previewed.")
                     }
+                    if route.queueIndex != nil, route.item.kind == .image,
+                       ["jpg", "jpeg", "png", "heic", "heif", "webp"].contains(file.pathExtension.lowercased()) {
+                        let loaded = await PhotoPage.load(file)
+                        try Task.checkCancellation()
+                        try drive.api.check()
+                        guard desk.media?.id == route.id else { throw CancellationError() }
+                        photo = loaded
+                    }
                     local = file
                 } catch {
                     if !route.url.isFileURL { try? FileManager.default.removeItem(at: file) }
@@ -466,6 +554,7 @@ struct MediaScreen: View {
         .onDisappear {
             guard desk.media?.id != route.id else { return }
             if !route.url.isFileURL, let local { try? FileManager.default.removeItem(at: local) }
+            photo = nil
             local = nil
         }
         .accessibilityScrollAction { edge in

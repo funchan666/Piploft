@@ -1272,11 +1272,10 @@ struct Column<Content: View, Header: View>: View {
             let bottom = max(20, dockClearance)
             VStack(spacing: 0) {
                 if pinned, let header {
+                    // The header sits outside the scroll view and shares its page backdrop.
                     header.frame(maxWidth: width)
                         .padding(.leading, leading).padding(.trailing, trailing)
                         .padding(.vertical, 8).protectedBar(atTop: true)
-                        .background(.bar, ignoresSafeAreaEdges: .top)
-                        .overlay(alignment: .bottom) { Hairline() }
                 }
                 ScrollView {
                     VStack(alignment: .leading, spacing: spacing) {

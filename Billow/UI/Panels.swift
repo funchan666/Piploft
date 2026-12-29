@@ -277,7 +277,7 @@ private struct PreviewOfferView: View {
             Button(action: offer.upgrade) { Text(verbatim: L("Get Plus")) }
                 .buttonStyle(BillowButton(primary: true))
             if awaitingConsent {
-                watchButton(loading: true)
+                watchButton(loading: ads.busy)
             } else if let unit {
                 switch displayedUnit == unit ? availability : .loading {
                 case .loading:
@@ -286,9 +286,9 @@ private struct PreviewOfferView: View {
                     watchButton(loading: false)
                 case .retry:
                     VStack(spacing: 4) {
+                        watchButton(loading: false, retryLoad: true)
                         Text(verbatim: L("The ad couldn’t be shown. Try again."))
                             .font(.footnote).foregroundStyle(Color.secondaryInk)
-                        TextAction(L("Retry")) { retry += 1 }
                     }.frame(maxWidth: .infinity)
                 case .unavailable:
                     EmptyView()
@@ -323,8 +323,10 @@ private struct PreviewOfferView: View {
         .accessibilityAction(.escape) { desk.panel = nil }
     }
 
-    private func watchButton(loading: Bool) -> some View {
-        Button(action: offer.watch) { Text(verbatim: L("Watch ad to preview once")) }
+    private func watchButton(loading: Bool, retryLoad: Bool = false) -> some View {
+        Button {
+            if retryLoad { retry += 1 } else { offer.watch() }
+        } label: { Text(verbatim: L("Watch ad to preview once")) }
             .buttonStyle(BillowButton(isLoading: loading))
             .disabled(loading || desk.busy)
             .accessibilityIdentifier("share.watchAdToPreview")
@@ -366,7 +368,7 @@ private struct AdFreeGuide: View {
                     VStack(spacing: 0) {
                         Spacer(minLength: 12)
                         Image(decorative: "AdFreeHeroGlass").resizable().scaledToFit()
-                            .frame(maxWidth: width, maxHeight: width).accessibilityHidden(true)
+                            .frame(maxWidth: width).accessibilityHidden(true)
                         Text(verbatim: L("Ad-free")).font(.system(size: titleSize, weight: .bold))
                             .tracking(-0.4).foregroundStyle(Color(billowRGB: 0x161922))
                             .accessibilityAddTraits(.isHeader).padding(.top, small ? 12 : 24)
@@ -376,7 +378,7 @@ private struct AdFreeGuide: View {
                             .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 4).padding(.top, 12)
                         Spacer(minLength: 32)
                         upgradeButton
-                        .protectedBar().padding(.bottom, small ? 16 : 42)
+                            .protectedBar().padding(.bottom, small ? 16 : 42)
                     }
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: 470, minHeight: max(0, proxy.size.height - 49))
@@ -435,7 +437,7 @@ private struct AdFreeGuide: View {
             Text(verbatim: remaining == 0 ? "×" : String(format: "%02d", remaining))
                 .font(.system(size: remaining == 0 ? 21 : 13.5, weight: .medium)).monospacedDigit()
                 .foregroundStyle(.white).frame(minWidth: 52, minHeight: 30)
-                .background(Color(billowRGB: 0x162252).opacity(opaque ? 1 : 0.52), in: Capsule())
+                .background(Color(billowRGB: 0x162252).opacity(opaque ? 1 : 0.42), in: Capsule())
                 .frame(minHeight: 44).contentShape(Rectangle())
                 .contentTransition(reduceMotion ? .identity : .numericText(countsDown: true))
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: remaining)

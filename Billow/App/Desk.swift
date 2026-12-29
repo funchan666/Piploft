@@ -141,6 +141,10 @@ final class Desk: ObservableObject {
     private var launchID = UUID()
     private var backgrounded = false
     private var eligibleForOpen = false
+    // WorkspaceRoot is recreated on account changes. Only the first workspace
+    // in this process owns a cold opening, independent of the calendar day.
+    private static var firstWorkspace = true
+    private var coldGuidePending = false
     private var awaitingWelcome = true
     @Published var transferBusy = false
     private var activation = UUID()
@@ -294,6 +298,7 @@ final class Desk: ObservableObject {
         guard !starting && !started else { return }
         self.identity = identity
         starting = true
+        ads.hostingScene = { [weak identity] in identity?.window?.windowScene }
         ads.presenter = { [weak identity] in
             guard let identity, !identity.working, identity.accountRemovalPhase == nil,
                   let root = identity.window?.rootViewController, root.presentedViewController == nil,
@@ -303,20 +308,22 @@ final class Desk: ObservableObject {
         shop.start()
         uploads.foreground()
         started = true
-        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
-        let generation = launchID
+        coldGuidePending = Self.firstWorkspace
+        Self.firstWorkspace = false
         if let incoming = identity.incoming { receive(incoming, identity: identity) }
         // Slow file lists and background download recovery must not consume the ad window.
         async let inventory: Void = loadInitialInventory()
         async let deviceSync: Void = device.reconnect()
-        async let consent: Void = prepareConsent()
         await refreshOpeningRights()
-        await consent
         starting = false
         if backgrounded, UIApplication.shared.applicationState == .active {
             await foreground()
         } else if drive.api.active && !backgrounded {
-            await launch(deadline: deadline, generation: generation)
+            // The local creative needs verified account and StoreKit status,
+            // not an AdMob fill or a free slot in the warm-open frequency cap.
+            checkGuide()
+            await prepareConsent()
+            checkGuide()
         }
         _ = await (inventory, deviceSync)
     }
@@ -344,7 +351,7 @@ final class Desk: ObservableObject {
         device.releaseBandwidthHolds()
         uploads.background()
         backgrounded = started
-        eligibleForOpen = !starting && !ads.busy && !shop.busy && !busy && !transferBusy && !drive.writing
+        eligibleForOpen = !coldGuidePending && !starting && !ads.busy && !shop.busy && !busy && !transferBusy && !drive.writing
             && currentPage == nil && panel == nil && media == nil && afterInterstitial == nil
         activation = UUID()
         ads.refreshingRights = true
@@ -370,18 +377,20 @@ final class Desk: ObservableObject {
         guard !resuming, attempt == activation, drive.api.active else { return }
         await prepareConsent(retry: true)
         guard attempt == activation else { return }
-        if returning && eligibleForOpen { await launch(deadline: deadline, generation: generation) }
+        if returning && eligibleForOpen { await warmOpen(deadline: deadline, generation: generation) }
         else { checkGuide() }
     }
-    func interacted() { launchID = UUID() }
+    func interacted() {
+        coldGuidePending = false
+        launchID = UUID()
+    }
 
-    private func launch(deadline: ContinuousClock.Instant, generation: UUID) async {
+    private func warmOpen(deadline: ContinuousClock.Instant, generation: UUID) async {
         while (shop.checkingAdEligibility || shop.busy || identity?.working == true || identity?.window == nil
                || UIApplication.shared.applicationState != .active),
               ContinuousClock.now < deadline, generation == launchID, drive.api.active {
             do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
         }
-        // A cold launch can begin before the scene is active or its window is attached.
         await prepareConsent()
         checkGuide()
         guard generation == launchID, suitableForAd(), !ads.busy else {
@@ -399,6 +408,7 @@ final class Desk: ObservableObject {
         openPlans()
     }
     func stop() {
+        coldGuidePending = false
         noticeTimer?.cancel()
         toastTimer?.cancel()
         exportRequest = nil
@@ -433,7 +443,7 @@ final class Desk: ObservableObject {
         guard !reportingAd, exportRequest == nil, shareCopy == nil, identity.incoming?.id == incoming.id else { return }
         afterInterstitial = nil
         waitingForForeground = false
-        launchID = UUID()
+        interacted()
         guard drive.api.active, !shop.busy, !drive.writing, !transferBusy, !busy, !ads.busy else { return }
         let events = identity.takeShares(startingWith: incoming).map { Page.launch($0.id, $0.code) }
         guard !events.isEmpty else { return }
@@ -604,15 +614,29 @@ final class Desk: ObservableObject {
         return "\(d.year ?? 0)-\(d.month ?? 0)-\(d.day ?? 0)"
     }
     func checkGuide() {
-        guard started, !starting, awaitingWelcome, drive.api.active, !ads.refreshingRights, !shop.checkingAdEligibility,
+        guard started, !starting, awaitingWelcome || coldGuidePending, drive.api.active, !ads.refreshingRights, !shop.checkingAdEligibility,
               afterInterstitial == nil, identity?.working == false,
               UIApplication.shared.applicationState == .active, drive.member != nil, identity?.incoming == nil,
               panel == nil, currentPage == nil, media == nil, !busy, !transferBusy, !ads.busy, !shop.busy else { return }
-        let key = scope + ".guide"
-        guard let classification = UserDefaults.standard.string(forKey: key), classification != "classify" else { return }
-        guard classification == "welcome" else { awaitingWelcome = false; return }
-        if drive.member == true { finishWelcome(viewPlans: false) }
-        else if ads.verifiedFreeUser { panel = .welcome }
+        let classification = UserDefaults.standard.string(forKey: scope + ".guide")
+        guard classification != "classify" else { return }
+        if awaitingWelcome, classification == "welcome" {
+            coldGuidePending = false
+            if drive.member == true { finishWelcome(viewPlans: false) }
+            else if ads.verifiedFreeUser { panel = .welcome }
+            return
+        }
+        awaitingWelcome = false
+        guard coldGuidePending else { return }
+        coldGuidePending = false
+        guard ads.verifiedFreeUser else {
+            ads.traceBlocked(at: .appOpen, type: 1, fallback: "cold_guide_ineligible")
+            return
+        }
+        // Do not follow the guide with an automatic fallback paywall.
+        UserDefaults.standard.set(today, forKey: scope + ".offerDay")
+        ads.trace("cold_guide", at: .appOpen)
+        panel = .adGuide(beforeAd: false, placement: .appOpen)
     }
     func finishWelcome(viewPlans: Bool) {
         awaitingWelcome = false
@@ -669,7 +693,7 @@ final class Desk: ObservableObject {
             guard let self, here(), self.drive.member == true else { return }
             self.open(entry, queue: queue, parent: parent)
         }
-        let canReward = entry.node == nil && entry.kind != .folder && (entry.source != nil || entry.virtual != nil)
+        let canReward = entry.canUnlockPreview
         ads.trace("preview_offer", at: .sharePreview, type: 5, reason: canReward ? "eligible_file" : "ineligible_file")
         panel = .preview(PreviewOffer(name: entry.name, canReward: canReward, upgrade: { [weak self] in
             guard let self, here(), case .preview = self.panel else { return }
@@ -685,6 +709,19 @@ final class Desk: ObservableObject {
             self.panel = nil
             self.activity(message: L("Opening file…")) {
                 do {
+                    if self.ads.awaitingPreviewConsent {
+                        // A deep link can interrupt startup consent. Retry only
+                        // after removing the preview dialog, on this user's tap.
+                        await self.ads.consent(retry: true) {
+                            here() && self.panel == nil && !self.shop.busy && self.ads.verifiedFreeUser
+                        }
+                        guard here(), self.panel == nil else { return }
+                        if self.ads.awaitingPreviewConsent {
+                            self.previewOffer(entry, queue: queue, parent: parent, token: token)
+                            self.notice = L("The ad couldn’t be shown. Try again.")
+                            return
+                        }
+                    }
                     let earned = try await self.ads.reward(.preview)
                     guard here(), self.panel == nil else { return }
                     guard earned else { throw Issue("Finish the ad to preview this file.") }

@@ -233,6 +233,12 @@ struct Entry: Hashable, Codable, Identifiable {
             id: UUID().uuidString, name: name, kind: .resolve(name),
             size: (try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init), created: Date())
     }
+    // Folder listings can identify a child by record ID and provide its media
+    // directly, without a separate short link. Never invent a link for saving.
+    var canUnlockPreview: Bool {
+        node == nil && kind != .folder &&
+            (source != nil || virtual != nil || (id.hasPrefix("s:") && previewMedia != nil))
+    }
     var previewMedia: URL? {
         if kind == .video {
             if let playback = stream ?? original { return playback }

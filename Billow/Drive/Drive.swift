@@ -517,7 +517,7 @@ final class Drive: ObservableObject {
         if matches.isEmpty {
             if request.node != nil { throw Issue("This saved file is no longer available.") }
             // This permission applies to preview only. Downloads and mutations require an owned node.
-            let granted = rewardedID == request.id && (request.source != nil || request.virtual != nil)
+            let granted = rewardedID == request.id && request.canUnlockPreview
             guard !download, member == true || granted, request.kind != .folder else { return .saveFirst }
             var shared = request
             shared.reject(excluding)

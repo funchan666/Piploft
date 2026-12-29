@@ -22,7 +22,14 @@ enum Term: String, CaseIterable, Identifiable {
               let offer = info.introductoryOffer, offer.paymentMode == .freeTrial, offer.price == 0,
               offer.period.unit == .day, offer.period.value == 3, offer.periodCount == 1,
               await info.isEligibleForIntroOffer else { return nil }
-        return product.displayPrice
+        // StoreKit can still return an eligible offer immediately after a
+        // purchase. Suppress the promise while this group has an entitlement,
+        // even if account reconciliation hasn't finished yet.
+        for await result in StoreKit.Transaction.currentEntitlements {
+            guard !Task.isCancelled else { return nil }
+            if result.unsafePayloadValue.subscriptionGroupID == info.subscriptionGroupID { return nil }
+        }
+        return Task.isCancelled ? nil : product.displayPrice
     }
 
     static func loadProducts() async throws -> [Term: Product] {

@@ -1,6 +1,4 @@
 #include "Production.xcconfig"
 // Use the local install identifier without changing the Billow API package or StoreKit products.
 PRODUCT_BUNDLE_IDENTIFIER = im.seex.lobo
-// Use Google's iOS demo app and ad units for local runs only.
-BILLOW_ADS_TEST_MODE = YES
 #include? "Debug.local.xcconfig"

@@ -33,7 +33,7 @@ final class Advertising: NSObject, ObservableObject, FullScreenContentDelegate {
     @Published private var consentReady = false
     private var consentInfoUpdated = false
     private var consentFailed = false
-    private var consentFinished = false
+    @Published private var consentFinished = false
     private static var sdkStart: Task<Void, Error>?
     private var rewardResult: Result<Bool, Error>?
     private var rewardCompletion: CheckedContinuation<Bool, Error>?
@@ -52,11 +52,11 @@ final class Advertising: NSObject, ObservableObject, FullScreenContentDelegate {
     private final class Inventory<Ad: AnyObject> {
         let type: Int
         let lifetime: Duration
-        let load: @MainActor (String) async throws -> Ad
+        let load: @MainActor (String, Request) async throws -> Ad
         var pending: (unit: String, task: Task<Void, Error>)?
         var cached: (unit: String, ad: Ad, expiry: ContinuousClock.Instant)?
 
-        init(_ type: Int, lifetime: Duration, load: @escaping @MainActor (String) async throws -> Ad) {
+        init(_ type: Int, lifetime: Duration, load: @escaping @MainActor (String, Request) async throws -> Ad) {
             self.type = type
             self.lifetime = lifetime
             self.load = load
@@ -73,15 +73,16 @@ final class Advertising: NSObject, ObservableObject, FullScreenContentDelegate {
     }
 
     private let appOpen = Inventory<AppOpenAd>(1, lifetime: .seconds(4 * 3600)) {
-        try await AppOpenAd.load(with: $0, request: Request())
+        try await AppOpenAd.load(with: $0, request: $1)
     }
     private let interstitial = Inventory<InterstitialAd>(3, lifetime: .seconds(3600)) {
-        try await InterstitialAd.load(with: $0, request: Request())
+        try await InterstitialAd.load(with: $0, request: $1)
     }
     private let rewarded = Inventory<RewardedAd>(5, lifetime: .seconds(3600)) {
-        try await RewardedAd.load(with: $0, request: Request())
+        try await RewardedAd.load(with: $0, request: $1)
     }
     private(set) var lastImpression: AdImpression?
+    var hostingScene: (() -> UIWindowScene?)?
     var presenter: (() -> UIViewController?)?
     init(drive: Drive, shop: Subscriptions) {
         self.drive = drive
@@ -277,9 +278,10 @@ final class Advertising: NSObject, ObservableObject, FullScreenContentDelegate {
         return slot
     }
     var mayReward: Bool { drive.canReward && eligibleSlot(5) != nil }
-    // While UMP is updating, reserve the preview action without exposing a loadable unit.
+    // An interrupted privacy update is recoverable. Never start an ad request
+    // until UMP permits it, or re-prompt after a completed privacy choice.
     var awaitingPreviewConsent: Bool {
-        busy && !consentReady && verifiedFreeUser && slot(5) != nil
+        !consentFinished && !consentReady && verifiedFreeUser && slot(5) != nil
     }
 
     func consent(retry: Bool = false, mayPresent: () -> Bool) async {
@@ -364,16 +366,25 @@ final class Advertising: NSObject, ObservableObject, FullScreenContentDelegate {
             try await self.prepareSDK()
             guard !Task.isCancelled, UIApplication.shared.applicationState == .active,
                   self.eligibleSlot(inventory.type)?.unit == unit else { return }
+            // Preloading can happen while a sheet or player covers the root.
+            // Use the workspace window, independently of presentation readiness.
+            guard let scene = self.hostingScene?(), scene.activationState == .foregroundActive else {
+                self.trace("skipped", type: inventory.type, reason: "no_active_scene")
+                return
+            }
+            let request = Request()
+            request.scene = scene
             let ad: Ad
             self.trace("load", type: inventory.type)
             do {
-                ad = try await inventory.load(unit)
+                ad = try await inventory.load(unit, request)
             } catch {
                 let noFill = (error as? GoogleMobileAds.RequestError)?.code == .noFill
                 self.trace(noFill ? "no_fill" : "load_failed", type: inventory.type, error: error)
                 throw error
             }
-            guard !Task.isCancelled, self.eligibleSlot(inventory.type)?.unit == unit else { return }
+            guard !Task.isCancelled, self.hostingScene?() === scene,
+                  self.eligibleSlot(inventory.type)?.unit == unit else { return }
             inventory.cached = (unit, ad, ContinuousClock.now.advanced(by: inventory.lifetime))
             self.trace("loaded", type: inventory.type)
         }
@@ -386,6 +397,7 @@ final class Advertising: NSObject, ObservableObject, FullScreenContentDelegate {
         rewarded.discard()
     }
     func stop() {
+        hostingScene = nil
         presenter = nil
         lastImpression = nil
         consentReady = false
@@ -449,7 +461,7 @@ final class Advertising: NSObject, ObservableObject, FullScreenContentDelegate {
                 guard !noFill, retryable(error) else {
                     trace("watch_unavailable", at: .sharePreview, type: 5,
                           reason: noFill ? "no_fill" : "load_failed", error: error)
-                    return .unavailable
+                    return noFill ? .unavailable : .retry
                 }
                 if attempt == 1 { return .retry }
                 trace("load_retry", at: .sharePreview, type: 5, error: error)
