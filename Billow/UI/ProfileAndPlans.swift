@@ -151,7 +151,7 @@ struct ProfileScreen: View {
                 desk.activity {
                     guard try await ads.reward(bytes: bytes) else { throw Issue("Finish the ad to get extra storage.") }
                     desk.notice = Quota.rewardText(bytes: bytes)
-                    desk.taskEnded(allowInterstitial: false)
+                    desk.taskEnded(.storage, allowInterstitial: false)
                 }
             }, Choice(L("Clean up")) { desk.panel = nil; desk.push(.storage(.largest)) }, desk.cancel,
         ], kind: .storage)

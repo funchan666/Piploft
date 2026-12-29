@@ -490,7 +490,7 @@ struct UploadScreen: View {
             do {
                 try await work()
                 if submit, !Task.isCancelled, let receipt, receipt.added > 0, desk.currentPage == .upload(parent) {
-                    desk.taskEnded()
+                    desk.taskEnded(.uploadCreated)
                 }
             } catch is CancellationError {
                 if submit, !Task.isCancelled, drive.api.active { problem = L("Upload failed. Try again.") }

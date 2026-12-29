@@ -585,7 +585,7 @@ extension Desk {
             self.transferScope = state == .complete ? .completed : .queue
             self.transfers.removeAll()
             self.tab = .transfers
-            if created { self.taskEnded() }
+            if created { self.taskEnded(.downloadCreated) }
         }
     }
 

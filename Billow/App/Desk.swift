@@ -83,7 +83,7 @@ enum Panel {
     case welcome
     case deleteAccount(sessionID: UUID)
     case note(Note)
-    case adGuide(beforeAd: Bool)
+    case adGuide(beforeAd: Bool, placement: Advertising.Placement)
     case preview(PreviewOffer)
     case destination(FolderPickerRequest)
     case name(String, String, prompt: String? = nil, allowsEmpty: Bool = false, lockExtension: Bool = false, returnTo: FolderPickerRequest? = nil, (String) -> Void)
@@ -151,7 +151,7 @@ final class Desk: ObservableObject {
     private enum PreviewAction { case options(MediaRoute), useFile(MediaRoute) }
     private var previewAction: PreviewAction?
     private var nextMedia: MediaRoute?
-    private var previewExit: (rewarded: Bool, interstitial: Bool)?
+    private var previewExit: (placement: Advertising.Placement, rewarded: Bool, interstitial: Bool)?
     private var previewedImage = false
     private var previewPlayback: Duration = .zero
     private var task: Task<Void, Never>?
@@ -384,7 +384,10 @@ final class Desk: ObservableObject {
         // A cold launch can begin before the scene is active or its window is attached.
         await prepareConsent()
         checkGuide()
-        guard generation == launchID, suitableForAd(), !ads.busy else { return }
+        guard generation == launchID, suitableForAd(), !ads.busy else {
+            ads.traceBlocked(at: .appOpen, type: 1, fallback: "launch_interrupted")
+            return
+        }
         ads.preloadAutomatic()
         let before = ads.openImpressions
         await ads.presentOpen(before: deadline) { self.launchID == generation && self.suitableForAd() }
@@ -465,16 +468,21 @@ final class Desk: ObservableObject {
     }
 
     // Wait for the presenting controller to finish dismissing. Never defer a break into another task.
-    func taskEnded(allowInterstitial: Bool = true) {
+    func taskEnded(_ placement: Advertising.Placement, allowInterstitial: Bool = true) {
         let page = currentPage
         let origin = tab
+        ads.trace("task_ended", at: placement, type: 3, reason: allowInterstitial ? "candidate" : "exempt")
         interacted()
         let generation = launchID
         Task { @MainActor [weak self] in
             do { try await Task.sleep(for: .milliseconds(180)) } catch { return }
-            guard let self, self.tab == origin, self.currentPage == page, self.launchID == generation,
-                  self.canShowGuide, self.afterInterstitial == nil else { return }
-            self.contentBreak(allowInterstitial: allowInterstitial)
+            guard let self else { return }
+            guard self.tab == origin, self.currentPage == page, self.launchID == generation,
+                  self.canShowGuide, self.afterInterstitial == nil else {
+                self.ads.traceBlocked(at: placement, type: 3, fallback: "context_changed")
+                return
+            }
+            self.contentBreak(at: placement, allowInterstitial: allowInterstitial)
         }
     }
 
@@ -486,7 +494,8 @@ final class Desk: ObservableObject {
             ads.presenter?() != nil
     }
 
-    private func contentBreak(allowInterstitial: Bool = true, then proceed: @escaping () -> Void = {}) {
+    private func contentBreak(at placement: Advertising.Placement, allowInterstitial: Bool = true,
+                              then proceed: @escaping () -> Void = {}) {
         interacted()
         guard drive.api.active, identity?.incoming == nil, afterInterstitial == nil else { return }
         guard media == nil, exportRequest == nil, shareCopy == nil, panel == nil, currentPage != .plans else { return }
@@ -498,31 +507,34 @@ final class Desk: ObservableObject {
             proceed()
         }
         if canShowGuide && ads.claimPostGuide() {
-            panel = .adGuide(beforeAd: false)
+            ads.trace("post_guide", at: placement)
+            panel = .adGuide(beforeAd: false, placement: placement)
             return
         }
         guard allowInterstitial, !transferBusy, !drive.writing, shop.pendingMessage == nil,
-              ads.interstitialReady() else { resumeContent(); return }
+              ads.interstitialReady(at: placement) else { resumeContent(); return }
         if ads.claimSecondGuide() {
-            panel = .adGuide(beforeAd: true)
+            ads.trace("pre_guide", at: placement)
+            panel = .adGuide(beforeAd: true, placement: placement)
         } else {
-            showInterstitial(checkPostGuide: true)
+            showInterstitial(at: placement, checkPostGuide: true)
         }
     }
 
     func finishAdGuide(upgrade: Bool) {
-        guard case .adGuide(let beforeAd) = panel else { return }
+        guard case .adGuide(let beforeAd, let placement) = panel else { return }
+        ads.trace(upgrade ? "guide_upgrade" : "guide_close", at: placement)
         panel = nil
         if upgrade && drive.api.active && drive.member != true && !shop.busy {
             openPlans { [weak self] in self?.resumeContent() }
         } else if beforeAd && !upgrade {
-            showInterstitial()
+            showInterstitial(at: placement)
         } else {
             resumeContent()
         }
     }
 
-    private func showInterstitial(checkPostGuide: Bool = false) {
+    private func showInterstitial(at placement: Advertising.Placement, checkPostGuide: Bool = false) {
         guard afterInterstitial != nil else { return }
         guard drive.api.active, identity?.incoming == nil, panel == nil, media == nil, currentPage != .plans else {
             afterInterstitial = nil
@@ -531,7 +543,7 @@ final class Desk: ObservableObject {
         let page = currentPage
         let origin = tab
         let generation = launchID
-        ads.presentInterstitial { [weak self] in
+        ads.presentInterstitial(at: placement) { [weak self] in
             guard let self, self.afterInterstitial != nil else { return }
             guard checkPostGuide, self.ads.postGuideDue() else { self.resumeContent(); return }
             // Some adapters dismiss before UIKit detaches their controller. Do not
@@ -542,7 +554,8 @@ final class Desk: ObservableObject {
                     guard self.afterInterstitial != nil, self.launchID == generation, self.tab == origin,
                           self.currentPage == page, self.panel == nil, self.media == nil else { break }
                     if self.canShowGuide, self.ads.claimPostGuide() {
-                        self.panel = .adGuide(beforeAd: false)
+                        self.ads.trace("post_guide", at: placement)
+                        self.panel = .adGuide(beforeAd: false, placement: placement)
                         return
                     }
                     do { try await Task.sleep(for: .milliseconds(60)) } catch { break }
@@ -649,12 +662,14 @@ final class Desk: ObservableObject {
             self.open(entry, queue: queue, parent: parent)
         }
         let canReward = entry.node == nil && entry.kind != .folder && (entry.source != nil || entry.virtual != nil)
+        ads.trace("preview_offer", at: .sharePreview, type: 5, reason: canReward ? "eligible_file" : "ineligible_file")
         panel = .preview(PreviewOffer(name: entry.name, canReward: canReward, upgrade: { [weak self] in
             guard let self, here(), case .preview = self.panel else { return }
             if self.drive.member == true {
                 self.panel = nil
                 openAfterUpgrade()
             } else {
+                self.ads.trace("preview_upgrade", at: .sharePreview)
                 self.openPlans(back: openAfterUpgrade)
             }
         }, watch: { [weak self] in
@@ -679,6 +694,7 @@ final class Desk: ObservableObject {
             }
         }, save: { [weak self] in
             guard let self, here(), case .preview = self.panel, !self.busy else { return }
+            self.ads.trace("preview_save", at: .sharePreview)
             self.panel = nil
             self.beginSave([entry], parent: parent) { confirmed in
                 guard let saved = confirmed[entry.id], here() else { return false }
@@ -739,6 +755,10 @@ final class Desk: ObservableObject {
                 previewOffer(entry, queue: queue, parent: parent, token: token)
                 return
             case .media(let saved, let url):
+                if entry.node == nil {
+                    let reason = rewardedID == entry.id ? "reward" : (saved.node == nil ? "member" : "saved_file")
+                    ads.trace("preview_access", at: .sharePreview, reason: reason)
+                }
                 route = MediaRoute(item: saved, url: url, queue: queue, originID: entry.id, parent: parent,
                                    rewarded: rewardedID == entry.id)
             }
@@ -784,7 +804,9 @@ final class Desk: ObservableObject {
         guard media?.id == route.id else { return }
         let eligible = route.item.kind == .video ? previewPlayback >= .seconds(15)
             : route.item.kind == .image && previewedImage
-        previewExit = (route.rewarded, eligible)
+        let placement: Advertising.Placement = route.item.kind == .video ? .videoExit
+            : route.item.kind == .image ? .imageExit : .otherPreviewExit
+        previewExit = (placement, route.rewarded, eligible)
         openID = UUID()
         media = nil
     }
@@ -839,7 +861,7 @@ final class Desk: ObservableObject {
             media = next
         } else if let exit = previewExit {
             previewExit = nil
-            taskEnded(allowInterstitial: exit.interstitial && !exit.rewarded)
+            taskEnded(exit.placement, allowInterstitial: exit.interstitial && !exit.rewarded)
         }
     }
     func history(_ stamp: WatchStamp, rows: [WatchStamp] = []) {
@@ -999,7 +1021,7 @@ final class Desk: ObservableObject {
                     guard let self, open, current() else { return }
                     self.push(.cloud(plan.parent, folder))
                 }
-                if added { self.contentBreak(then: proceed) } else { proceed() }
+                if added { self.contentBreak(at: .save, then: proceed) } else { proceed() }
             }
             note(L(added ? "Saved to your drive" : "Already saved to your drive"), folder + " · \(outcome.saved.count) · " + formatBytes(plan.total), [
                 Choice(L("Show in folder"), primary: true) { finish(true) },
