@@ -7,7 +7,7 @@ enum FileKind: String, Codable {
                         file: URL? = nil, preview: URL? = nil, videoHint: Bool = false) -> Self {
         let mediaType = mime?.lowercased().components(separatedBy: ";").first ?? ""
         if mediaType.hasPrefix("image/") { return .image }
-        if mediaType.hasPrefix("audio/") { return .document } // Audio uses Quick Look in mixed queues.
+        if mediaType.hasPrefix("audio/") { return .document } // Keep the persisted file kind compatible with mixed queues. Audio has its own player.
         if mediaType.hasPrefix("video/") || mediaType.contains("mpegurl") { return .video }
         let extensions: [String?] = [(name as NSString).pathExtension, file?.pathExtension]
         for ext in extensions.compactMap({ $0?.lowercased() }) where !ext.isEmpty {
@@ -44,8 +44,25 @@ struct Entry: Hashable, Codable, Identifiable {
     var alternateOriginals: [URL]?
     var preview: URL?
     var cover: URL?
+    var duration: Double?
+    var audioHint: Bool?
+    var isAudio: Bool {
+        guard kind == .document else { return false }
+        if audioHint == true { return true }
+        return [(name as NSString).pathExtension, original?.pathExtension ?? ""].contains {
+            !$0.isEmpty && UTType(filenameExtension: $0)?.conforms(to: .audio) == true
+        }
+    }
+    var canExportMedia: Bool { kind == .video || isAudio }
     var sort: String?
     var ancestors: [String] = []
+    // Link IDs are required for save resolution. Only folder names belong in breadcrumbs.
+    var ancestorNames: [String]?
+
+    private static func mediaDuration(_ raw: Any?) -> Double? {
+        guard let value = Wire.string(raw).flatMap(Double.init), value.isFinite, value > 0 else { return nil }
+        return value
+    }
 
     private static func mediaURL(_ value: Any?) -> URL? {
         guard var raw = Wire.string(value) else { return nil }
@@ -78,7 +95,7 @@ struct Entry: Hashable, Codable, Identifiable {
 
     // Download candidates come only from this refreshed node and its matching details.
     mutating func selectDownload(details: [Entry], excluding: Set<URL>) {
-        let sources = details + [self]
+        let sources = [self] + details
         let streams = sources.compactMap(\.stream)
         var seen = excluding
         var files: [URL] = []
@@ -97,25 +114,59 @@ struct Entry: Hashable, Codable, Identifiable {
         stream = playlists.first { !excluding.contains($0) }
     }
 
+    // Discard rejected signed URLs before deciding whether the tree needs enrichment.
+    mutating func reject(_ urls: Set<URL>) {
+        if let stream, urls.contains(stream) { self.stream = nil }
+        if let preview, urls.contains(preview) { self.preview = nil }
+        if let original, urls.contains(original) {
+            self.original = alternateOriginals?.first { !urls.contains($0) }
+        }
+    }
+
+    mutating func fillMissingMedia(from detail: Entry) {
+        guard kind != .folder, detail.kind != .folder else { return }
+        if size == nil || (size == 0 && (detail.size ?? 0) > 0) { size = detail.size ?? size }
+        cover = cover ?? detail.cover
+        if detail.audioHint == true { audioHint = true }
+        duration = duration ?? detail.duration
+        if kind == .document, !isAudio, detail.kind != .document { kind = detail.kind }
+        if previewMedia == nil {
+            stream = stream ?? detail.stream
+            original = original ?? detail.original
+            preview = preview ?? detail.preview
+        }
+    }
+
     static func cloud(_ row: Object) throws -> Self {
         guard let id = Wire.count(row["id"]), id > 0, let parent = Wire.count(row["parentId"]),
             let folder = Wire.bool(row["isFolder"]),
             let name = Wire.string(row["customName"]) ?? Wire.string(row["name"])
         else { throw Issue.invalid }
-        let rawSource = Wire.string(row["externalLinks"]) ?? Wire.string(row["flow_virtual_net_disk"])
+        // Keep identity, parent and permissions on the tree row. Some responses nest only the media metadata.
+        var info = row
+        if !folder, let nested = row["netDiskInfo"] as? Object {
+            for field in ["originUrl", "fileUrl", "m3u8Url", "previewUrl", "mimeType", "duration", "fileSize",
+                          "externalLinks", "flow_virtual_net_disk"] where Wire.string(row[field]) == nil {
+                info[field] = nested[field]
+            }
+        }
+        let rawSource = Wire.string(info["externalLinks"]) ?? Wire.string(info["flow_virtual_net_disk"])
         let code = rawSource.map(Links.externalCode)
-        let (stream, original, alternatives) = mediaURLs(row)
+        let (stream, original, alternatives) = mediaURLs(info)
+        let preview = mediaURL(info["previewUrl"])
+        let mime = Wire.string(info["mimeType"])
+        let kind: FileKind = folder ? .folder : .resolve(name, mime: mime, stream: stream, file: original, preview: preview)
         return Self(
             id: "c\(id)", name: name,
-            kind: folder ? .folder : .resolve(name, mime: Wire.string(row["mimeType"]), stream: stream,
-                                             file: original, preview: mediaURL(row["previewUrl"])),
-            size: Wire.fileBytes(row["fileSize"]), node: id, parent: parent, source: code,
+            kind: kind, size: Wire.fileBytes(info["fileSize"]), node: id, parent: parent, source: code,
             personal: folder && code == nil && Wire.string(row["flowNetDiskId"]) == nil
                 && Wire.count(row["childrenSyncStatus"]) != 1,
             childrenSyncStatus: Wire.count(row["childrenSyncStatus"]),
             created: Wire.date(row["createTime"]), stream: stream,
             original: original, alternateOriginals: alternatives,
-            preview: mediaURL(row["previewUrl"]), cover: coverURL(row))
+            preview: preview, cover: coverURL(row),
+            duration: mediaDuration(info["duration"]),
+            audioHint: mime?.lowercased().hasPrefix("audio/"))
     }
     static func sourceCodes(_ row: Object) -> [String] {
         let disk = row["netDiskInfo"] as? Object ?? row
@@ -173,6 +224,8 @@ struct Entry: Hashable, Codable, Identifiable {
             created: Wire.date(disk["createTime"]), stream: stream,
             original: original, alternateOriginals: alternatives,
             preview: preview, cover: coverURL(row),
+            duration: mediaDuration(info["duration"]),
+            audioHint: Wire.string(info["mimeType"])?.lowercased().hasPrefix("audio/"),
             sort: Wire.string(extra?["sortOrder"]))
     }
     static func local(name: String, file: URL) -> Self {
@@ -187,12 +240,21 @@ struct Entry: Hashable, Codable, Identifiable {
             return nil
         }
         if kind == .folder { return nil }
+        if isAudio { return original ?? stream }
         return original ?? preview
     }
     var displaySize: String { size.map(formatBytes) ?? L("Size unavailable") }
 }
+func playbackTime(_ seconds: Double) -> String {
+    guard seconds.isFinite, seconds >= 0, seconds < Double(Int32.max) else { return "–:––" }
+    let t = Int(seconds)
+    return t >= 3600 ? String(format: "%d:%02d:%02d", t / 3600, t / 60 % 60, t % 60)
+        : String(format: "%d:%02d", t / 60, t % 60)
+}
+
 func formatBytes(_ bytes: Int64) -> String {
-    ByteCountFormatStyle(style: .decimal, spellsOutZero: false, locale: appLocale).format(bytes)
+    if bytes == 0 { return "0 B" }
+    return ByteCountFormatStyle(style: .decimal, spellsOutZero: false, locale: appLocale).format(bytes)
 }
 struct Paged {
     var rows: [Entry]
@@ -319,10 +381,12 @@ struct DriveReader {
         var query = ["externalLinks": code]
         query["sortOrder"] = folder.sort
         let ancestry = folder.ancestors + [folder.virtual ?? code]
+        let names = (folder.ancestorNames ?? []) + [folder.name]
         func withParents(_ rows: [Entry]) -> [Entry] {
             rows.map { row in
                 var child = row
                 child.ancestors = ancestry
+                child.ancestorNames = names
                 child.sort = row.sort ?? folder.sort
                 return child
             }
@@ -352,13 +416,8 @@ struct DriveReader {
                 guard let source = hits[i].source, let detail = details[source] else { continue }
                 // Enrich the hit without changing its identity or losing its original media URL.
                 var hit = hits[i]
-                hit.cover = detail.cover ?? hit.cover
-                hit.stream = detail.stream ?? hit.stream
-                hit.original = detail.original ?? hit.original
-                hit.preview = detail.preview ?? hit.preview
-                hit.size = detail.size ?? hit.size
-                hit.virtual = detail.virtual ?? hit.virtual
-                if detail.kind != .document || hit.kind == .document { hit.kind = detail.kind }
+                hit.fillMissingMedia(from: detail)
+                hit.virtual = hit.virtual ?? detail.virtual
                 if hit.name == L("Shared files") { hit.name = detail.name }
                 hits[i] = hit
             }

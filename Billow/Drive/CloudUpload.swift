@@ -18,9 +18,18 @@ struct TransferLimits {
         activeLinks = plus ? nil : Int(clamping: quota.activeLinks)
     }
 
+    var requiresPlusForUploads: Bool {
+        guard let maximum else { return false }
+        return maximum == 0 || (rate ?? 0) == 0
+    }
+
+    func allowsUpload(size: Int64) -> Bool {
+        guard let maximum else { return true }
+        return !requiresPlusForUploads && size <= maximum
+    }
+
     func checkUpload(size: Int64) throws {
-        guard let maximum else { return }
-        guard size <= maximum, let rate, rate > 0 else { throw TransferRestriction.upload }
+        guard allowsUpload(size: size) else { throw TransferRestriction.upload }
     }
 }
 

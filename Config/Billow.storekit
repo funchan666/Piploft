@@ -19,6 +19,12 @@
           "familyShareable": false,
           "groupNumber": 1,
           "internalID": "E45B3C64",
+          "introductoryOffer": {
+            "internalID": "FA210E45",
+            "numberOfPeriods": 1,
+            "paymentMode": "free",
+            "subscriptionPeriod": "P3D"
+          },
           "localizations": [
             {
               "description": "10 TB cloud storage and ad-free browsing.",

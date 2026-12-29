@@ -66,6 +66,7 @@ struct DeviceFile: Codable, Identifiable {
     let package: Bool
     var favorite = false
     var origin: DownloadOrigin?
+    var folder: String?
     var id: String { entry.id }
 }
 
@@ -109,6 +110,7 @@ struct Transfer: Codable, Identifiable {
 }
 
 struct DeviceIndex: Codable {
+    var folders: [String]?
     var files: [DeviceFile] = []
     var transfers: [Transfer] = []
     var nextBackgroundPart: Date?
@@ -193,7 +195,7 @@ private final class TransferDelegate: NSObject, URLSessionDownloadDelegate, AVAs
         guard let id = attempt(downloadTask) else { return }
         do {
             results[id] = try stage(downloadTask, id: id, location: location)
-        } catch { results[id] = .failure(id, error.localizedDescription) }
+        } catch { results[id] = .failure(id, error.userMessage) }
     }
 
     // The URLSession temporary file disappears as soon as this delegate callback returns.
@@ -280,9 +282,9 @@ private final class TransferDelegate: NSObject, URLSessionDownloadDelegate, AVAs
             if let network = error as? URLError,
                [.cancelled, .networkConnectionLost, .notConnectedToInternet, .timedOut, .cannotConnectToHost,
                 .cannotFindHost, .dnsLookupFailed].contains(network.code) {
-                post(.interrupted(id, error.localizedDescription, network.code == .cancelled))
+                post(.interrupted(id, error.userMessage, network.code == .cancelled))
             } else {
-                post(.failure(id, error.localizedDescription))
+                post(.failure(id, error.userMessage))
             }
         } else if let result {
             post(result)
@@ -325,6 +327,8 @@ final class DeviceLibrary: ObservableObject {
     @Published var error: String?
     private var readable = true
     private var detached = false
+    private var retryBatch: Task<Void, Never>?
+    @Published private(set) var retryingFailures = false
     private var preparing: Set<UUID> = []
     private var paused: [UUID: URLSessionTask] = [:]
     private var appending: Set<UUID> = []
@@ -448,7 +452,7 @@ final class DeviceLibrary: ObservableObject {
         return library
     }
     static func reconnectSession(_ id: String) -> Bool {
-        guard !UserDefaults.standard.bool(forKey: Settings.namespace + ".clearSession"),
+        guard !Identity.cleanupPending, !UserDefaults.standard.bool(forKey: Settings.namespace + ".clearSession"),
               let credentials = try? Vault.read(Credentials.self, name: "session"),
               !UploadQueue.revoked(credentials) else { return false }
         let prefix = backgroundSessionPrefix + credentials.scope + "."
@@ -474,7 +478,7 @@ final class DeviceLibrary: ObservableObject {
         do { book = try drive.disk.load(DeviceIndex.self, "device.json") ?? DeviceIndex() } catch {
             book = DeviceIndex()
             readable = false
-            self.error = error.localizedDescription
+            self.error = error.userMessage
         }
     }
     private func loadBookIfNeeded() -> Bool {
@@ -485,7 +489,7 @@ final class DeviceLibrary: ObservableObject {
             error = nil
             return true
         } catch {
-            self.error = error.localizedDescription
+            self.error = error.userMessage
             return false
         }
     }
@@ -641,6 +645,7 @@ final class DeviceLibrary: ObservableObject {
         guard !detached else { return }
         if Self.attached[drive.disk.scope] === self { Self.attached.removeValue(forKey: drive.disk.scope) }
         detached = true
+        retryBatch?.cancel()
         ticker?.cancel()
         metered.removeAll()
         paused.removeAll()
@@ -665,7 +670,7 @@ final class DeviceLibrary: ObservableObject {
         do {
             try drive.disk.write(book, "device.json")
             error = nil
-        } catch { self.error = error.localizedDescription }
+        } catch { self.error = error.userMessage }
     }
     func url(_ file: DeviceFile) -> URL {
         file.package ? OfflineStream.url(file.path) : directory.appendingPathComponent(file.path)
@@ -689,7 +694,57 @@ final class DeviceLibrary: ObservableObject {
               values.isRegularFile == true, let count = values.fileSize else { return false }
         return file.entry.size.map { $0 == Int64(count) } ?? true
     }
-    func importStagedCopy(_ copy: URL) throws {
+    // Keep logical folders separate from opaque download paths and HLS package URLs.
+    static var space: (total: Int64, free: Int64)? {
+        let home = URL(fileURLWithPath: NSHomeDirectory())
+        guard let values = try? home.resourceValues(forKeys: [.volumeTotalCapacityKey, .volumeAvailableCapacityForImportantUsageKey]),
+              let total = values.volumeTotalCapacity, total > 0, let free = values.volumeAvailableCapacityForImportantUsage else { return nil }
+        return (Int64(total), max(0, min(Int64(total), free)))
+    }
+    func makeFolder(_ name: String) throws {
+        try drive.api.check()
+        guard !detached, loadBookIfNeeded() else { throw Issue.changed }
+        var next = book
+        var folders = next.folders ?? []
+        guard !name.isEmpty, !folders.contains(where: { $0.localizedCaseInsensitiveCompare(name) == .orderedSame }) else {
+            throw Issue("Choose a different folder name.")
+        }
+        folders.append(name)
+        next.folders = folders
+        try commit(next)
+    }
+    func updateFile(_ file: DeviceFile, edit: (inout DeviceFile) -> Void) throws {
+        try drive.api.check()
+        guard !detached, readable, let index = book.files.firstIndex(where: { $0.id == file.id && $0.path == file.path })
+        else { throw Issue.changed }
+        var next = book
+        edit(&next.files[index])
+        try commit(next)
+    }
+    func deleteLocal(_ file: DeviceFile) throws {
+        try drive.api.check()
+        guard !detached, readable, book.files.contains(where: { $0.id == file.id && $0.path == file.path }),
+              !book.transfers.contains(where: { $0.localID == file.id && $0.state != .complete }) else {
+            throw Issue("Remove the pending transfer first.")
+        }
+        let target = url(file)
+        let fm = FileManager.default
+        guard !file.path.isEmpty, file.path != ".", file.path != "..",
+              file.package ? target.pathExtension.lowercased() == "movpkg" : (file.path as NSString).lastPathComponent == file.path
+        else { throw Issue.invalid }
+        var next = book
+        next.files.removeAll { $0.id == file.id }
+        next.transfers.removeAll { $0.localID == file.id && $0.state == .complete }
+        let remove = !next.files.contains { $0.path == file.path }
+        let original = book
+        try commit(next)
+        if remove && fm.fileExists(atPath: target.path) {
+            do { try fm.removeItem(at: target) }
+            catch { try commit(original); throw error }
+        }
+        try drive.editIndex { $0.watched.removeAll { $0.id == file.id } }
+    }
+    func importStagedCopy(_ copy: URL, folder: String? = nil) throws {
         try drive.api.check()
         guard !detached, loadBookIfNeeded() else { throw Issue("Unlock your device and try again.") }
         let fm = FileManager.default
@@ -705,7 +760,7 @@ final class DeviceLibrary: ObservableObject {
         let location = directory.appendingPathComponent(filename)
         try fm.moveItem(at: copy, to: location)
         var next = book
-        next.files.insert(DeviceFile(entry: entry, path: filename, package: false), at: 0)
+        next.files.insert(DeviceFile(entry: entry, path: filename, package: false, folder: folder), at: 0)
         do {
             try drive.disk.write(next, "device.json")
             book = next
@@ -728,7 +783,7 @@ final class DeviceLibrary: ObservableObject {
             }
         }
         next.transfers.removeAll { $0.state == .complete && ids.contains($0.id) }
-        do { try commit(next) } catch { self.error = error.localizedDescription }
+        do { try commit(next) } catch { self.error = error.userMessage }
     }
     func pause(_ id: UUID) {
         guard currentLogin, let i = book.transfers.firstIndex(where: { $0.id == id && $0.state == .active })
@@ -738,7 +793,7 @@ final class DeviceLibrary: ObservableObject {
         next.transfers[i].state = .paused
         do { try commit(next) } catch {
             book = next
-            self.error = error.localizedDescription
+            self.error = error.userMessage
         }
         if let task = metered.removeValue(forKey: attempt) {
             // A user pause takes ownership of any existing rate-limit suspension.
@@ -753,7 +808,7 @@ final class DeviceLibrary: ObservableObject {
               row.state == .paused || row.state == .failed else { return }
         var next = book
         next.transfers.removeAll { $0.id == id }
-        do { try commit(next) } catch { self.error = error.localizedDescription; return }
+        do { try commit(next) } catch { self.error = error.userMessage; return }
         paused.removeValue(forKey: row.attempt)?.cancel()
         deliveries[row.attempt] = nil
         if let checkpoint = row.checkpoint { discard(checkpoint) }
@@ -776,7 +831,34 @@ final class DeviceLibrary: ObservableObject {
         } else { task.resume() }
     }
 
-    func download(_ source: Entry, retry: UUID? = nil) async throws -> Transfer.State {
+    // Keep the batch with the account so navigation does not cancel it. Revalidate
+    // each attempt after the previous download may have yielded to user actions.
+    func retryFailed(_ rows: [Transfer]) {
+        guard currentLogin, !rows.isEmpty, retryBatch == nil else { return }
+        retryingFailures = true
+        retryBatch = Task {
+            defer { retryBatch = nil; retryingFailures = false }
+            for row in rows {
+                guard !Task.isCancelled, currentLogin else { return }
+                guard book.transfers.contains(where: {
+                    $0.id == row.id && $0.attempt == row.attempt && $0.state == .failed
+                }) else { continue }
+                do {
+                    _ = try await download(row.source, retry: row.id)
+                } catch {
+                    guard !Task.isCancelled, currentLogin else { return }
+                    if let i = book.transfers.firstIndex(where: {
+                        $0.id == row.id && $0.attempt == row.attempt && $0.state == .failed
+                    }) {
+                        book.transfers[i].problem = error.userMessage
+                        persist()
+                    }
+                }
+            }
+        }
+    }
+
+    func download(_ source: Entry, retry: UUID? = nil, onCreated: () -> Void = {}) async throws -> Transfer.State {
         try drive.api.check()
         guard currentLogin, loadBookIfNeeded() else { throw Issue("Unlock your device and try again.") }
         let handoff = UUID()
@@ -844,7 +926,7 @@ final class DeviceLibrary: ObservableObject {
                 return .complete
             }
         }
-        try await start(source, replacing: nil)
+        try await start(source, replacing: nil, onCreated: onCreated)
         return .active
     }
 
@@ -861,7 +943,7 @@ final class DeviceLibrary: ObservableObject {
     }
 
     private func start(_ source: Entry, replacing prior: Transfer?, followUp: Transfer.FollowUp? = nil,
-                       playlist: URL? = nil) async throws {
+                       playlist: URL? = nil, onCreated: () -> Void = {}) async throws {
         try drive.api.check()
         guard currentLogin else { throw Issue.changed }
         var rejected = Set<URL>()
@@ -889,6 +971,10 @@ final class DeviceLibrary: ObservableObject {
             }
             guard currentLogin, url.scheme?.lowercased() == "https", node.node != nil else { throw Issue.changed }
             item = node
+            if let expected = item.size, let free = Self.space?.free, url != item.stream,
+               expected - min(expected, prior?.checkpoint?.offset ?? 0) > free {
+                throw DeviceStorageFull()
+            }
             let sameSource = prior?.source.node == item.node && prior?.source.source == item.source
             if url.pathExtension.lowercased() == "m3u8" {
                 if sameSource, followUp != .remoteStream, let prior, DownloadOrigin(prior.source) == DownloadOrigin(item),
@@ -944,6 +1030,7 @@ final class DeviceLibrary: ObservableObject {
                 if let old = prior.checkpoint { discard(old) }
             }
             run(task, attempt: attempt)
+            onCreated()
         } catch {
             task.cancel()
             throw error
@@ -1029,7 +1116,7 @@ final class DeviceLibrary: ObservableObject {
                     $0.attempt == row.attempt && $0.state == .active
                 }), !appending.contains(row.attempt), !sink.awaitingCompletion(row.attempt),
                    deliveries[row.attempt] == nil else { return }
-                fail(i, error.localizedDescription, retryWhenConnected: error is URLError || error is CancellationError)
+                fail(i, error.userMessage, retryWhenConnected: error is URLError || error is CancellationError)
                 persist()
             }
         }
@@ -1066,7 +1153,7 @@ final class DeviceLibrary: ObservableObject {
                 guard currentLogin else { return }
                 discard(point)
                 if let i = book.transfers.firstIndex(where: { $0.attempt == attempt }) {
-                    fail(i, error.localizedDescription)
+                    fail(i, error.userMessage)
                     persist()
                 }
             }
@@ -1116,7 +1203,7 @@ final class DeviceLibrary: ObservableObject {
             return
         case .whole:
             do { try nextPart(i, checkpoint: nil, whole: true) }
-            catch { fail(i, error.localizedDescription); persist() }
+            catch { fail(i, error.userMessage); persist() }
             return
         case .missingFile, .playlist:
             guard row.state == .active else { return }
@@ -1140,7 +1227,7 @@ final class DeviceLibrary: ObservableObject {
                 // Retry the same range once, never using an uncommitted byte counter.
                 do {
                     try nextPart(i, checkpoint: row.checkpoint, whole: row.whole != false, restarted: true)
-                } catch { fail(i, error.localizedDescription); persist() }
+                } catch { fail(i, error.userMessage); persist() }
                 return
             }
             if cancelled, row.restarted != true {
@@ -1216,12 +1303,13 @@ final class DeviceLibrary: ObservableObject {
                 if url != final { try fm.moveItem(at: url, to: final) }
             }
             let entry = Entry(id: row.localID ?? UUID().uuidString, name: origin.name,
-                              kind: package ? .video : origin.kind, size: size, created: Date(), cover: origin.cover)
+                              kind: package ? .video : origin.kind, size: size, created: Date(), cover: origin.cover,
+                              duration: origin.duration, audioHint: origin.audioHint)
             var next = book
             let existing = next.files.firstIndex(where: { $0.id == entry.id })
             let file = DeviceFile(entry: entry, path: path, package: package,
                                   favorite: existing.map { next.files[$0].favorite } ?? false,
-                                  origin: DownloadOrigin(origin))
+                                  origin: DownloadOrigin(origin), folder: existing.flatMap { next.files[$0].folder })
             if let existing { next.files[existing] = file }
             else { next.files.insert(file, at: 0) }
             next.transfers[index].localID = entry.id
@@ -1237,8 +1325,8 @@ final class DeviceLibrary: ObservableObject {
             try commit(next)
             if let checkpoint = row.checkpoint { discard(checkpoint) }
         } catch {
-            fail(index, error.localizedDescription)
-            self.error = error.localizedDescription
+            fail(index, error.userMessage)
+            self.error = error.userMessage
         }
         return true
     }

@@ -3,6 +3,11 @@ import ImageIO
 import QuickLookThumbnailing
 
 extension Color {
+    init(billowRGB value: UInt32) {
+        self.init(red: Double((value >> 16) & 255) / 255,
+                  green: Double((value >> 8) & 255) / 255, blue: Double(value & 255) / 255)
+    }
+
     static let paper = Color("Paper"), surface = Color("Surface"), ink = Color("Ink")
     static let secondaryInk = Color("SecondaryInk"), brand = Color("Accent")
     static let actionFill = Color("Action"), actionLabel = Color("OnAction")
@@ -15,6 +20,65 @@ extension Color {
 extension Drive {
     var availableSpaceLabel: String {
         remaining.map(formatBytes) ?? L(readingInventory ? "Checking space" : "Size unavailable")
+    }
+}
+
+extension TransferLimits {
+    func uploadWarning(for bytes: Int64) -> String? {
+        guard let maximum, !allowsUpload(size: bytes) else { return nil }
+        if requiresPlusForUploads { return L("Uploads require Plus.") }
+        let size = formatBytes(bytes)
+        let limit = formatBytes(maximum)
+        // A file just over the byte limit may round to the same label as the limit.
+        if size == limit {
+            return String(format: L("This file exceeds the %@ limit."), locale: appLocale, limit)
+        }
+        return String(format: L("%@ exceeds the %@ limit per file."), locale: appLocale, size, limit)
+    }
+}
+
+// Keep the measured summary independent of the button's ideal width, including
+// when a localized action grows or a progress indicator appears.
+struct SelectionSummary: View {
+    let count: String
+    let size: String
+
+    var body: some View {
+        let quantity = Text(verbatim: count).font(.subheadline.weight(.medium)).foregroundStyle(Color.secondaryInk)
+        let amount = Text(verbatim: size).font(.body.weight(.semibold)).foregroundStyle(Color.ink)
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                quantity.fixedSize()
+                Spacer(minLength: 0)
+                amount.fixedSize()
+            }
+            VStack(alignment: .leading, spacing: 4) { quantity; amount }
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .monospacedDigit()
+        .accessibilityElement(children: .combine)
+    }
+}
+
+extension View {
+    // The content inset belongs to the material. The second inset belongs to
+    // the page and must not disappear when the actions move into the scroll view.
+    func fileActionCard(top: CGFloat = 16) -> some View {
+        self.frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 16).padding(.top, top).padding(.bottom, 16)
+            .billowFrost(radius: 26)
+    }
+
+    func pinnedFileActions(in geometry: GeometryProxy, width: CGFloat) -> some View {
+        let margins = geometry.billowContentMargins
+        let safe = geometry.safeAreaInsets
+        return self.frame(maxWidth: width)
+            .padding(.leading, max(20, margins.leading - safe.leading))
+            .padding(.trailing, max(20, margins.trailing - safe.trailing))
+            .padding(.top, 8).padding(.bottom, 12)
+            .protectedBar()
+            .layoutPriority(1)
     }
 }
 
@@ -188,11 +252,12 @@ struct PageHead: View {
     var body: some View {
         ViewThatFits(in: .horizontal) {
             if !type.isAccessibilitySize {
-                HStack(spacing: 14) {
-                    back.fixedSize()
+                HStack(spacing: 8) {
+                    ZStack(alignment: .leading) { action.hidden().accessibilityHidden(true); back }
+                    Spacer(minLength: 0)
                     heading.fixedSize()
                     Spacer(minLength: 0)
-                    action.fixedSize()
+                    ZStack(alignment: .trailing) { Color.clear.frame(width: 44, height: 1); action }
                 }
             }
             VStack(alignment: .leading, spacing: 6) {
@@ -204,7 +269,7 @@ struct PageHead: View {
                     }
                     VStack(alignment: .leading, spacing: 0) { back; action }
                 }
-                heading
+                heading.frame(maxWidth: .infinity)
             }
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -215,7 +280,7 @@ struct PageHead: View {
         if let title {
             Text(verbatim: title).font(.title3.weight(.semibold)).tracking(-0.35)
                 .fixedSize(horizontal: false, vertical: true)
-                .multilineTextAlignment(.leading).accessibilityAddTraits(.isHeader)
+                .multilineTextAlignment(.center).accessibilityAddTraits(.isHeader)
         }
     }
 
@@ -259,17 +324,19 @@ struct ShelfHeader<Accessory: View>: View {
             : AnyLayout(HStackLayout(spacing: 12))
         VStack(alignment: .leading, spacing: 12) {
             layout {
-                if home {
-                    Text(verbatim: "Billow")
-                        .font(.system(.largeTitle, design: .serif, weight: .semibold))
-                        .tracking(-0.9).frame(maxWidth: .infinity, alignment: .leading)
-                        .accessibilityAddTraits(.isHeader)
-                } else if showsSearch {
-                    searchButton
+                if showsSearch {
+                    Text(verbatim: L(home ? "Home" : "Files"))
+                        .font(.title2.weight(.semibold)).tracking(-0.5)
+                        .frame(maxWidth: .infinity, alignment: .leading).accessibilityAddTraits(.isHeader)
                 } else {
                     accessory.frame(maxWidth: .infinity, alignment: .leading)
                 }
-                plansButton
+                HStack(spacing: 8) {
+                    if !home {
+                        IconAction(glyph: "Search", label: L("Search"), color: .brand) { desk.push(.search) }
+                    }
+                    plansButton
+                }
             }
             if home && showsSearch { searchButton }
             if !home && showsSearch { accessory }
@@ -333,13 +400,11 @@ struct ViewSwitcher<Value: Hashable>: View {
     }
 
     var body: some View {
-        Group {
-            if #available(iOS 26.0, *), !solid {
-                GlassEffectContainer(spacing: 3) { buttons }
-            } else { buttons }
-        }
+        // Keep the labels outside the refracting layer. On a material toolbar
+        // a shared glass container can wash out the selected label entirely.
+        buttons
         .padding(4)
-        .background(Color.insetSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .background(Color.brand.opacity(solid ? 0.16 : 0.11), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .simultaneousGesture(slide, including: stacked || !enabled ? .subviews : .all)
         .sensoryFeedback(.selection, trigger: selectionTick)
@@ -363,16 +428,13 @@ struct ViewSwitcher<Value: Hashable>: View {
         .animation(reduceMotion ? nil : .snappy(duration: preview == nil ? 0.22 : 0.13), value: highlighted)
     }
 
-    @ViewBuilder private var lens: some View {
+    private var lens: some View {
         let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
-        if #available(iOS 26.0, *), !solid {
-            Color.clear.glassEffect(.regular.interactive(!reduceMotion), in: shape)
-                .glassEffectID("selector", in: indicator)
-        } else {
-            shape.fill(Color.surface)
-                .overlay { shape.strokeBorder(solid ? Color.brand : Color.hairline, lineWidth: solid ? 1 : 0.5) }
-                .matchedGeometryEffect(id: "selector", in: indicator)
-        }
+        return shape.fill(Color.surface.opacity(solid ? 1 : 0.94))
+            .overlay { shape.strokeBorder(solid ? Color.brand : Color.hairline, lineWidth: solid ? 1 : 0.5) }
+            .shadow(color: Color.ink.opacity(solid ? 0 : 0.08), radius: 3, y: 1)
+            .matchedGeometryEffect(id: "selector", in: indicator)
+            .allowsHitTesting(false)
     }
 
     // Preview while scrubbing. Do not launch data loads until the user lifts a finger.
@@ -433,6 +495,21 @@ struct IndexTabFace: View {
     }
 }
 
+struct BillowIllustration: View {
+    let name: String
+    init(_ name: String) { self.name = name }
+
+    var body: some View {
+        let weight: (saturation: Double, brightness: Double) = switch name {
+        case "DriveHarbor", "StorageBox", "PlusCrown", "SkyVoyage": (0.76, 0.085)
+        case "FilesEmpty", "UploadPaper", "TransferComplete", "WatchEmpty", "SearchMiss", "LinkOrbit": (1, 0)
+        default: (0.85, 0.05)
+        }
+        Image(decorative: name).renderingMode(.original).resizable().scaledToFit()
+            .saturation(weight.saturation).brightness(weight.brightness).accessibilityHidden(true)
+    }
+}
+
 struct EmptyShelf: View {
     let glyph: String
     let title: String
@@ -476,7 +553,7 @@ struct EmptyShelf: View {
                     }.fixedSize(horizontal: true, vertical: true)
                 }
                 VStack(spacing: 16) {
-                    emblem(width: type.isAccessibilitySize ? 108 : min(210, max(132, columnHeight * 0.26)))
+                    emblem(width: type.isAccessibilitySize ? 108 : min(156, max(132, columnHeight * 0.26)))
                     labels(centered: true).frame(maxWidth: 332)
                 }
             }
@@ -487,9 +564,7 @@ struct EmptyShelf: View {
 
     @ViewBuilder private func emblem(width: CGFloat) -> some View {
         if let artwork {
-            Image(decorative: artwork).resizable().scaledToFit()
-                .frame(maxWidth: width, maxHeight: width * 0.72)
-                .accessibilityHidden(true)
+            BillowIllustration(artwork).frame(maxWidth: width, maxHeight: width)
         } else {
             Glyph(name: glyph, size: compact ? 24 : 36).foregroundStyle(Color.brand)
         }
@@ -509,7 +584,7 @@ struct EmptyShelf: View {
                     TextAction(actionTitle, action)
                 } else {
                     Button(action: action) { Text(verbatim: actionTitle) }
-                        .buttonStyle(BillowButton(compact: true)).padding(.top, 10)
+                        .buttonStyle(BillowButton(primary: true)).frame(maxWidth: 290).padding(.top, 10)
                 }
             }
         }
@@ -532,11 +607,11 @@ private actor CoverImages {
         cache.setObject(image, forKey: key, cost: cost)
     }
 
-    func load(_ url: URL, scope: String) async -> UIImage? {
-        let key = (scope + "|" + url.absoluteString) as NSString
+    func load(_ url: URL, scope: String, pixels: Int) async -> UIImage? {
+        let key = (scope + "|\(pixels)|" + url.absoluteString) as NSString
         if let image = cache.object(forKey: key) { return image }
         if url.isFileURL {
-            let request = QLThumbnailGenerator.Request(fileAt: url, size: CGSize(width: 288, height: 288),
+            let request = QLThumbnailGenerator.Request(fileAt: url, size: CGSize(width: CGFloat(pixels), height: CGFloat(pixels)),
                                                        scale: 1, representationTypes: .thumbnail)
             guard let image = try? await QLThumbnailGenerator.shared.generateBestRepresentation(for: request).uiImage else { return nil }
             cacheImage(image, key: key)
@@ -555,7 +630,7 @@ private actor CoverImages {
                 data.append(byte)
             }
             let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceThumbnailMaxPixelSize: 288]
+                kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceThumbnailMaxPixelSize: pixels]
             guard let source = CGImageSourceCreateWithData(data as CFData, nil),
                   let thumb = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
             let image = UIImage(cgImage: thumb)
@@ -565,64 +640,242 @@ private actor CoverImages {
     }
 }
 
+private struct CoverRequest: Equatable {
+    let scope: String
+    let pixels: Int
+    var urls: [URL] = []
+    var fallback: String?
+
+    mutating func append(_ url: URL?) {
+        if let url, !urls.contains(url) { urls.append(url) }
+    }
+
+    mutating func append(_ entry: Entry) {
+        append(entry.cover)
+        if entry.kind == .image { append(entry.original) }
+    }
+}
+
 struct FileBadge: View {
     @EnvironmentObject private var desk: Desk
     @EnvironmentObject private var drive: Drive
-    @State private var thumbnail: UIImage?
+    @State private var loaded: (request: CoverRequest, image: UIImage)?
 
     let item: Entry
     var format: String? = nil
     var gallery = false
     var previewSize: CGSize? = nil
+    var immersive = false
+    var localFolder: FolderPreview? = nil
+
     private var current: Entry { item.node.flatMap { drive.inventory?.nodes[$0] } ?? item }
     private var ext: String { format ?? (item.name as NSString).pathExtension.uppercased() }
-    private var symbol: String? { item.kind == .folder ? "Folder" : (ext.isEmpty || ext.count > 5 ? "Document" : nil) }
     private var colors: (ink: Color, fill: Color) {
-        if item.kind == .folder { return (.brand, .tintPaper) }
         if item.kind == .video { return (.fileVideo, .videoTint) }
         if ext == "PDF" { return (.filePDF, .pdfTint) }
         return (.secondaryInk, .insetSurface)
     }
+
+    private var folder: FolderPreview? {
+        if let localFolder { return localFolder }
+        guard item.kind == .folder, let id = item.node, let inventory = drive.inventory,
+              let node = inventory.nodes[id], node.kind == .folder, !drive.isLocked(node),
+              node.childrenSyncStatus != 1, item.childrenSyncStatus != 1 else { return nil }
+        if let summary = inventory.folderPreviews[id] { return summary }
+        // A share or a folder still syncing has no reliable zero count.
+        return node.needsStorageScan ? nil : FolderPreview()
+    }
+
+    private func request(for folder: FolderPreview?) -> CoverRequest {
+        let pixels = immersive ? 1080 : (gallery || previewSize != nil ? 540 : 288)
+        var request = CoverRequest(scope: desk.scope, pixels: pixels)
+        let isFolder = item.kind == .folder
+        if isFolder && (folder?.count == 0 || drive.isLocked(current)) { return request }
+        let media = isFolder ? folder?.media : current
+        if let media {
+            if isFolder && drive.isLocked(media) { return request }
+            if media.node == nil, media.source == nil, media.kind == .image || media.kind == .video,
+               let file = desk.device.book.files.first(where: { $0.id == media.id }), !file.package {
+                request.append(desk.device.url(file))
+            }
+            request.append(media)
+            if media.kind != .document || media.isAudio {
+                request.fallback = media.source ?? (isFolder ? nil : item.source)
+            }
+        }
+        if isFolder { request.append(current.cover) }
+        request.append(item)
+        return request
+    }
+
     var body: some View {
+        let summary = folder
+        let key = request(for: summary)
+        let image = loaded?.request == key ? loaded?.image : nil
         Group {
-            if let symbol {
-                Glyph(name: symbol, size: gallery ? 36 : 21)
+            if item.kind == .folder {
+                FolderStack(image: image, count: summary?.count, grid: gallery)
+            } else if immersive {
+                LinearGradient(colors: [Color(billowRGB: 0x24346B), Color(billowRGB: 0x4361C7)],
+                               startPoint: .topLeading, endPoint: .bottomTrailing)
+                    .overlay { if let image { CoverPhoto(image: image) } }
             } else {
-                Text(verbatim: ext).font(.system(size: gallery ? 15 : 11, weight: .bold, design: .monospaced))
-                    .lineLimit(1).minimumScaleFactor(0.75).tracking(-0.25)
+                file(image)
             }
-        }.frame(width: gallery ? nil : (previewSize?.width ?? 46), height: gallery ? 106 : (previewSize?.height ?? 44))
-            .frame(maxWidth: gallery ? .infinity : nil).foregroundStyle(colors.ink)
-            .background(colors.fill, in: RoundedRectangle(cornerRadius: 12))
-            .overlay {
-                if let thumbnail {
-                    GeometryReader { proxy in
-                        Image(uiImage: thumbnail).resizable().scaledToFill()
-                            .frame(width: proxy.size.width, height: proxy.size.height)
-                            .clipShape(RoundedRectangle(cornerRadius: 12))
-                    }.allowsHitTesting(false)
+        }
+        .frame(width: gallery ? nil : (previewSize?.width ?? 50), height: previewSize?.height ?? (gallery ? 112 : 48))
+        .frame(maxWidth: gallery ? .infinity : nil)
+        .accessibilityHidden(true)
+        .task(id: key) {
+            if loaded?.request == key { return }
+            loaded = nil
+            for url in key.urls {
+                guard !Task.isCancelled else { return }
+                if let result = await CoverImages.shared.load(url, scope: key.scope, pixels: key.pixels) {
+                    if !Task.isCancelled { loaded = (key, result) }
+                    return
                 }
             }
-            .accessibilityHidden(true)
-            .task(id: current) {
-                thumbnail = nil
-                let local = desk.device.book.files.first { $0.id == item.id }
-                var candidates: [URL] = []
-                if let local, !local.package, [.video, .image].contains(item.kind) { candidates.append(desk.device.url(local)) }
-                if let cover = current.cover ?? item.cover { candidates.append(cover) }
-                if current.kind == .image, let original = current.original, !candidates.contains(original) { candidates.append(original) }
-                var result: UIImage?
-                for url in candidates {
-                    if Task.isCancelled { return }
-                    result = await CoverImages.shared.load(url, scope: desk.scope)
-                    if result != nil { break }
-                }
-                if result == nil, !Task.isCancelled, let code = current.source,
-                   let next = await drive.fallbackCover(code), !candidates.contains(next), !Task.isCancelled {
-                    result = await CoverImages.shared.load(next, scope: desk.scope)
-                }
-                if !Task.isCancelled { thumbnail = result }
+            if !Task.isCancelled, let code = key.fallback, let url = await drive.fallbackCover(code),
+               !Task.isCancelled, !key.urls.contains(url),
+               let result = await CoverImages.shared.load(url, scope: key.scope, pixels: key.pixels), !Task.isCancelled {
+                loaded = (key, result)
             }
+        }
+    }
+
+    private func file(_ image: UIImage?) -> some View {
+        let glyph = item.kind == .image ? "PhotoImport" : item.canExportMedia ? "Play" : "Document"
+        return colors.fill.overlay {
+            if let image {
+                CoverPhoto(image: image)
+            } else {
+                VStack(spacing: 2) {
+                    Glyph(name: glyph, size: gallery ? 34 : 19)
+                    if item.kind == .document && !ext.isEmpty && ext.count <= 5 {
+                        Text(verbatim: ext).font(.system(size: gallery ? 12 : 9, weight: .bold, design: .monospaced))
+                            .lineLimit(1).minimumScaleFactor(0.75)
+                    }
+                }.foregroundStyle(colors.ink)
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: gallery ? 12 : 8.5, style: .continuous))
+        .overlay(alignment: .bottomTrailing) {
+            let duration = (current.duration ?? item.duration).flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+            if item.kind == .video && previewSize == nil && (image != nil || duration != nil) {
+                HStack(spacing: 3) {
+                    if image != nil && (gallery || duration == nil) { Glyph(name: "Play", size: gallery ? 10 : 8) }
+                    if let duration {
+                        Text(verbatim: playbackTime(duration))
+                            .font(.system(size: gallery ? 10.5 : 9, weight: .semibold)).monospacedDigit()
+                            .lineLimit(1).minimumScaleFactor(0.76)
+                    }
+                }
+                .padding(.horizontal, gallery ? 7 : 4).padding(.vertical, gallery ? 4 : 2)
+                .foregroundStyle(.white).background(.black.opacity(0.62), in: Capsule())
+                .padding(gallery ? 6 : 2)
+            }
+        }
+    }
+}
+
+private struct CoverPhoto: View {
+    let image: UIImage
+    var body: some View {
+        GeometryReader { proxy in
+            Image(uiImage: image).resizable().scaledToFill()
+                .frame(width: proxy.size.width, height: proxy.size.height).clipped()
+        }.allowsHitTesting(false)
+    }
+}
+
+private struct FolderStack: View {
+    let image: UIImage?
+    let count: Int?
+    let grid: Bool
+    @Environment(\.colorScheme) private var scheme
+    private var dark: Bool { scheme == .dark }
+    private var blue: Color { Color(billowRGB: dark ? 0x4964E4 : 0x314DC7) }
+
+    var body: some View {
+        GeometryReader { proxy in
+            let width = proxy.size.width
+            let middle = RoundedRectangle(cornerRadius: grid ? 11 : 8, style: .continuous)
+            let front = RoundedRectangle(cornerRadius: grid ? 12 : 8.5, style: .continuous)
+            ZStack(alignment: .bottom) {
+                RoundedRectangle(cornerRadius: grid ? 11 : 7.5, style: .continuous)
+                    .fill(blue)
+                    .frame(width: width * 0.84, height: grid ? 88 : 35)
+                    .rotationEffect(.degrees(4.6))
+                    .offset(x: grid ? 6 : 3, y: grid ? -17 : -8)
+                middle.fill(Color(billowRGB: dark ? 0x34477A : 0xB8CCFF))
+                    .overlay(middle.strokeBorder(.white.opacity(dark ? 0.22 : 0.65), lineWidth: 1))
+                    .frame(width: width * 0.91, height: grid ? 90 : 36)
+                    .rotationEffect(.degrees(2.3))
+                    .offset(x: grid ? 3 : 1.5, y: grid ? -10 : -4.5)
+                LinearGradient(colors: [Color(billowRGB: dark ? 0x253050 : 0xF2F6FF),
+                                        Color(billowRGB: dark ? 0x1C2338 : 0xE4ECFF)],
+                               startPoint: .topLeading, endPoint: .bottomTrailing)
+                    .overlay {
+                        if let image {
+                            CoverPhoto(image: image)
+                        } else {
+                            VStack(spacing: 3) {
+                                Glyph(name: "DockFiles", size: grid ? 23 : 18)
+                                if grid && count == 0 {
+                                    Text(verbatim: L("Empty")).font(.system(size: 10, weight: .semibold))
+                                }
+                            }.foregroundStyle(Color(billowRGB: dark ? 0x8FA4FF : 0x314DC7))
+                        }
+                    }
+                    .frame(width: width, height: grid ? 92 : 37)
+                    .clipShape(front)
+                    .overlay(front.strokeBorder(.white.opacity(dark ? 0.22 : 1), lineWidth: grid ? 2 : 1.5))
+                    .overlay(alignment: grid ? .bottomLeading : .bottomTrailing) {
+                        if image != nil || (count ?? 0) > 0 { badge }
+                    }
+                    .shadow(color: dark ? .black.opacity(0.52) : Color(billowRGB: 0x182662).opacity(0.18), radius: 8, y: 4)
+            }.frame(width: width, height: proxy.size.height, alignment: .bottom)
+        }.clipped()
+    }
+
+    @ViewBuilder private var badge: some View {
+        if grid {
+            HStack(spacing: 4) {
+                Glyph(name: "DockFilesSelected", size: 11)
+                if let count {
+                    Text(verbatim: count.formatted(.number.locale(appLocale)))
+                        .font(.system(size: 10, weight: .semibold)).lineLimit(1)
+                }
+            }
+            .foregroundStyle(.white).padding(.horizontal, 7).padding(.vertical, 3)
+            .background(blue, in: Capsule()).padding(6)
+        } else {
+            Glyph(name: "DockFilesSelected", size: 10).foregroundStyle(.white)
+                .frame(width: 15, height: 15)
+                .background(blue, in: RoundedRectangle(cornerRadius: 4.5)).padding(2)
+        }
+    }
+}
+
+struct GridCaption: View {
+    let title: String
+    let detail: String
+    var hasAction = false
+    @ScaledMetric(relativeTo: .footnote) private var titleSize: CGFloat = 13.5
+    @ScaledMetric(relativeTo: .caption) private var detailSize: CGFloat = 11.5
+    @ScaledMetric(relativeTo: .footnote) private var titleHeight: CGFloat = 32
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(verbatim: title).font(.system(size: titleSize, weight: .semibold))
+                .lineLimit(2).truncationMode(.middle).fixedSize(horizontal: false, vertical: true)
+                .frame(height: titleHeight, alignment: .topLeading)
+            Text(verbatim: detail).font(.system(size: detailSize)).monospacedDigit()
+                .foregroundStyle(Color.secondaryInk).lineLimit(1).truncationMode(.tail)
+        }
+        .padding(.trailing, hasAction ? 44 : 0)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -635,18 +888,29 @@ struct EntryRow: View {
     var selected: Bool? = nil
     var optionsLabel: String? = nil
     var showsDisclosure = false
+    var showsDivider = true
+    var localFolder: FolderPreview? = nil
+    var trailingGlyph = "More"
+    var removeCopy: (() -> Void)? = nil
+    var removeBookmark: (() -> Void)? = nil
     @Environment(\.dynamicTypeSize) private var type
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 4) {
                 Button(action: open) {
                     HStack(spacing: 12) {
-                        FileBadge(item: item, format: format)
+                        FileBadge(item: item, format: format, localFolder: localFolder)
                         VStack(alignment: .leading, spacing: 4) {
                             Text(verbatim: item.name).font(.body.weight(.medium))
                                 .lineLimit(type.isAccessibilitySize ? nil : (showsDisclosure ? 3 : 2))
                                 .truncationMode(.middle)
-                            Text(verbatim: subtitle ?? item.displaySize).font(.caption).monospacedDigit()
+                            HStack(spacing: 5) {
+                                if removeBookmark == nil && subtitle?.contains(L("Bookmarked")) == true { Glyph(name: "FavoriteMark", size: 12).foregroundStyle(Color.brand) }
+                                Text(verbatim: subtitle ?? item.displaySize)
+                                if item.canExportMedia, let duration = item.duration, duration > 0 {
+                                    Text(verbatim: "· " + playbackTime(duration)).fixedSize()
+                                }
+                            }.font(.caption).monospacedDigit()
                                 .foregroundStyle(Color.secondaryInk)
                         }.frame(maxWidth: .infinity, alignment: .leading).multilineTextAlignment(.leading)
                         if trailing == nil && (item.kind == .folder || showsDisclosure) {
@@ -654,17 +918,25 @@ struct EntryRow: View {
                         }
                     }.padding(.vertical, 9).frame(minHeight: 64).contentShape(Rectangle())
                 }.buttonStyle(BillowPress())
+                if let removeCopy {
+                    IconAction(glyph: "CleanShelf", label: L("Delete") + " · " + item.name + " · " + (subtitle ?? ""),
+                               color: .ember, action: removeCopy)
+                }
+                if let removeBookmark {
+                    IconAction(glyph: "FavoriteMark", label: L("Remove bookmark") + " · " + item.name,
+                               color: .brand, action: removeBookmark)
+                }
                 if let trailing {
                     if let selected {
                         SelectionControl(selected: selected, name: item.name, action: trailing)
                     } else {
                         IconAction(
-                            glyph: "More", label: optionsLabel ?? (L("More") + " · " + item.name),
-                            color: .secondaryInk, action: trailing)
+                            glyph: trailingGlyph, label: optionsLabel ?? (L("More") + " · " + item.name),
+                            color: .brand, action: trailing)
                     }
                 }
             }
-            Hairline().padding(.leading, 56)
+            if showsDivider { Hairline().padding(.leading, 62) }
         }
     }
 }
@@ -752,6 +1024,7 @@ struct Meter: View {
     let fraction: Double
     var tint: Color = .brand
     var track: Color = .insetSurface
+    var height: CGFloat = 5
     var body: some View {
         GeometryReader { geometry in
             ZStack(alignment: .leading) {
@@ -759,7 +1032,7 @@ struct Meter: View {
                 Capsule().fill(tint).frame(
                     width: geometry.size.width * CGFloat(min(1, max(0, fraction.isFinite ? fraction : 0))))
             }
-        }.frame(height: 5).accessibilityHidden(true)
+        }.frame(height: height).accessibilityHidden(true)
     }
 }
 
@@ -782,6 +1055,7 @@ struct AvailableSpace: View {
 struct StorageMeter: View {
     let used: Int64
     let capacity: Int64
+    var base: Int64? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -790,6 +1064,21 @@ struct StorageMeter: View {
                             formatBytes(used), formatBytes(capacity))
         let share = fraction.formatted(.percent.precision(.fractionLength(0...1)).locale(appLocale))
         VStack(alignment: .leading, spacing: 8) {
+            if let base, base < capacity, capacity > 0 {
+                let bonus = formatBytes(capacity - base)
+                HStack(spacing: 4) {
+                    Text(verbatim: L("Base storage") + " · " + formatBytes(base))
+                    Spacer()
+                    Text(verbatim: "+" + bonus).foregroundStyle(Color.brand)
+                }.font(.caption.weight(.medium))
+                GeometryReader { proxy in
+                    let width = proxy.size.width * CGFloat(base) / CGFloat(capacity)
+                    HStack(spacing: 0) {
+                        Color.brand.frame(width: width)
+                        Color.brand.opacity(0.28)
+                    }
+                }.frame(height: 5).clipShape(Capsule())
+            }
             Meter(fraction: fraction, tint: used > capacity ? .ember : .brand, track: Color.secondaryInk.opacity(0.14))
                 .animation(reduceMotion ? nil : .smooth(duration: 0.24), value: fraction)
             ViewThatFits(in: .horizontal) {
@@ -811,7 +1100,7 @@ struct TransferSuccessArt: View {
     @State private var revealed = false
 
     var body: some View {
-        Image(decorative: "TransferComplete").resizable().scaledToFit()
+        BillowIllustration("TransferComplete")
             .offset(y: revealed || reduceMotion ? 0 : 8)
             .opacity(revealed || reduceMotion ? 1 : 0.4)
             .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: revealed)
@@ -841,15 +1130,32 @@ struct LoadingGlyph: View {
     }
 }
 
+struct CloudWarning: View {
+    let message: String
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Glyph(name: "CloudWarning", size: 23)
+            Text(verbatim: message).font(.callout.weight(.medium))
+                .fixedSize(horizontal: false, vertical: true)
+                .multilineTextAlignment(.leading)
+        }
+        .foregroundStyle(Color.ember)
+        .padding(14).frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.ember.opacity(0.09), in: RoundedRectangle(cornerRadius: 15))
+    }
+}
+
 struct ProgressMessage: View {
     let line: String
+    var centered = false
     var body: some View {
         HStack(spacing: 12) {
             LoadingGlyph()
             Text(verbatim: line).font(.subheadline.weight(.medium)).foregroundStyle(Color.secondaryInk)
-                .fixedSize(horizontal: false, vertical: true).multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true).multilineTextAlignment(centered ? .center : .leading)
         }
-        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: centered ? .center : .leading)
         .padding(.vertical, 4)
         .accessibilityElement(children: .combine)
     }
@@ -880,21 +1186,36 @@ struct FileRetry: View {
     }
 }
 
+struct ErrorStateView: View {
+    let message: String
+    var label = L("Retry")
+    let action: () -> Void
+    var body: some View {
+        VStack(spacing: 14) {
+            BillowIllustration("SearchMiss").frame(width: 104, height: 98)
+            Text(verbatim: message).font(.body.weight(.medium))
+                .fixedSize(horizontal: false, vertical: true).multilineTextAlignment(.center)
+            Button(action: action) { Text(verbatim: label) }
+                .buttonStyle(BillowButton(primary: true)).frame(maxWidth: 268)
+        }
+        .padding(18).frame(maxWidth: .infinity).billowFrost(radius: 24)
+    }
+}
+
 struct Problem: View {
     let message: String
     let retry: () -> Void
+    var body: some View { ErrorStateView(message: message, action: retry) }
+}
+
+struct CloseControl: View {
+    var label = L("Close")
+    let action: () -> Void
     var body: some View {
-        let issue = Text(verbatim: message).font(.subheadline).foregroundStyle(Color.ember)
-            .fixedSize(horizontal: false, vertical: true)
-        let button = Button(L("Retry"), action: retry).buttonStyle(BillowButton(compact: true))
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 12) {
-                issue.fixedSize()
-                Spacer(minLength: 0)
-                button.fixedSize()
-            }
-            VStack(alignment: .leading, spacing: 10) { issue; button }
-        }.frame(maxWidth: .infinity, alignment: .leading)
+        Button(action: action) {
+            Text(verbatim: "×").font(.system(size: 25, weight: .medium)).frame(width: 44, height: 44)
+                .foregroundStyle(Color.ink).controlGlass(in: Circle(), interactive: true).contentShape(Circle())
+        }.buttonStyle(BillowPress()).accessibilityLabel(Text(verbatim: label))
     }
 }
 // A faint reflection from the same cover across the workspace gives the
@@ -919,6 +1240,7 @@ struct BillowBackdrop: View {
 }
 
 struct Column<Content: View, Header: View>: View {
+    @Environment(\.dynamicTypeSize) private var type
     @Environment(\.dockClearance) private var dockClearance
     let width: CGFloat
     let spacing: CGFloat
@@ -946,37 +1268,32 @@ struct Column<Content: View, Header: View>: View {
             let margins = geometry.billowContentMargins
             let leading = max(safe.leading + 20, margins.leading)
             let trailing = max(safe.trailing + 20, margins.trailing)
-            // Editable pages keep SwiftUI's keyboard-adjusted lower boundary.
-            let edges: Edge.Set = dismissKeyboard == nil ? .all : [.top, .horizontal]
-            let bottom = (dismissKeyboard == nil ? safe.bottom : 0) + dockClearance
-            ZStack(alignment: .top) {
+            let pinned = geometry.size.height > 340 && !type.isAccessibilitySize
+            let bottom = max(20, dockClearance)
+            VStack(spacing: 0) {
+                if pinned, let header {
+                    header.frame(maxWidth: width)
+                        .padding(.leading, leading).padding(.trailing, trailing)
+                        .padding(.vertical, 8).protectedBar(atTop: true)
+                        .background(.bar, ignoresSafeAreaEdges: .top)
+                        .overlay(alignment: .bottom) { Hairline() }
+                }
                 ScrollView {
-                    VStack(spacing: 0) {
-                        if let header {
-                            header
-                                .frame(maxWidth: width, alignment: .leading)
-                                .padding(.leading, leading).padding(.trailing, trailing)
-                                .padding(.top, safe.top + 8).padding(.bottom, 8)
-                                .frame(maxWidth: .infinity)
-                        }
-                        VStack(alignment: .leading, spacing: spacing) { content }
-                            .frame(maxWidth: width, alignment: .leading)
-                            .padding(.leading, leading).padding(.trailing, trailing)
-                            .padding(.top, header == nil ? safe.top + 10 : 12)
-                            .padding(.bottom, bottom + 20)
-                            .frame(maxWidth: .infinity)
+                    VStack(alignment: .leading, spacing: spacing) {
+                        if !pinned, let header { header }
+                        content
                     }
-                    .frame(minHeight: dismissKeyboard == nil ? nil : geometry.size.height + safe.top, alignment: .top)
+                    .frame(maxWidth: width, alignment: .leading)
+                    .padding(.leading, leading).padding(.trailing, trailing)
+                    .padding(.top, header == nil ? 10 : 12).padding(.bottom, bottom)
+                    .frame(maxWidth: .infinity)
+                    .frame(minHeight: dismissKeyboard == nil ? nil : geometry.size.height, alignment: .top)
                     .background { if let dismissKeyboard { KeyboardBackdrop(dismiss: dismissKeyboard) } }
                 }
                 .contentMargins(.bottom, bottom, for: .scrollIndicators)
                 .environment(\.columnHeight, geometry.size.height)
-                if safe.top > 0 {
-                    canvas.frame(height: safe.top)
-                        .allowsHitTesting(false).accessibilityHidden(true)
-                }
             }
-            .ignoresSafeArea(.container, edges: edges)
+            .ignoresSafeArea(.container, edges: .horizontal)
         }.scrollDismissesKeyboard(.interactively)
             .background {
                 if canvas == Color.paper { BillowBackdrop() }
@@ -1146,4 +1463,49 @@ extension View {
         modifier(FieldSurface(focused: focused))
     }
     func protectedBar(atTop: Bool = false) -> some View { modifier(BarProtection(atTop: atTop)) }
+}
+
+// A horizontal swipe requests the same confirmation as the visible row action.
+// Never delete a record as a side effect of scrolling or of finishing a drag.
+private struct RemoveRecordSwipe: ViewModifier {
+    @Environment(\.layoutDirection) private var direction
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @GestureState private var offset: CGFloat = 0
+    let request: () -> Void
+
+    private var sign: CGFloat { direction == .rightToLeft ? 1 : -1 }
+
+    func body(content: Content) -> some View {
+        content
+            .offset(x: reduceMotion ? 0 : offset * sign)
+            .background(alignment: .trailing) {
+                if offset > 0 {
+                    Text(verbatim: L("Remove record"))
+                        .font(.caption.weight(.semibold)).foregroundStyle(Color.ember)
+                        .frame(width: 88).multilineTextAlignment(.center)
+                        .opacity(min(1, max(0, (offset - 62) / 26)))
+                        .accessibilityHidden(true)
+                }
+            }
+            .clipped()
+            .contentShape(Rectangle())
+            .simultaneousGesture(DragGesture(minimumDistance: 24, coordinateSpace: .global)
+                .updating($offset) { value, state, _ in
+                    let distance = value.translation.width * sign
+                    if !reduceMotion && distance > 2 * abs(value.translation.height) {
+                        state = min(96, distance)
+                    }
+                }
+                .onEnded { value in
+                    let distance = value.translation.width * sign
+                    guard distance >= 88, distance > 2 * abs(value.translation.height) else { return }
+                    request()
+                })
+    }
+}
+
+extension View {
+    func onRemoveRecordSwipe(_ request: @escaping () -> Void) -> some View {
+        modifier(RemoveRecordSwipe(request: request))
+    }
 }

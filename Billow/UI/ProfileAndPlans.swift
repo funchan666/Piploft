@@ -5,6 +5,7 @@ import WebKit
 struct ProfileScreen: View {
     @EnvironmentObject var desk: Desk
     @EnvironmentObject var drive: Drive
+    @EnvironmentObject var device: DeviceLibrary
     @EnvironmentObject var ads: Advertising
     @EnvironmentObject var shop: Subscriptions
     @AppStorage(AppLanguage.preferenceKey) private var language = AppLanguage.defaultCode
@@ -19,16 +20,31 @@ struct ProfileScreen: View {
         }) {
             account
             storage
+            VStack(alignment: .leading, spacing: 10) {
+                RuleButton(title: L("On this device"), glyph: "DeviceMark", value: L("Clean up"), showsDivider: false) {
+                    desk.push(.local)
+                }
+                if let space = DeviceLibrary.space {
+                    StorageMeter(used: space.total - space.free, capacity: space.total)
+                    Text(verbatim: L("Available") + " · " + formatBytes(space.free))
+                        .font(.caption).foregroundStyle(Color.secondaryInk)
+                }
+                let bytes = device.book.files.compactMap(\.entry.size).reduce(Int64(0)) { (try? Wire.add($0, $1)) ?? Int64.max }
+                Text(verbatim: L("Billow files") + " · " + formatBytes(bytes)).font(.subheadline)
+            }.padding(16).billowFrost(radius: 20)
             VStack(alignment: .leading, spacing: 0) {
-                RuleButton(title: L("My shares"), glyph: "FileStack") { desk.push(.myShares) }
-                RuleButton(title: L("Link inbox"), glyph: "ShareLink", showsDivider: false) { desk.showLinkInbox() }
+                RuleButton(title: L("Transfers"), glyph: "Transfer") { desk.transfers = []; desk.tab = .transfers }
+                RuleButton(title: L("Export media"), glyph: "Play") { desk.exportRequest = MediaExportRequest() }
+                CacheRow()
+                RuleButton(title: L("My shares"), glyph: "ShareLink") { desk.push(.myShares) }
+                RuleButton(title: L("Link inbox"), glyph: "FileStack", showsDivider: false) { desk.showLinkInbox() }
             }
             .padding(.horizontal, 16).billowFrost(radius: 18)
             ProfileSection(title: L("Preferences")) {
-                RuleButton(title: L("Language"), value: language.isEmpty ? L("System language") :
+                RuleButton(title: L("Language"), glyph: "List", value: language.isEmpty ? L("System language") :
                             (appLocale.localizedString(forIdentifier: language) ?? language)) { desk.panel = .language }
-                RuleButton(title: ProfileGroup.playback.title) { desk.push(.profileSettings(.playback)) }
-                RuleButton(title: ProfileGroup.settings.title, showsDivider: false) { desk.push(.profileSettings(.settings)) }
+                RuleButton(title: ProfileGroup.playback.title, glyph: "Play") { desk.push(.profileSettings(.playback)) }
+                RuleButton(title: ProfileGroup.settings.title, glyph: "Organizer", showsDivider: false) { desk.push(.profileSettings(.settings)) }
             }
         }
     }
@@ -54,10 +70,16 @@ struct ProfileScreen: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if drive.member == true {
-                    Text(verbatim: L("Plus is active.")).font(.subheadline.weight(.semibold)).foregroundStyle(Color.brand)
+                    Text(verbatim: L("Plus is active")).font(.subheadline.weight(.semibold)).foregroundStyle(Color.brand)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            if !drive.api.owner.isEmpty {
+                IconAction(glyph: "FileStack", label: L("Copy account ID"), color: .brand) {
+                    UIPasteboard.general.string = drive.api.owner
+                    desk.notify(L("Account ID copied"))
+                }
+            }
         }
     }
 
@@ -80,13 +102,14 @@ struct ProfileScreen: View {
                 Text(verbatim: drive.availableSpaceLabel).font(.headline)
             }
             if let used = drive.inventory?.used, let capacity = drive.capacity, capacity > 0 {
-                StorageMeter(used: used, capacity: capacity)
+                StorageMeter(used: used, capacity: capacity, base: drive.member == false ? drive.quota.base : nil)
             } else if let base = drive.quota.base, drive.member == false {
                 Text(verbatim: L("Base storage") + " · " + formatBytes(base))
                     .font(.footnote).foregroundStyle(Color.secondaryInk)
             }
             if let error = drive.error { Problem(message: error, retry: refreshStorage).disabled(refreshing) }
-            if !shop.busy && !shop.suppressesAds && ads.mayReward {
+            if drive.member == false && !shop.busy && !shop.suppressesAds {
+                Text(verbatim: L(ads.mayReward ? "Watch an ad for space" : "Extra storage ads are unavailable.")).font(.footnote)
                 TextAction(L("Get more space")) { showSpaceOptions() }
             }
         }
@@ -128,9 +151,10 @@ struct ProfileScreen: View {
                 desk.activity {
                     guard try await ads.reward(bytes: bytes) else { throw Issue("Finish the ad to get extra storage.") }
                     desk.notice = Quota.rewardText(bytes: bytes)
+                    desk.taskEnded(allowInterstitial: false)
                 }
-            }, desk.cancel,
-        ])
+            }, Choice(L("Clean up")) { desk.panel = nil; desk.push(.storage(.largest)) }, desk.cancel,
+        ], kind: .storage)
     }
 }
 
@@ -157,6 +181,8 @@ struct ProfileSettingsScreen: View {
     @EnvironmentObject var drive: Drive
     @AppStorage("billow.rate") private var rate = 1.0
     @AppStorage("billow.loop") private var loop = false
+    @AppStorage("billow.resume") private var resume = true
+    @State private var managing = false
 
     @EnvironmentObject var identity: Identity
 
@@ -169,8 +195,9 @@ struct ProfileSettingsScreen: View {
             case .settings:
                 ProfileSection(title: L("Help and privacy")) { supportRows }
                 ProfileSection(title: L("Account")) {
+                    RuleButton(title: L("Manage subscriptions"), glyph: "Profile") { managing = true }
                     RuleButton(title: L("Sign out"), showsDisclosure: false) {
-                        desk.note(L("Sign out of Billow?"), "",
+                        desk.note(L("Sign out of Billow?"), L("Your cloud files stay in Billow. Sign back in to sync them."),
                                   [Choice(L("Sign out"), primary: true) {
                                       identity.signOut()
                                       if identity.api != nil, let message = identity.message {
@@ -179,37 +206,35 @@ struct ProfileSettingsScreen: View {
                                       }
                                   }, desk.cancel])
                     }
-                    RuleButton(title: L("Remove account from this device"), destructive: true, showsDisclosure: false, showsDivider: false) {
-                        confirmDeletion()
+                    RuleButton(title: L("Delete account"), destructive: true, showsDisclosure: false, showsDivider: false) {
+                        guard let sessionID = drive.api.session?.id else { return }
+                        desk.notice = nil
+                        desk.panel = .deleteAccount(sessionID: sessionID)
                     }
+                    .accessibilityIdentifier("account.delete")
                 }
             }
-        }
+        }.manageSubscriptionsSheet(isPresented: $managing)
     }
 
     @ViewBuilder private var playbackRows: some View {
         RuleButton(title: L("Playback speed"), value: String(format: "%g×", rate)) {
-            desk.note(L("Playback speed"), "", [0.5, 1.0, 1.25, 1.5, 2].map { n in
-                Choice(String(format: "%g×", n), primary: n == rate) {
+            desk.note(L("Playback speed"), "", [0.5, 0.75, 1.0, 1.25, 1.5, 2].map { n in
+                Choice(String(format: "%g×", n), selected: n == rate) {
                     rate = n
                     desk.panel = nil
                 }
             } + [desk.cancel])
         }
-        RuleButton(title: L("Loop video"), value: L(loop ? "On" : "Off"),
-                   showsDisclosure: false) { loop.toggle() }
-        RuleButton(title: L("Clear preview cache"), showsDisclosure: false, showsDivider: false) {
-            desk.note(L("Clear preview cache?"), formatBytes(PreviewCache.size(scope: drive.disk.scope)), [
-                Choice(L("Clear"), primary: true) {
-                    desk.panel = nil
-                    desk.activity { try PreviewCache.clear(scope: drive.disk.scope) }
-                }, desk.cancel,
-            ])
-        }
+        Toggle(L("Loop playback"), isOn: $loop).tint(Color.brand).padding(.vertical, 12)
+        Hairline()
+        Toggle(L("Resume playback"), isOn: $resume).tint(Color.brand).padding(.vertical, 12)
+        Hairline()
+        CacheRow()
     }
-
     @ViewBuilder private var supportRows: some View {
-        RuleButton(title: L("Report an ad")) {
+        RuleButton(title: L("Help & feedback"), glyph: "List") { desk.push(.help) }
+        RuleButton(title: L("Report an ad"), glyph: "TransferHistory") {
             guard let email = Settings.value("adReportEmail") else {
                 desk.notice = Issue.setup.localizedDescription
                 return
@@ -218,27 +243,173 @@ struct ProfileSettingsScreen: View {
             desk.panel = .reportAd(recipient: email, impression: desk.ads.lastImpression)
         }
         .accessibilityIdentifier("account.reportAd")
-        RuleButton(title: L("Terms of use")) {
+        RuleButton(title: L("Terms of use"), glyph: "Document") {
             desk.policy("terms", title: L("Terms of use")) { desk.panel = nil }
         }
-        RuleButton(title: L("Privacy policy")) {
+        RuleButton(title: L("Privacy policy"), glyph: "Profile") {
             desk.policy("privacy", title: L("Privacy policy")) { desk.panel = nil }
         }
-        RuleButton(title: L("Website"), showsDivider: false) {
+        RuleButton(title: L("Website"), glyph: "ShareLink", showsDivider: false) {
             desk.policy("website", title: L("Website")) { desk.panel = nil }
         }
     }
 
-    private func confirmDeletion() {
-        desk.notice = nil
-        desk.note(L("Remove account from this device?"), L("You’ll need to sign in again to use Billow on this device."), [
-            Choice(L("Confirm"), primary: true, destructive: true) {
-                desk.panel = nil
-                desk.activity {
-                    try await identity.removeAccountFromDevice()
+}
+
+private struct CacheRow: View {
+    @EnvironmentObject private var desk: Desk
+    @Environment(\.billowTabActive) private var active
+    @State private var bytes: Int64 = 0
+    var body: some View {
+        RuleButton(title: L("Clear preview cache"), glyph: "CleanShelf", value: formatBytes(bytes), showsDisclosure: false) {
+            desk.note(L("Clear preview cache?"), formatBytes(bytes) + "\n" + L("Cloud files and files saved on this device will stay available."), [
+                Choice(L("Clear"), destructive: true) {
+                    desk.panel = nil
+                    desk.activity {
+                        try PreviewCache.clear(scope: desk.scope)
+                        bytes = PreviewCache.size(scope: desk.scope)
+                        desk.notify(L("Cache cleared"))
+                    }
+                }, desk.cancel
+            ])
+        }
+        .onChange(of: desk.currentPage, initial: true) { _, _ in if active { bytes = PreviewCache.size(scope: desk.scope) } }
+        .onChange(of: active) { _, visible in if visible { bytes = PreviewCache.size(scope: desk.scope) } }
+    }
+}
+
+struct HelpScreen: View {
+    @EnvironmentObject private var desk: Desk
+    @EnvironmentObject private var drive: Drive
+    private let answers = [
+        ("How do I open a share?", "Paste a link or short code in Search. Save a file to preview it, or use Plus to preview it directly."),
+        ("How do I use files offline?", "Open the file menu and choose Download for offline use. Find the copy under On this device."),
+        ("Can I leave a transfer?", "Check Transfers for progress. Reopen Billow to resume interrupted work. Check the destination before retrying an unconfirmed upload."),
+        ("Why is a file locked?", "If usage exceeds your storage allowance, free up space or choose Plus. Expiring bonus storage does not delete your files."),
+        ("How do I stop sharing?", "Go to My shares and choose Stop sharing. Existing saved copies are unchanged."),
+        ("How do I restore Plus?", "Use the same Apple account and Billow account, then select Restore purchases on the Plus screen.")
+    ]
+    var body: some View {
+        Column(header: PageHead(title: L("Help & feedback"))) {
+            ForEach(answers.indices, id: \.self) { i in
+                VStack(alignment: .leading, spacing: 7) {
+                    Text(verbatim: L(answers[i].0)).font(.headline)
+                    Text(verbatim: L(answers[i].1)).foregroundStyle(Color.secondaryInk)
                 }
-            }, desk.cancel,
-        ])
+            }
+            SectionLine(title: L("Blocked shares"))
+            if drive.index.blocked.isEmpty { Text(verbatim: L("No blocked shares")).foregroundStyle(Color.secondaryInk) }
+            ForEach(drive.index.blocked.sorted(), id: \.self) { code in
+                RuleButton(title: code, glyph: "ShareLink", value: L("Unblock"), showsDisclosure: false) {
+                    do {
+                        try drive.editIndex { $0.unblock(code) }
+                        desk.notify(L("Share unblocked"))
+                    } catch { desk.notice = error.userMessage }
+                }
+            }
+            Button(L("Send feedback")) { desk.contact(.feedback) }.buttonStyle(BillowButton(primary: true))
+        }
+    }
+}
+
+struct DeleteAccountDialog: View {
+    let sessionID: UUID
+    @EnvironmentObject private var identity: Identity
+    @EnvironmentObject private var desk: Desk
+    @State private var managing = false
+    @State private var pending = Set<Subscriptions.PendingOrder>()
+    @State private var problem: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(verbatim: L("Delete this account?"))
+                .font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
+            Text(verbatim: L("Account") + " · " + desk.drive.api.owner)
+                .font(.footnote.monospacedDigit()).foregroundStyle(Color.secondaryInk)
+                .privacySensitive()
+            Text(verbatim: L("You’ll lose access to this account. Delete cloud files or stop sharing first if needed."))
+            Text(verbatim: L("Save important files first. Unfinished transfers will be removed."))
+                .font(.subheadline).foregroundStyle(Color.secondaryInk)
+            if !pending.isEmpty {
+                Text(verbatim: L("A purchase is pending. If you delete this account, use Restore purchases with the same Apple Account once the purchase is complete."))
+                    .font(.subheadline.weight(.medium))
+                    .padding(12).background(Color.tintPaper, in: RoundedRectangle(cornerRadius: 14))
+                    .accessibilityIdentifier("account.delete.pending")
+            }
+            Text(verbatim: L("Apple subscriptions continue until you cancel them."))
+                .font(.subheadline).foregroundStyle(Color.secondaryInk)
+            Button(L("Manage subscriptions")) { managing = true }.buttonStyle(BillowButton())
+            if let problem {
+                Text(verbatim: problem).font(.subheadline.weight(.medium)).foregroundStyle(Color.ember)
+            }
+            Button(L(desk.busy ? "Working…" : "Delete account"), action: submit)
+                .buttonStyle(BillowButton(primary: true, destructive: true, isLoading: desk.busy))
+                .accessibilityIdentifier("account.delete.confirm")
+            Button(L("Cancel")) { desk.panel = nil }.buttonStyle(BillowButton())
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .disabled(desk.busy)
+        .accessibilityAction(.escape) { if !desk.busy { desk.panel = nil } }
+        .manageSubscriptionsSheet(isPresented: $managing)
+    }
+
+    private func submit() {
+        guard !desk.busy, !managing, identity.api === desk.drive.api, identity.api?.session?.id == sessionID else { return }
+        guard !desk.drive.writing, !desk.transferBusy, !desk.ads.busy else {
+            problem = L("Another operation is in progress. Please try again shortly.")
+            return
+        }
+        problem = nil
+        desk.activity {
+            do {
+                let outstanding = try await desk.shop.deleteAccount(identity: identity, sessionID: sessionID, acknowledged: pending)
+                if !outstanding.isEmpty {
+                    pending = outstanding
+                    UIAccessibility.post(notification: .announcement, argument: L("A purchase is pending. If you delete this account, use Restore purchases with the same Apple Account once the purchase is complete."))
+                }
+            } catch Subscriptions.DeletionError.processing {
+                problem = L("A purchase or restore is in progress. Wait for it to finish.")
+            } catch Subscriptions.DeletionError.storage {
+                problem = L("Purchase records are unavailable. Unlock your device and try again.")
+            } catch {
+                guard identity.api?.session?.id == sessionID else { return }
+                pending.removeAll()
+                problem = L("Account deletion could not be confirmed. Please try again.")
+            }
+            if let problem { UIAccessibility.post(notification: .announcement, argument: problem) }
+        }
+    }
+}
+
+struct AccountDeletedScreen: View {
+    let cleanupPending: Bool
+    @EnvironmentObject private var identity: Identity
+
+    var body: some View {
+        ZStack {
+            BillowBackdrop(intensity: 0.1)
+            GeometryReader { geometry in
+                ScrollView {
+                    VStack(spacing: 20) {
+                        Image(decorative: "Mark").resizable().scaledToFit().frame(width: 74, height: 74)
+                        Text(verbatim: L("Account deleted")).font(.title.weight(.semibold))
+                            .accessibilityAddTraits(.isHeader)
+                        if cleanupPending {
+                            Text(verbatim: L("Unlock this device and retry local cleanup before signing in."))
+                                .foregroundStyle(Color.secondaryInk)
+                            Button(L("Retry")) { identity.finishDeletedAccountCleanup() }
+                                .buttonStyle(BillowButton(primary: true))
+                        } else {
+                            Button(L("Sign in")) { identity.returnToLogin() }.buttonStyle(BillowButton(primary: true))
+                        }
+                    }
+                    .multilineTextAlignment(.center).foregroundStyle(Color.ink)
+                    .padding(24).billowFrost(radius: 26).frame(maxWidth: 410)
+                    .padding(.horizontal, 24).padding(.vertical, 16)
+                    .frame(maxWidth: .infinity, minHeight: geometry.size.height)
+                }.scrollBounceBehavior(.basedOnSize)
+            }
+        }.accessibilityIdentifier("account.deleted")
     }
 }
 
@@ -248,6 +419,14 @@ struct PlansScreen: View {
     @EnvironmentObject var drive: Drive
     @Environment(\.dynamicTypeSize) private var type
     @State private var selected: Term = .year
+    @State private var trialPrice: String?
+    @State private var manualSelection: Term?
+    @State private var lastOfferEligible: Bool?
+
+    private var offersTrial: Bool {
+        planVerified && shop.canPromoteTrial &&
+            trialPrice != nil && trialPrice == products[.month]?.displayPrice
+    }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var choiceTick = false
     @ScaledMetric(relativeTo: .largeTitle) private var titleSize: CGFloat = 38
@@ -269,9 +448,8 @@ struct PlansScreen: View {
 
     private var restoreAction: some View {
         Button(L("Restore purchases")) { Task { await shop.restore() } }
-            .buttonStyle(BillowButton(isLoading: shop.restoring, compact: true))
+            .buttonStyle(BillowButton(compact: true))
             .disabled(shop.busy)
-            .accessibilityValue(Text(verbatim: shop.restoring ? L("Restoring purchases…") : ""))
     }
 
     var body: some View {
@@ -280,27 +458,38 @@ struct PlansScreen: View {
                 BackAction { desk.closePlans() }.disabled(shop.blocksNavigation)
                     .opacity(shop.blocksNavigation ? 0.55 : 1)
                 Spacer(minLength: 0)
-                if !type.isAccessibilitySize { restoreAction }
+                if type < .xxLarge && shop.pendingMessage == nil && !shop.restoring { restoreAction }
             }
             .frame(maxWidth: 560).padding(.horizontal, 20).padding(.vertical, 6).protectedBar(atTop: true)
             Hairline().accessibilityHidden(true)
 
             ScrollViewReader { scroll in
                 Column(width: 560, spacing: 22) {
-                    if let feedback {
-                        Text(verbatim: feedback).font(.subheadline.weight(.medium))
-                            .fixedSize(horizontal: false, vertical: true)
-                            .padding(.vertical, 14).padding(.horizontal, 16)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(Color.tintPaper, in: RoundedRectangle(cornerRadius: 16))
+                    if shop.restoring {
+                        ProgressMessage(line: L("Restoring purchases…"), centered: true)
+                            .padding(12).billowFrost(radius: 18)
                             .id("purchase-feedback")
+                    } else if let feedback {
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text(verbatim: feedback).font(.subheadline.weight(.medium))
+                                .fixedSize(horizontal: false, vertical: true)
+                            if shop.pendingMessage != nil {
+                                Button(L("Restore purchases")) { Task { await shop.restore() } }
+                                    .buttonStyle(BillowButton(primary: true)).disabled(shop.busy)
+                            }
+                        }
+                        .fileActionCard()
+                        .id("purchase-feedback")
                     }
-                    if type.isAccessibilitySize { restoreAction }
+                    if type >= .xxLarge && shop.pendingMessage == nil && !shop.restoring { restoreAction }
                     benefits
                     VStack(alignment: .leading, spacing: 14) {
                         planChoices
                         billingActions
                     }
+                }
+                .onChange(of: shop.restoring) { _, active in
+                    if active { scroll.scrollTo("purchase-feedback", anchor: .top) }
                 }
                 .onChange(of: feedback) { _, message in
                     guard let message, shop.completion == nil else { return }
@@ -314,9 +503,12 @@ struct PlansScreen: View {
         .task(id: catalogRequest) {
             loadingProducts = true
             planVerified = false
+            trialPrice = nil
             products.removeAll()
             catalogError = nil
             do {
+                if drive.member == nil { _ = try await drive.rights() }
+                try Task.checkCancellation()
                 let store = await Storefront.current?.id
                 let loaded = try await Term.loadProducts()
                 try Task.checkCancellation()
@@ -326,12 +518,27 @@ struct PlansScreen: View {
                 if loaded[selected] == nil, let first = Term.allCases.first(where: { loaded[$0] != nil }) { selected = first }
                 try await shop.refreshPlan(in: loaded)
                 try Task.checkCancellation()
+                let price = await Term.trialPrice(for: loaded[.month])
+                try Task.checkCancellation()
+                guard await Storefront.current?.id == store else { catalogRequest += 1; return }
+                try Task.checkCancellation()
+                trialPrice = price
+                // Compare only completed catalog loads. Canceled refreshes clear the
+                // visible price temporarily and must not undo a deliberate annual choice.
+                let eligible = price != nil
+                if lastOfferEligible != eligible { manualSelection = nil }
+                lastOfferEligible = eligible
                 planVerified = true
+                if let manualSelection, loaded[manualSelection] != nil {
+                    selected = manualSelection
+                } else {
+                    selected = offersTrial || loaded[.year] == nil ? .month : .year
+                }
                 selectCurrentPlan()
                 if loaded.count < Term.allCases.count { catalogError = L("This subscription is unavailable in your store. Try again.") }
             } catch {
                 guard !Task.isCancelled else { return }
-                catalogError = error.localizedDescription
+                catalogError = error.userMessage
             }
             loadingProducts = false
         }
@@ -386,15 +593,15 @@ struct PlansScreen: View {
 
     private var benefits: some View {
         VStack(alignment: .leading, spacing: 12) {
-            let art = Image(decorative: "PlusCrown").resizable().scaledToFit()
+            let art = BillowIllustration("PlusCrown")
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 10) {
                     title.fixedSize()
                     Spacer(minLength: 0)
-                    art.frame(width: 108, height: 78)
+                    art.frame(width: 104, height: 78)
                 }
                 VStack(alignment: .leading, spacing: 8) {
-                    art.frame(width: 106, height: 72)
+                    art.frame(width: 104, height: 72)
                     title
                 }
             }
@@ -407,8 +614,23 @@ struct PlansScreen: View {
                         .foregroundStyle(Color.secondaryInk).padding(.leading, 34)
                 }
             }
+            benefit("UploadMark", L("Larger uploads and more active links"))
+            if drive.member == false {
+                VStack(alignment: .leading, spacing: 4) {
+                    if TransferLimits(plus: false, quota: drive.quota).requiresPlusForUploads {
+                        Text(verbatim: L("Uploads require Plus."))
+                    } else {
+                        Text(verbatim: L("Free upload limit per file") + " · " + formatBytes(drive.quota.uploadMaximum))
+                        Text(verbatim: L("Upload speed") + " · " + formatBytes(drive.quota.uploadRate) + "/s")
+                    }
+                }
+                .font(.footnote).foregroundStyle(Color.secondaryInk)
+                .fixedSize(horizontal: false, vertical: true).padding(.leading, 34)
+                Text(verbatim: L("Active link limit") + " · " + String(drive.quota.activeLinks))
+                    .font(.footnote).foregroundStyle(Color.secondaryInk).padding(.leading, 34)
+            }
             benefit("ShareLink", L("Preview shared files before saving"))
-            Text(verbatim: L("Browse without ads and save eligible videos to Photos."))
+            Text(verbatim: L("Browse your files without ads."))
                 .font(.subheadline).foregroundStyle(Color.secondaryInk)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -436,7 +658,7 @@ struct PlansScreen: View {
                 }
                 if !products.isEmpty {
                     VStack(spacing: 10) {
-                        ForEach(Term.allCases) { term in
+                        ForEach([Term.year, .month]) { term in
                             if let product = products[term] {
                                 planRow(term, product: product)
                             }
@@ -453,22 +675,24 @@ struct PlansScreen: View {
 
     private var billingActions: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(verbatim: L("Subscriptions renew automatically unless cancelled in your Apple account before renewal."))
+            Text(verbatim: L("Subscriptions renew automatically unless canceled in your Apple account before renewal."))
                 .font(.footnote).foregroundStyle(Color.secondaryInk).fixedSize(horizontal: false, vertical: true)
-            purchaseButton
-            if shop.busy {
-                Text(verbatim: L(shop.restoring ? "Restoring purchases…" : "Checking your purchase…"))
-                    .font(.subheadline.weight(.medium)).foregroundStyle(Color.secondaryInk)
-                    .fixedSize(horizontal: false, vertical: true)
-            } else if drive.member == true, feedback == nil {
-                Text(verbatim: L("Plus is active.")).font(.subheadline.weight(.semibold)).foregroundStyle(Color.brand)
+            if shop.pendingMessage == nil && !shop.restoring { purchaseButton }
+            if planVerified, let plan = shop.plan, plan.owned, let date = plan.renewal {
+                Text(verbatim: L(plan.autoRenews ? "Renews" : "Access until") + " · " + date.formatted(date: .abbreviated, time: .omitted))
+                    .font(.subheadline.weight(.medium))
+            }
+            if shop.busy && !shop.restoring {
+                ProgressMessage(line: L("Checking your purchase…"), centered: true)
+            } else if !shop.busy, drive.member == true, feedback == nil {
+                Text(verbatim: L("Plus is active")).font(.subheadline.weight(.semibold)).foregroundStyle(Color.brand)
             }
             TextAction(L("Manage subscriptions")) { managingSubscriptions = true }.disabled(shop.busy)
             Hairline()
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 20) { legalLinks }.fixedSize(horizontal: true, vertical: true)
-                VStack(alignment: .leading, spacing: 0) { legalLinks }
-            }.disabled(shop.busy)
+                VStack(spacing: 0) { legalLinks }
+            }.frame(maxWidth: .infinity).disabled(shop.busy)
         }
     }
 
@@ -479,12 +703,6 @@ struct PlansScreen: View {
         TextAction(L("Privacy policy"), color: .secondaryInk) {
             desk.policy("privacy", title: L("Privacy policy")) { desk.panel = nil }
         }
-    }
-
-    private func submit(_ term: Term, _ product: Product) {
-        let store = catalogStore
-        let original = shop.plan?.original
-        Task { await shop.purchase(term, product: product, storefront: store, switchingFrom: original) }
     }
 
     private func canSwitch(to product: Product) -> Bool {
@@ -501,29 +719,60 @@ struct PlansScreen: View {
     private var canChoose: Bool {
         guard planVerified, !loadingProducts, shop.pendingMessage == nil else { return false }
         if let plan = shop.plan { return plan.owned && drive.member == true }
-        return drive.member != true
+        return drive.member == false
     }
 
     @ViewBuilder private var purchaseButton: some View {
         if let product = products[selected], canChoose, shop.plan == nil || canSwitch(to: product) {
-            let action = shop.plan == nil ? L("Subscribe") : String(format: L("Switch to %@"), product.displayName)
+            let term = selected
+            let trial = term == .month && offersTrial
+            let store = catalogStore
+            let original = shop.plan?.original
+            let request = catalogRequest
+            let action = shop.plan != nil ? String(format: L("Switch to %@"), product.displayName)
+                : L(trial ? "Start 3-day free trial" : "Continue")
             let price = product.displayPrice + " " + L(selected == .month ? "per month" : "per year")
             Button {
-                guard !shop.busy, canChoose else { return }
-                submit(selected, product)
+                guard !shop.busy, !shop.checkingAdEligibility, canChoose, selected == term, catalogRequest == request,
+                      trial == (term == .month && offersTrial), original == shop.plan?.original else { return }
+                Task {
+                    guard desk.currentPage == .plans, selected == term, catalogRequest == request else { return }
+                    await shop.purchase(term, product: product, storefront: store,
+                                        switchingFrom: original, expectingTrial: trial)
+                }
             } label: {
-                ViewThatFits(in: .horizontal) {
-                    Text(verbatim: action + " · " + price).fixedSize()
-                    VStack(spacing: 4) {
-                        Text(verbatim: action)
-                        Text(verbatim: price).monospacedDigit()
-                    }.fixedSize(horizontal: false, vertical: true)
+                if trial {
+                    Text(verbatim: action).fixedSize(horizontal: false, vertical: true)
+                } else {
+                    ViewThatFits(in: .horizontal) {
+                        Text(verbatim: action + " · " + price).fixedSize()
+                        VStack(spacing: 4) {
+                            Text(verbatim: action)
+                            Text(verbatim: price).monospacedDigit()
+                        }.fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             }
             .buttonStyle(BillowButton(primary: true, isLoading: shop.busy && !shop.restoring))
-            .disabled(shop.busy)
+            .disabled(shop.busy || shop.checkingAdEligibility)
             .accessibilityValue(Text(verbatim: shop.busy && !shop.restoring ? L("Checking your purchase…") : ""))
+            if trial {
+                Text(verbatim: String(format: L("3 days free, then %@/month. Cancel at least 24 hours before the trial ends to avoid being charged."),
+                                      locale: appLocale, product.displayPrice))
+                    .font(.footnote).foregroundStyle(Color.ink).multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity)
+            }
         }
+    }
+
+    private func annualComparison(_ product: Product) -> String? {
+        guard let monthly = products[.month], monthly.price > 0,
+              monthly.priceFormatStyle.currencyCode == product.priceFormatStyle.currencyCode else { return nil }
+        let monthlyCost = product.price / 12
+        let percentage = (1 - monthlyCost / monthly.price) * 100
+        let savings = Int(NSDecimalNumber(decimal: percentage).doubleValue.rounded())
+        guard savings > 0, savings < 100 else { return nil }
+        return L("Save") + " \(savings)% · " + monthlyCost.formatted(product.priceFormatStyle) + " " + L("per month")
     }
 
     private func planRow(_ term: Term, product: Product) -> some View {
@@ -534,16 +783,27 @@ struct PlansScreen: View {
         let outline = RoundedRectangle(cornerRadius: 18, style: .continuous)
         let name = VStack(alignment: .leading, spacing: 3) {
             Text(verbatim: product.displayName).font(.headline)
-            if current || scheduled || (canChoose && canSwitch(to: product)) {
+            if term == .month && selected == .month && offersTrial {
+                Text(verbatim: L("3-day free trial")).font(.footnote.weight(.semibold)).foregroundStyle(Color.brand)
+                    .padding(.horizontal, 9).padding(.vertical, 4).background(Color.brand.opacity(0.10), in: Capsule())
+            }
+            if term == .year, let comparison = annualComparison(product) {
+                Text(verbatim: comparison).font(.footnote.weight(.semibold)).foregroundStyle(Color.brand)
+            }
+            if current || scheduled || (checked && canChoose && canSwitch(to: product)) {
                 Text(verbatim: L(current ? "Current plan" : scheduled ? "At next renewal" : "Switch to this plan"))
                     .font(.footnote).foregroundStyle(Color.secondaryInk)
             }
         }
-        let price = Text(verbatim: product.displayPrice).font(.title3.weight(.semibold)).monospacedDigit()
+        let trial = term == .month && selected == .month && offersTrial
+        let price = Text(verbatim: trial ? String(format: L("Then %@/month"), locale: appLocale, product.displayPrice)
+                                         : product.displayPrice)
+            .font(trial ? .headline : .title3.weight(.semibold)).monospacedDigit()
         let period = Text(verbatim: L(term == .month ? "per month" : "per year"))
             .font(.subheadline).foregroundStyle(Color.secondaryInk)
         return Button {
             guard selected != term, !shop.busy, selectable else { return }
+            manualSelection = term
             selected = term
             choiceTick.toggle()
             shop.status = nil
@@ -554,9 +814,9 @@ struct PlansScreen: View {
                     HStack(alignment: .firstTextBaseline, spacing: 12) {
                         name.fixedSize()
                         Spacer(minLength: 0)
-                        VStack(alignment: .trailing, spacing: 2) { price; period }.fixedSize()
+                        VStack(alignment: .trailing, spacing: 2) { price; if !trial { period } }.fixedSize()
                     }
-                    VStack(alignment: .leading, spacing: 4) { name; price; period }
+                    VStack(alignment: .leading, spacing: 4) { name; price; if !trial { period } }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
             .fixedSize(horizontal: false, vertical: true).multilineTextAlignment(.leading)
@@ -601,6 +861,21 @@ struct PolicyReader: UIViewRepresentable {
             }
             decisionHandler(.allow)
         }
+        func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,
+                     decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+            if response.isForMainFrame, let http = response.response as? HTTPURLResponse,
+               http.statusCode >= 400 || !response.canShowMIMEType {
+                parent.loading = false
+                parent.problem = L("This page is unavailable. Please try again later.")
+                decisionHandler(.cancel)
+                return
+            }
+            decisionHandler(.allow)
+        }
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            parent.loading = false
+            parent.problem = L("This page is unavailable. Please try again later.")
+        }
         func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
             parent.problem = nil
             parent.loading = true
@@ -614,7 +889,7 @@ struct PolicyReader: UIViewRepresentable {
         private func failed(_ error: Error) {
             if (error as? URLError)?.code == .cancelled { return }
             parent.loading = false
-            parent.problem = error.localizedDescription
+            parent.problem = error.userMessage
         }
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
             failed(error)

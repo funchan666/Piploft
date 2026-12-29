@@ -1,9 +1,31 @@
 import MessageUI
 import SwiftUI
 
+enum SupportTopic {
+    case ad, share(String), feedback
+    var title: String {
+        switch self {
+        case .ad: L("Report an ad")
+        case .share: L("Report share")
+        case .feedback: L("Help & feedback")
+        }
+    }
+    var needsReason: Bool {
+        switch self { case .ad, .share: true; default: false }
+    }
+    var explanation: String {
+        switch self {
+        case .ad: L("Describe the ad in your email and review the report before sending.")
+        case .share(let code): L("This report includes the share code.") + " " + code
+        case .feedback: L("Describe what happened. Do not include passwords or private links.")
+        }
+    }
+}
+
 struct AdReportPanel: View {
     let recipient: String
     let impression: AdImpression?
+    let topic: SupportTopic
     @EnvironmentObject private var desk: Desk
     @Environment(\.openURL) private var openURL
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -14,15 +36,19 @@ struct AdReportPanel: View {
     @State private var copied = false
 
     private enum Delivery { case editing, opening, external, unavailable, failed, sent }
-    private let reasons = [
-        "Not appropriate for my age", "Harmful or explicit content", "Spam or fraud", "Can’t close the ad", "Other",
-    ]
-    private var subject: String { Settings.displayName + " · " + L("Report an ad") }
+    private var reasons: [String] {
+        var list = ["Not appropriate for my age", "Harmful or explicit content", "Spam or fraud"]
+        if case .ad = topic { list.append("Can’t close the ad") }
+        else { list += ["Copyright violation", "Privacy violation"] }
+        return list + ["Other"]
+    }
+    private var subject: String { Settings.displayName + " · " + topic.title }
     private func responseLabel(_ id: String) -> String {
         String(format: L("Ad response ID · %@"), locale: appLocale, id)
     }
     private var report: String {
-        var lines = [L("Report an ad"), L(reason)]
+        var lines = [topic.title, topic.explanation]
+        if topic.needsReason { lines.append(L(reason)) }
         if includeDetails, let impression {
             lines += [L(impression.format.rawValue), impression.shownAt.ISO8601Format()]
             if let id = impression.responseID { lines.append(responseLabel(id)) }
@@ -33,15 +59,18 @@ struct AdReportPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             if delivery == .sent {
-                Text(verbatim: L("Report sent to Billow")).font(.title2.weight(.semibold)).tracking(-0.45)
-                    .fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
-                Text(verbatim: recipient).font(.subheadline).foregroundStyle(Color.secondaryInk)
-                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 12) {
+                    Glyph(name: "Selected", size: 24).foregroundStyle(Color.green)
+                    Text(verbatim: topic.needsReason ? L("Report sent to Billow") : L("Email sent"))
+                        .font(.title2.weight(.semibold)).tracking(-0.45)
+                        .fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
+                }
+                .frame(maxWidth: .infinity)
                 Button(L("Done")) { desk.panel = nil }.buttonStyle(BillowButton(primary: true))
             } else {
-                let title = Text(verbatim: L("Report an ad")).font(.title2.weight(.semibold)).tracking(-0.45)
+                let title = Text(verbatim: topic.title).font(.title2.weight(.semibold)).tracking(-0.45)
                     .fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
-                let close = TextAction(L("Close"), color: .secondaryInk) { desk.panel = nil }
+                let close = CloseControl() { desk.panel = nil }
                 ViewThatFits(in: .horizontal) {
                     HStack(alignment: .firstTextBaseline, spacing: 12) {
                         title.fixedSize()
@@ -50,12 +79,11 @@ struct AdReportPanel: View {
                     }
                     VStack(alignment: .leading, spacing: 2) { close; title }
                 }
-                reasonsList
+                if topic.needsReason { reasonsList }
                 if let impression { details(impression) }
                 VStack(alignment: .leading, spacing: 5) {
-                    Text(verbatim: L("Describe the ad in your email and review the report before sending."))
+                    Text(verbatim: topic.explanation).privacySensitive()
                         .foregroundStyle(Color.secondaryInk)
-                    Text(verbatim: recipient).fontWeight(.semibold).textSelection(.enabled)
                 }
                 .font(.footnote).fixedSize(horizontal: false, vertical: true)
                 actions
@@ -140,8 +168,7 @@ struct AdReportPanel: View {
     private var actions: some View {
         VStack(alignment: .leading, spacing: 10) {
             if delivery == .unavailable {
-                Text(verbatim: String(format: L("No email app is available. Copy the report and send it to %@."),
-                                      locale: appLocale, recipient))
+                Text(verbatim: L("No email app is available. Copy the report with the delivery address."))
                     .font(.footnote).foregroundStyle(Color.secondaryInk)
             } else if delivery == .failed {
                 Text(verbatim: L("The email couldn’t be sent. Try again or copy the report."))
@@ -152,12 +179,12 @@ struct AdReportPanel: View {
             }
             let fallback = delivery == .unavailable || delivery == .failed || delivery == .external
             if fallback {
-                Button(L(copied ? "Copied" : "Copy report")) {
+                Button(L(copied ? "Copied" : topic.needsReason ? "Copy report" : "Copy message")) {
                     UIPasteboard.general.string = [recipient, subject, report].joined(separator: "\n")
                     copied = true
                 }.buttonStyle(BillowButton(primary: true))
             }
-            Button(L(fallback ? "Open email app" : "Report by email"), action: email)
+            Button(L(fallback || !topic.needsReason ? "Open email app" : "Report by email"), action: email)
                 .buttonStyle(BillowButton(primary: !fallback, isLoading: delivery == .opening))
         }
     }

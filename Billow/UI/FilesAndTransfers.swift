@@ -52,7 +52,7 @@ private final class CloudListing: ObservableObject {
             rows = entries
         } catch {
             guard !Task.isCancelled, request == generation else { return }
-            problem = error.localizedDescription
+            problem = error.userMessage
         }
     }
 }
@@ -86,8 +86,11 @@ struct CloudScreen: View {
     let title: String
     @StateObject private var listing = CloudListing()
     var body: some View {
-        Column {
-            PageHead(title: title)
+        Column(header: PageHead(title: title)) {
+            if let inventory = drive.inventory, let row = inventory.nodes[parent] {
+                Text(verbatim: inventory.directoryPath(for: row) + " / " + row.name)
+                    .font(.footnote).foregroundStyle(Color.secondaryInk).lineLimit(2).truncationMode(.middle)
+            }
             CloudDirectory(parent: parent, listing: listing, visible: true)
         }.refreshable { await listing.load(parent, drive: drive, pull: true) }
     }
@@ -95,7 +98,7 @@ struct CloudScreen: View {
 
 // One view preference for both libraries. Let very large text use the full row
 // without overwriting the user's choice for regular sizes.
-private struct LibraryListing<Rows: View>: View {
+struct LibraryListing<Rows: View>: View {
     let title: String
     let actionTitle: String?
     let action: () -> Void
@@ -162,12 +165,14 @@ private struct LibraryListing<Rows: View>: View {
     }
 }
 
-private struct LibraryItem: View {
+struct LibraryItem: View {
     let entry: Entry
     let grid: Bool
     var format: String? = nil
     var subtitle: String? = nil
     let open: () -> Void
+    var optionsGlyph = "More"
+    var removeBookmark: (() -> Void)? = nil
     let options: () -> Void
 
     var body: some View {
@@ -175,25 +180,28 @@ private struct LibraryItem: View {
             Button(action: open) {
                 VStack(alignment: .leading, spacing: 8) {
                     FileBadge(item: entry, format: format, gallery: true)
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text(verbatim: entry.name).font(.subheadline.weight(.medium))
-                            .lineLimit(2, reservesSpace: true).truncationMode(.middle)
-                        Text(verbatim: subtitle ?? entry.displaySize).font(.caption)
-                            .foregroundStyle(Color.secondaryInk).monospacedDigit()
-                            .fixedSize(horizontal: false, vertical: true)
-                            .frame(minHeight: 44, alignment: .leading).padding(.trailing, 48)
-                    }
+                    GridCaption(title: entry.name, detail: subtitle ?? entry.displaySize, hasAction: true)
                 }
                 .multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(BillowPress())
+            .overlay(alignment: .topTrailing) {
+                if let removeBookmark {
+                    IconAction(glyph: "FavoriteMark", label: L("Remove bookmark") + " · " + entry.name,
+                               color: .brand, action: removeBookmark)
+                        .controlGlass(in: Circle(), interactive: true)
+                        .padding(4)
+                }
+            }
             .overlay(alignment: .bottomTrailing) {
-                IconAction(glyph: "More", label: L("More") + " · " + entry.name,
-                           color: .secondaryInk, action: options)
+                IconAction(glyph: optionsGlyph, label: L(optionsGlyph == "ShareLink" ? "Open share" : "More") + " · " + entry.name,
+                           color: .brand, action: options)
             }
         } else {
-            EntryRow(item: entry, format: format, subtitle: subtitle, open: open, trailing: options)
+            EntryRow(item: entry, format: format, subtitle: subtitle, open: open, trailing: options,
+                     optionsLabel: optionsGlyph == "ShareLink" ? L("Open share") : nil, trailingGlyph: optionsGlyph,
+                     removeBookmark: removeBookmark)
         }
     }
 }
@@ -211,20 +219,34 @@ private struct CloudDirectory: View {
     var body: some View {
         let empty = listing.problem == nil && listing.rows?.isEmpty == true
         VStack(alignment: .leading, spacing: 0) {
-            if parent == 0 { storage.padding(.bottom, 12) }
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 12) { actions(empty: empty, compact: true) }
-                VStack(spacing: 8) { actions(empty: empty, compact: false) }
-            }
-            .padding(.bottom, 18)
+            if let used = drive.inventory?.used, let capacity = drive.capacity, used >= capacity {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(verbatim: L("Cloud storage full")).font(.headline).foregroundStyle(Color.ember)
+                    StorageMeter(used: used, capacity: capacity)
+                    HStack {
+                        if drive.member == false { TextAction(L("Get Plus")) { desk.openPlans() } }
+                        Spacer()
+                        TextAction(L("Clean up")) { desk.push(.storage(.largest)) }
+                    }
+                }.padding(14).background(Color.ember.opacity(0.08), in: RoundedRectangle(cornerRadius: 18)).padding(.bottom, 12)
+            } else if parent == 0 { storage.padding(.bottom, 12) }
             if empty {
-                EmptyShelf(
-                    parent == 0 ? "BillowDrive" : "FileStack",
-                    title: L(parent == 0 ? "Your drive is empty" : "This folder is empty"),
-                    detail: L("Create a folder or save files from a share."),
-                    actionTitle: L("New folder"), artwork: "FilesEmpty"
-                ) { createFolder() }
+                VStack(spacing: 10) {
+                    EmptyShelf(
+                        parent == 0 ? "BillowDrive" : "FileStack",
+                        title: L(parent == 0 ? "Your drive is empty" : "This folder is empty"),
+                        detail: L("Create a folder or save files from a share."), artwork: "FilesEmpty"
+                    )
+                    actions(compact: false)
+                }
+                .frame(maxWidth: 332)
+                .frame(maxWidth: .infinity)
             } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 12) { actions(compact: true) }
+                    VStack(spacing: 10) { actions(compact: false) }
+                }
+                .padding(.bottom, 18)
                 if let issue = listing.problem { Problem(message: issue) { retry += 1 } }
                 if listing.loading == .automatic && visible && listing.rows == nil {
                     ProgressMessage(line: L("Loading files…"))
@@ -232,7 +254,7 @@ private struct CloudDirectory: View {
             }
             if !rows.isEmpty {
                 let sort = order == .original ? L("Sort by") : L("Sort by") + " · " + order.title
-                LibraryListing(title: L("Cloud files") + " · " + rows.count.formatted(.number.locale(appLocale)),
+                LibraryListing(title: L(parent == 0 ? "My drive" : "Files") + " · " + rows.count.formatted(.number.locale(appLocale)),
                                actionTitle: rows.count > 1 ? sort : nil, action: chooseOrder) { grid in
                     ForEach(order.arrange(rows)) { row in
                         let details = row.kind == .folder && row.size == nil ? L("Folder") : row.displaySize
@@ -267,7 +289,7 @@ private struct CloudDirectory: View {
             .billowFrost(radius: 20)
     }
 
-    @ViewBuilder private func actions(empty: Bool, compact: Bool) -> some View {
+    @ViewBuilder private func actions(compact: Bool) -> some View {
         if Settings.value("uploadHost") == nil {
             Text(verbatim: L("Cloud upload is currently unavailable."))
                 .font(.subheadline).foregroundStyle(Color.secondaryInk)
@@ -280,19 +302,17 @@ private struct CloudDirectory: View {
                 }
             }.buttonStyle(BillowButton(primary: true))
         }
-        if !empty {
-            Button(action: createFolder) {
-                HStack(spacing: 8) {
-                    Glyph(name: "Folder", size: 20)
-                    Text(verbatim: L("New folder")).fixedSize(horizontal: compact, vertical: true)
-                }
-            }.buttonStyle(BillowButton())
-        }
+        Button(action: createFolder) {
+            HStack(spacing: 8) {
+                Glyph(name: "Folder", size: 20)
+                Text(verbatim: L("New folder")).fixedSize(horizontal: compact, vertical: true)
+            }
+        }.buttonStyle(BillowButton(primary: Settings.value("uploadHost") == nil))
     }
 
     private func chooseOrder() {
         desk.note(L("Sort by"), "", DirectoryOrder.allCases.map { option in
-            Choice(option.title, primary: option == order) {
+            Choice(option.title, selected: option == order) {
                 order = option
                 desk.panel = nil
             }
@@ -305,11 +325,8 @@ private struct CloudDirectory: View {
         }
     }
     private func open(_ row: Entry) {
+        if drive.isLocked(row) { desk.showLocked(); return }
         if row.kind == .folder, let id = row.node {
-            if drive.isLocked(row) {
-                desk.notice = L("This file is locked.")
-                return
-            }
             desk.push(.cloud(id, row.name))
         } else {
             desk.open(row, queue: order.arrange(rows).filter { $0.kind != .folder && !drive.isLocked($0) })
@@ -317,7 +334,7 @@ private struct CloudDirectory: View {
     }
 }
 
-private final class ExportFile: Identifiable, Sendable {
+final class ExportFile: Identifiable, Sendable {
     let id: UUID
     let url: URL
     private let directory: URL
@@ -352,7 +369,7 @@ private final class ExportFile: Identifiable, Sendable {
 
     deinit { try? FileManager.default.removeItem(at: directory) }
 }
-private struct Exporter: UIViewControllerRepresentable {
+struct Exporter: UIViewControllerRepresentable {
     let file: ExportFile
     let finish: () -> Void
     func makeCoordinator() -> Coordinator { Coordinator(finish) }
@@ -385,8 +402,7 @@ struct PickedMedia: Transferable {
 }
 struct LocalScreen: View {
     var body: some View {
-        Column {
-            PageHead(title: L("On this device"))
+        Column(header: PageHead(title: L("On this device"))) {
             LocalDirectory()
         }
     }
@@ -398,43 +414,95 @@ private struct LocalDirectory: View {
     @State private var favorites = false
     @State private var photoPicker = false
     @State private var photos: [PhotosPickerItem] = []
-    @State private var export: ExportFile?
+    @State private var folder: String?
+
+    private var localFolderPreviews: [String: FolderPreview] {
+        var previews: [String: FolderPreview] = [:]
+        for file in device.book.files {
+            if let name = file.folder {
+                previews[name, default: FolderPreview()].include(file.entry, local: !file.package)
+            }
+        }
+        return previews
+    }
+
     var body: some View {
-        let items = favorites ? device.book.files.filter(\.favorite) : device.book.files
+        let items = device.book.files.filter { favorites ? $0.favorite : $0.folder == folder }
+        let hasRootEntries = !favorites && folder == nil && (!(device.book.folders ?? []).isEmpty
+            || device.book.transfers.contains { $0.state == .failed })
         VStack(alignment: .leading, spacing: 0) {
             if let issue = device.error {
                 Problem(message: issue) { desk.activity(message: L("Loading files…")) { await device.reconnect() } }
             }
-            if items.isEmpty && device.error == nil {
+            let available = DeviceLibrary.space.map { L("Available") + " · " + formatBytes($0.free) }
+            if !favorites {
+                if let name = folder {
+                    HStack {
+                        BackAction { folder = nil }
+                        Text(verbatim: name).font(.headline).lineLimit(2).truncationMode(.middle)
+                    }
+                    if let available { SectionLine(title: available) }
+                } else {
+                    SectionLine(title: available ?? L("On this device"), action: L("New folder")) {
+                        desk.panel = .name(L("New folder"), "") { value in
+                            desk.panel = nil
+                            desk.activity { try device.makeFolder(value) }
+                        }
+                    }
+                    let previews = localFolderPreviews
+                    ForEach(device.book.folders ?? [], id: \.self) { name in
+                        let preview = previews[name] ?? FolderPreview()
+                        let count = preview.count.formatted(.number.locale(appLocale))
+                        EntryRow(item: Entry(id: "local-folder:" + name, name: name, kind: .folder),
+                                 subtitle: preview.count == 0 ? L("Empty") : L("Folder") + " · " + count,
+                                 open: { folder = name }, showsDisclosure: true, localFolder: preview)
+                    }
+                    ForEach(device.book.transfers.filter { $0.state == .failed }) { row in
+                        RuleButton(title: row.source.name, glyph: "Transfer", value: L("Retry"), showsDisclosure: false) {
+                            desk.activity { _ = try await device.download(row.source, retry: row.id) }
+                        }
+                    }
+                }
+            } else if let available { SectionLine(title: available) }
+            if items.contains(where: { $0.entry.canExportMedia }) {
+                TextAction(L("Play all")) { desk.playAll(items.map(\.entry)) }
+            }
+            if items.isEmpty && device.error == nil && !favorites && device.book.files.contains(where: \.favorite) {
+                TextAction(L("Bookmarks")) { favorites = true }
+            }
+            if items.isEmpty && !hasRootEntries && device.error == nil {
                 if favorites {
                     EmptyShelf(
-                        "FavoriteMark", title: L("No favorites yet"),
-                        detail: L("Mark a file as a favorite to find it here."),
+                        "FavoriteMark", title: L("No bookmarks yet"),
+                        detail: L("Bookmark a file to find it here."),
                         actionTitle: L("Show all files"), artwork: "FavoritesEmpty"
                     ) { favorites = false }
                 } else {
                     EmptyShelf(
-                        "DeviceMark", title: L("No files on this device"),
+                        "DeviceMark", title: L(folder == nil ? "No files on this device" : "This folder is empty"),
                         detail: L("Import files or download a saved cloud file."),
                         actionTitle: L("Import"), artwork: "DeviceEmpty"
                     ) { showImport() }
                 }
             } else {
-                Button(action: showImport) {
-                    HStack(spacing: 8) {
-                        Glyph(name: "Document", size: 20)
-                        Text(verbatim: L("Import"))
-                    }
-                }.buttonStyle(BillowButton(primary: true)).padding(.bottom, 18)
-                if !items.isEmpty || favorites {
-                    let title = L(favorites ? "Favorites" : "Files") + " · " + items.count.formatted(.number.locale(appLocale))
-                    LibraryListing(title: title, actionTitle: L(favorites ? "Show all files" : "Favorites"),
+                if !favorites {
+                    Button(action: showImport) {
+                        HStack(spacing: 8) {
+                            Glyph(name: "Document", size: 20)
+                            Text(verbatim: L("Import"))
+                        }
+                    }.buttonStyle(BillowButton(primary: true)).padding(.vertical, 14)
+                }
+                if !items.isEmpty {
+                    let title = L(favorites ? "Bookmarks" : "Files") + " · " + items.count.formatted(.number.locale(appLocale))
+                    LibraryListing(title: title, actionTitle: L(favorites ? "Show all files" : "Bookmarks"),
                                    action: { favorites.toggle() }) { grid in
                         ForEach(items) { file in
                             LibraryItem(entry: file.entry, grid: grid, format: file.package ? "HLS" : nil,
-                                        subtitle: file.favorite && !favorites ? L("Favorites") + " · " + file.entry.displaySize : nil,
+                                        subtitle: file.localSubtitle,
                                         open: { desk.open(file.entry, queue: items.map(\.entry)) },
-                                        options: { options(file) })
+                                        removeBookmark: favorites ? { device.favorite(file) } : nil,
+                                        options: { desk.deviceOptions(file) })
                         }
                     }
                 }
@@ -448,7 +516,7 @@ private struct LocalDirectory: View {
                     try await FileImport.stage(url, forUpload: false)
                 }
             } catch {
-                if (error as NSError).code != NSUserCancelledError { desk.notice = error.localizedDescription }
+                if (error as NSError).code != NSUserCancelledError { desk.notice = error.userMessage }
             }
         }.photosPicker(
             isPresented: $photoPicker, selection: $photos, maxSelectionCount: 20,
@@ -465,8 +533,6 @@ private struct LocalDirectory: View {
                 }
                 return picked.url
             }
-        }.sheet(item: $export) { item in
-            Exporter(file: item) { export = nil }
         }
     }
     private func importItems<Source>(_ selection: [Source], name: @escaping (Int, Source) -> String,
@@ -479,10 +545,10 @@ private struct LocalDirectory: View {
                 do {
                     let copy = try await load(source)
                     defer { try? FileManager.default.removeItem(at: copy.deletingLastPathComponent()) }
-                    try device.importStagedCopy(copy)
+                    try device.importStagedCopy(copy, folder: folder)
                 } catch {
                     try desk.drive.api.check()
-                    failures.append(name(index, source) + " — " + error.localizedDescription)
+                    failures.append(name(index, source) + " — " + error.userMessage)
                 }
             }
             if !failures.isEmpty { desk.notice = failures.joined(separator: "\n") }
@@ -492,58 +558,129 @@ private struct LocalDirectory: View {
         desk.note(
             L("Import"), "",
             [
-                Choice(L("Import files"), primary: true) {
+                Choice(L("Import files"), glyph: "Document") {
                     desk.panel = nil
                     importing = true
                 },
-                Choice(L("Import photos")) {
+                Choice(L("Photos & videos"), glyph: "PhotoImport") {
                     desk.panel = nil
                     photoPicker = true
                 }, desk.cancel,
             ])
     }
-    func options(_ file: DeviceFile) {
+}
+
+extension DeviceFile {
+    var localSubtitle: String {
+        let parts: [String?] = [favorite ? L("Bookmarked") : nil, origin != nil || package ? L("Offline") : nil, entry.displaySize]
+        return parts.compactMap { $0 }.joined(separator: " · ")
+    }
+}
+
+extension Desk {
+    func downloadFile(_ entry: Entry) {
+        activity(message: L("Preparing download…")) {
+            var created = false
+            let state = try await self.device.download(entry) { created = true }
+            self.transferScope = state == .complete ? .completed : .queue
+            self.transfers.removeAll()
+            self.tab = .transfers
+            if created { self.taskEnded() }
+        }
+    }
+
+    func shareLocal(_ entry: Entry) {
+        guard let file = device.book.files.first(where: { $0.id == entry.id }), !file.package else { return }
+        activity {
+            try self.device.requireAvailable(file)
+            let source = self.device.url(file)
+            let copy = try await Task.detached(priority: .userInitiated) {
+                try ExportFile(source: source, name: entry.name)
+            }.value
+            try self.drive.api.check()
+            self.shareCopy = copy
+        }
+    }
+
+    func deviceOptions(_ file: DeviceFile) {
+        let entry = file.entry
         var choices = [
-            Choice(L(file.favorite ? "Remove favorite" : "Add favorite")) {
-                device.favorite(file)
-                desk.panel = nil
+            Choice(L(file.favorite ? "Remove bookmark" : "Bookmark"), glyph: "FavoriteMark") {
+                self.panel = nil
+                self.device.favorite(file)
+            },
+            Choice(L("Rename"), glyph: "Document") {
+                self.panel = .name(L("Rename"), entry.name, lockExtension: true) { value in
+                    self.panel = nil
+                    self.activity { try self.device.updateFile(file) { $0.entry.name = value } }
+                }
+            },
+            Choice(L("Move"), glyph: "Folder") {
+                let destinations: [String?] = [nil] + (self.device.book.folders ?? []).map { Optional($0) }
+                var moves = destinations.map { folder in
+                    Choice(folder ?? L("On this device"), selected: folder == file.folder) {
+                        self.panel = nil
+                        self.activity { try self.device.updateFile(file) { $0.folder = folder } }
+                    }
+                }
+                moves.append(Choice(L("New folder"), glyph: "Folder") {
+                    self.panel = .name(L("New folder"), "") { name in
+                        self.panel = nil
+                        self.activity {
+                            try self.device.makeFolder(name)
+                            try self.device.updateFile(file) { $0.folder = name }
+                        }
+                    }
+                })
+                self.note(L("Move to"), entry.name, moves)
             }
         ]
         if !file.package {
-            choices.append(
-                Choice(L("Export to Files")) {
-                    desk.panel = nil
-                    desk.activity {
-                        try device.requireAvailable(file)
-                        let source = device.url(file)
-                        let name = file.entry.name
-                        let copy = try await Task.detached(priority: .userInitiated) {
-                            try ExportFile(source: source, name: name)
-                        }.value
-                        try desk.drive.api.check()
-                        export = copy
+            choices.append(Choice(L("Share or save to Files"), glyph: "ShareLink") {
+                self.panel = nil
+                self.shareLocal(entry)
+            })
+            if entry.canExportMedia {
+                choices.append(Choice(L("Export media"), glyph: "Play") {
+                    self.panel = nil
+                    self.exportRequest = MediaExportRequest(item: entry)
+                })
+            }
+            if entry.kind == .video {
+                let title = L("Save video to Photos") + (drive.member == false ? " · " + L("Billow Plus") : "")
+                choices.append(Choice(title, glyph: "PhotoImport") {
+                    self.panel = nil
+                    if self.drive.member == false { self.openPlans(); return }
+                    self.activity {
+                        try await self.device.saveVideoToPhotos(file)
+                        self.notify(L("Saved to Photos."))
                     }
                 })
-            if file.entry.kind == .video {
-                let needsPlus = desk.drive.member == false
-                let title = L("Save video to Photos") + (needsPlus ? " · " + L("Billow Plus") : "")
-                choices.append(
-                    Choice(title) {
-                        desk.panel = nil
-                        if needsPlus && desk.drive.member == false {
-                            desk.openPlans()
-                            return
-                        }
-                        desk.activity {
-                            try await device.saveVideoToPhotos(file)
-                            desk.notice = L("Saved to Photos.")
-                        }
-                    })
             }
         }
-        choices.append(desk.cancel)
-        desk.note(file.entry.name, file.entry.displaySize, choices)
+        choices.append(Choice(L("Delete"), destructive: true, glyph: "CleanShelf") {
+            self.note(L("Delete from this device?"), entry.name + "\n" + L("Cloud files are unchanged. This can’t be undone."), [
+                Choice(L("Delete"), destructive: true) {
+                    self.panel = nil
+                    self.activity { try self.device.deleteLocal(file) }
+                }, self.cancel
+            ])
+        })
+        note(entry.name, file.localSubtitle, choices)
     }
+}
+
+struct FileShareSheet: UIViewControllerRepresentable {
+    let file: ExportFile
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        let controller = UIActivityViewController(activityItems: [file.url], applicationActivities: nil)
+        // Saving videos to Photos has a dedicated action with a fresh entitlement check.
+        if UTType(filenameExtension: file.url.pathExtension)?.conforms(to: .movie) == true {
+            controller.excludedActivityTypes = [.saveToCameraRoll]
+        }
+        return controller
+    }
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }
 
 extension UploadJob {
@@ -602,12 +739,12 @@ private struct TransferPlaceholder: View {
         ViewThatFits(in: .horizontal) {
             if verticalSize == .compact && !type.isAccessibilitySize {
                 HStack(spacing: 24) {
-                    artwork.frame(width: 162, height: 116)
+                    artwork.frame(width: 156, height: 116)
                     message.frame(width: 304)
                 }.fixedSize(horizontal: true, vertical: true)
             }
             VStack(spacing: compact ? 10 : 18) {
-                artwork.frame(maxWidth: 228, maxHeight: compact ? 90 : 152)
+                artwork.frame(maxWidth: 156, maxHeight: compact ? 90 : 152)
                 message
             }
         }
@@ -619,11 +756,11 @@ private struct TransferPlaceholder: View {
     @ViewBuilder private var artwork: some View {
         switch state {
         case .firstTransfer, .idle:
-            Image(decorative: "TransferQueue").resizable().scaledToFit()
+            BillowIllustration("TransferQueue")
         case .finished:
             TransferSuccessArt()
         case .emptyHistory, .awaitingResults:
-            Image(decorative: "TransferHistory").resizable().scaledToFit()
+            BillowIllustration("TransferHistory")
         }
     }
 
@@ -647,19 +784,21 @@ private struct TransferPlaceholder: View {
                 Text(verbatim: state.detail).font(.subheadline).foregroundStyle(Color.secondaryInk)
                     .fixedSize(horizontal: false, vertical: true).frame(maxWidth: 304).padding(.top, 8)
             }
-            VStack(spacing: 4) {
+            VStack(spacing: 10) {
                 switch state {
                 case .firstTransfer, .emptyHistory:
                     if Settings.value("uploadHost") != nil {
                         Button(L("Upload files")) { desk.push(.upload(0)) }
-                        TextAction(L("Browse files")) { desk.push(.cloud(0, L("My drive"))) }
+                        Button(L("Browse files")) { desk.push(.cloud(0, L("My drive"))) }
+                            .buttonStyle(BillowButton())
                     } else {
                         Button(L("Browse files")) { desk.push(.cloud(0, L("My drive"))) }
                     }
                 case .idle, .finished:
                     Button(L("View completed transfers")) { desk.transferScope = .completed }
                     if Settings.value("uploadHost") != nil {
-                        TextAction(L("Upload files")) { desk.push(.upload(0)) }
+                        Button(L("Upload files")) { desk.push(.upload(0)) }
+                            .buttonStyle(BillowButton())
                     }
                 case .awaitingResults:
                     Button(L("View queue")) { desk.transferScope = .queue }
@@ -677,16 +816,14 @@ struct TransferFileLine<Control: View>: View {
     let item: Entry
     let detail: String?
     let format: String?
-    let warning: String?
     let control: Control
     @Environment(\.dynamicTypeSize) private var type
 
-    init(item: Entry, detail: String? = nil, format: String? = nil, warning: String? = nil,
+    init(item: Entry, detail: String? = nil, format: String? = nil,
          @ViewBuilder control: () -> Control) {
         self.item = item
         self.detail = detail
         self.format = format
-        self.warning = warning
         self.control = control()
     }
 
@@ -719,10 +856,6 @@ struct TransferFileLine<Control: View>: View {
                     Text(verbatim: detail).font(.footnote).monospacedDigit().foregroundStyle(Color.secondaryInk)
                         .lineLimit(type.isAccessibilitySize ? nil : 2).truncationMode(.middle)
                 }
-                if let warning {
-                    Text(verbatim: warning).font(.footnote.weight(.medium)).foregroundStyle(Color.ember)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
             }.frame(maxWidth: .infinity, alignment: .leading)
         }.accessibilityElement(children: .combine)
     }
@@ -750,21 +883,24 @@ struct TransfersScreen: View {
         let finishedDownloads = completed
         let pendingIDs = Set(pendingUploads.map(\.id) + pendingDownloads.map(\.id))
         let pendingCount = pendingUploads.count + pendingDownloads.count
+        let reviewCount = pendingUploads.filter(\.needsReview).count + pendingDownloads.filter { $0.state == .failed }.count
         let finishedCount = finishedUploads.count + finishedDownloads.count
         let checkBatch = pendingCount == 0 && !batchIDs.isEmpty && device.error == nil && uploads.error == nil
         let uploadCount = checkBatch ? finishedUploads.lazy.filter { batchIDs.contains($0.id) }.count : 0
         let downloadCount = checkBatch ? finishedDownloads.lazy.filter { batchIDs.contains($0.id) }.count : 0
         let batchComplete = checkBatch && uploadCount + downloadCount == batchIDs.count
-        Column(spacing: 16) {
+        Column(spacing: 16, header: VStack(spacing: 10) {
             ShelfHeader {
                 Text(verbatim: L("Transfers")).font(.title2.weight(.semibold)).tracking(-0.5)
                     .accessibilityAddTraits(.isHeader)
             }
             ViewSwitcher(values: TransferScope.allCases, selection: $desk.transferScope) { scope in
-                let count = scope == .queue ? pendingCount : finishedCount
-                let name = L(scope == .queue ? "Queue" : "Completed")
+                let reviewing = scope == .queue && reviewOnly
+                let count = reviewing ? reviewCount : (scope == .queue ? pendingCount : finishedCount)
+                let name = L(reviewing ? "Needs review" : (scope == .queue ? "Queue" : "Completed"))
                 return count == 0 ? name : name + " · " + count.formatted(.number.locale(appLocale))
             }
+        }) {
             if let issue = uploads.error {
                 Problem(message: L("Uploads") + " · " + issue) { uploads.foreground() }
             }
@@ -833,21 +969,21 @@ struct TransfersScreen: View {
     private func queue(uploads: [UploadJob], downloads: [Transfer]) -> some View {
         // Preserve queue order. Only narrow it on request, and return to the full
         // queue as soon as there is nothing left for the user to resolve.
-        let flaggedUploads = uploads.filter {
-            $0.state == .failed || $0.state == .uncertain || ($0.state == .syncing && $0.problem != nil)
-        }
+        let flaggedUploads = uploads.filter(\.needsReview)
         let flaggedDownloads = downloads.filter { $0.state == .failed }
         let flaggedCount = flaggedUploads.count + flaggedDownloads.count
         let filtering = reviewOnly && flaggedCount > 0
+        let retryable = Set(flaggedUploads.filter { $0.canRetryInBatch(plus: drive.member == true, quota: drive.quota) }.map(\.id))
+        let retryCount = retryable.count + flaggedDownloads.count
         let visibleUploads = filtering ? flaggedUploads : uploads
         let visibleDownloads = filtering ? flaggedDownloads : downloads
         return VStack(alignment: .leading, spacing: 16) {
             if flaggedCount > 0 && (filtering || flaggedCount < uploads.count + downloads.count) {
                 Button { reviewOnly.toggle() } label: {
                     HStack(spacing: 10) {
-                        CheckField(selected: filtering)
-                        Text(verbatim: groupTitle("Needs review", flaggedCount))
-                            .font(.subheadline.weight(.semibold)).foregroundStyle(Color.ember)
+                        Glyph(name: "List", size: 16).foregroundStyle(Color.ember)
+                        Text(verbatim: filtering ? L("View queue") : groupTitle("Needs review", flaggedCount))
+                            .font(.subheadline.weight(.semibold)).foregroundStyle(filtering ? Color.brand : Color.ember)
                             .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
                     }
                     .padding(.horizontal, 14).padding(.vertical, 8).frame(minHeight: 44)
@@ -857,6 +993,25 @@ struct TransfersScreen: View {
                 .buttonStyle(BillowPress())
                 .accessibilityAddTraits(filtering ? .isSelected : [])
                 .accessibilityHint(Text(verbatim: filtering ? L("View queue") : L("Needs review")))
+            }
+            if retryCount > 1 || device.retryingFailures {
+                Button(device.retryingFailures ? L("Preparing download…") : groupTitle("Retry all", retryCount)) {
+                    guard !device.retryingFailures, !desk.busy else { return }
+                    self.uploads.retryFailed(retryable)
+                    device.retryFailed(flaggedDownloads)
+                }
+                .buttonStyle(BillowButton(isLoading: device.retryingFailures))
+                .disabled(device.retryingFailures || desk.busy)
+                .accessibilityIdentifier("transfers.retryAll")
+            }
+            if drive.member == false && !visibleDownloads.isEmpty {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: L("Free downloads: 300 KB/s")).font(.subheadline.weight(.medium))
+                    TextAction(L("Faster transfers with Plus")) { desk.openPlans() }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 16).padding(.top, 14).padding(.bottom, 6)
+                .billowFrost(radius: 18)
             }
             if !visibleUploads.isEmpty {
                 LazyVStack(alignment: .leading, spacing: 0) {
@@ -881,7 +1036,7 @@ struct TransfersScreen: View {
 
     private func confirmClear(_ group: String, ids: Set<UUID>, clear: @escaping (Set<UUID>) -> Void) {
         // Keep any files that finish while the confirmation is on screen in history.
-        desk.note(groupTitle(group, ids.count), L("Only these records will be cleared. Your files will be kept."), [
+        desk.note(L(group == "Uploads" ? "Clear upload records?" : "Clear download records?"), groupTitle(group, ids.count) + "\n" + L("Only these records will be cleared. Your files will be kept."), [
             Choice(L("Clear records"), destructive: true) {
                 desk.panel = nil
                 clear(ids)
@@ -936,7 +1091,7 @@ struct TransfersScreen: View {
         let current = job.receipt.flatMap { drive.inventory?.nodes[$0.node] }
         let entry = current ?? Entry(id: job.id.uuidString, name: job.name, kind: .resolve(job.name), size: job.bytes)
         let parent = current?.parent ?? job.parent
-        let folder = parent == 0 ? L("My drive") : drive.inventory?.nodes[parent]?.name ?? "#\(parent)"
+        let folder = parent == 0 ? L("My drive") : drive.inventory?.nodes[parent]?.name ?? L("Destination")
         let issue = uploadProblem(job)
         let canPause = job.state == .queued || job.state == .uploading
         let showMeter = job.state == .uploading || job.state == .finalizing
@@ -948,11 +1103,16 @@ struct TransfersScreen: View {
         return VStack(alignment: .leading, spacing: 10) {
             if job.state == .complete {
                 EntryRow(item: Entry(id: entry.id, name: entry.name, kind: entry.kind, size: job.bytes),
-                         subtitle: folder + " · " + formatBytes(job.bytes), open: { openDestination(job) }, showsDisclosure: true)
+                         subtitle: [folder, formatBytes(job.bytes), job.receipt?.date.formatted(date: .abbreviated, time: .shortened)].compactMap { $0 }.joined(separator: " · "),
+                         open: { openDestination(job) }, trailing: { confirmClear("Uploads", ids: [job.id], clear: uploads.clearCompleted) },
+                         optionsLabel: L("Remove record"), showsDisclosure: true)
                     .accessibilityHint(Text(verbatim: L("Show in folder")))
+                    .onRemoveRecordSwipe { confirmClear("Uploads", ids: [job.id], clear: uploads.clearCompleted) }
             } else {
                 TransferFileLine(item: entry, detail: folder) {
-                    if canPause {
+                    if drive.member == false && job.needsUpgrade(plus: false, quota: drive.quota) {
+                        transferControl(L("Upgrade to Plus"), file: entry.name, primary: true) { desk.openPlans() }
+                    } else if canPause {
                         transferControl(L("Pause"), file: entry.name) { uploads.pause(job.id) }
                     } else if job.state == .paused || job.state == .failed || job.canRestart {
                         transferControl(L(job.state == .paused ? "Resume" : "Retry"), file: entry.name, primary: true) {
@@ -967,13 +1127,10 @@ struct TransfersScreen: View {
                     Text(verbatim: issue).font(.subheadline).foregroundStyle(Color.ink)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                if job.state == .paused || job.state == .failed || job.state == .uncertain || job.state == .syncing {
+                if job.state == .queued || job.state == .paused || job.state == .failed || job.state == .uncertain || job.state == .syncing {
                     transferActions {
-                        if job.restricted && drive.member == false {
-                            TextAction(L("See Plus plans")) { desk.openPlans() }
-                        }
                         if (job.state == .uncertain && !job.canRestart) || job.state == .syncing {
-                            TextAction(L("Show in folder")) { openDestination(job) }
+                            Button(L("Show in folder")) { openDestination(job) }.buttonStyle(BillowButton(compact: true))
                         }
                         if job.state != .syncing || issue != nil {
                             let title = L(job.state == .uncertain || job.state == .syncing ? "Remove record" : "Remove from queue")
@@ -988,6 +1145,10 @@ struct TransfersScreen: View {
     }
 
     private func uploadProblem(_ job: UploadJob) -> String? {
+        if job.restricted, drive.member == false,
+           let warning = TransferLimits(plus: false, quota: drive.quota).uploadWarning(for: job.bytes) {
+            return warning
+        }
         if let message = job.problem, !message.isEmpty { return message }
         if job.state == .uncertain { return UploadFailure.confirmationUncertain.localizedDescription }
         if job.state == .failed { return L("Upload failed. Try again.") }
@@ -998,13 +1159,14 @@ struct TransfersScreen: View {
         confirmRemoval(name: job.name, recordOnly: job.state == .uncertain || job.state == .syncing) {
             guard let current = uploads.jobs.first(where: { $0.id == job.id }), current.state == job.state,
                   current.state != .syncing || current.problem != nil else { return }
+            if current.state == .queued { uploads.pause(job.id) }
             uploads.remove(job.id)
         }
     }
 
     private func confirmRemoval(name: String, recordOnly: Bool, remove: @escaping () -> Void) {
         let detail = L(recordOnly ? "Removing this record won’t delete any file from your drive." : "The original file will be kept.")
-        desk.note(name, detail, [
+        desk.note(L(recordOnly ? "Remove record?" : "Remove from queue?"), name + "\n" + detail, [
             Choice(L(recordOnly ? "Remove record" : "Remove from queue"), destructive: true) {
                 desk.panel = nil
                 remove()
@@ -1044,6 +1206,7 @@ struct TransfersScreen: View {
             let file = device.book.files.first { $0.id == row.localID }
             EntryRow(
                 item: file?.entry ?? row.source, format: row.packagePath != nil ? "HLS" : nil,
+                subtitle: [L("Offline"), file?.folder ?? L("On this device"), file?.entry.created?.formatted(date: .abbreviated, time: .shortened)].compactMap { $0 }.joined(separator: " · "),
                 open: {
                     guard let file else {
                         desk.notice = L("Offline file is unavailable. Download it again.")
@@ -1052,8 +1215,10 @@ struct TransfersScreen: View {
                     let files = Dictionary(device.book.files.map { ($0.id, $0.entry) }, uniquingKeysWith: { a, _ in a })
                     let queue = completed.compactMap { event in event.localID.flatMap { files[$0] } }
                     desk.open(file.entry, queue: queue)
-                }, showsDisclosure: true)
+                }, trailing: { confirmClear("Downloads", ids: [row.id], clear: device.clearCompleted) },
+                optionsLabel: L("Remove record"), showsDisclosure: true)
                 .accessibilityHint(Text(verbatim: L("Open offline file")))
+                .onRemoveRecordSwipe { confirmClear("Downloads", ids: [row.id], clear: device.clearCompleted) }
         } else {
             let name = row.source.name
             let status = row.state == .active ? "In progress" : (row.state == .paused ? "Paused" : "Failed")

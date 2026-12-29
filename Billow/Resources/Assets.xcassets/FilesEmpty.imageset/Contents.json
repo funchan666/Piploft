@@ -1,8 +1,14 @@
 {
   "images": [
     {
+      "filename": "FilesEmpty@2x.png",
+      "idiom": "universal",
+      "scale": "2x"
+    },
+    {
       "filename": "FilesEmpty.png",
-      "idiom": "universal"
+      "idiom": "universal",
+      "scale": "3x"
     }
   ],
   "info": {

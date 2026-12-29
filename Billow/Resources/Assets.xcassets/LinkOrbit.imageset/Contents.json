@@ -1,8 +1,14 @@
 {
   "images": [
     {
+      "filename": "LinkOrbit@2x.png",
+      "idiom": "universal",
+      "scale": "2x"
+    },
+    {
       "filename": "LinkOrbit.png",
-      "idiom": "universal"
+      "idiom": "universal",
+      "scale": "3x"
     }
   ],
   "info": {

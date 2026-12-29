@@ -18,9 +18,13 @@ struct WatchStamp: Codable, Identifiable {
     var completed: Bool? = nil
     var cover: URL?
     var shareSource: String?
+    var audio: Bool?
+    var shareVirtual: String?
+    var shareAncestors: [String]?
     var thumbnail: Entry {
-        Entry(id: id, name: name, kind: .video, node: id.hasPrefix("c") ? Int64(id.dropFirst()) : nil,
-              source: shareSource, cover: cover)
+        Entry(id: id, name: name, kind: audio == true ? .document : .video, node: id.hasPrefix("c") ? Int64(id.dropFirst()) : nil,
+              source: shareSource, virtual: shareVirtual, cover: cover, duration: duration, audioHint: audio,
+              ancestors: shareAncestors ?? [])
     }
     var isFinished: Bool {
         completed == true || (duration > 0 && seconds > 0 && seconds >= duration - min(2, duration * 0.05))
@@ -55,6 +59,27 @@ struct ShelfIndex: Codable {
     var saved: [SaveStamp] = []
     var watched: [WatchStamp] = []
     var searches: [String] = []
+    var blockedShares: Set<String>?
+    var invalidShares: Set<String>?
+    // Keep one unblock action per link, even when the landing page resolves to another code.
+    private var blockedAliases: [String: Set<String>]?
+    var blocked: Set<String> { blockedShares ?? [] }
+    func isBlocked(_ code: String) -> Bool {
+        blocked.contains(code) || blockedAliases?.values.contains(where: { $0.contains(code) }) == true
+    }
+    mutating func block(_ code: String, resolved: Entry?) {
+        if blockedShares == nil { blockedShares = [] }
+        blockedShares?.insert(code)
+        let aliases = Set([resolved?.source, resolved?.virtual].compactMap { $0 }).subtracting([code])
+        if !aliases.isEmpty {
+            if blockedAliases == nil { blockedAliases = [:] }
+            blockedAliases?[code] = aliases
+        }
+    }
+    mutating func unblock(_ code: String) {
+        blockedShares?.remove(code)
+        blockedAliases?.removeValue(forKey: code)
+    }
     var pending: [PendingBind] = []
     var rewards: [Reward] = []
     // Shelves written before the link inbox have no storedLinks key.
@@ -79,6 +104,49 @@ struct AccountDisk {
         if FileManager.default.fileExists(atPath: previous.path) { return previous }
         return support.appendingPathComponent("Billow", isDirectory: true).appendingPathComponent(scope, isDirectory: true)
     }
+    // Clear account history and unfinished transfer data only. Never remove the
+    // Files directory: it also contains imports and completed offline copies.
+    func clearDeletedAccount() throws {
+        let home = root
+        let files = home.appendingPathComponent("Files", isDirectory: true)
+        func removeIfPresent(_ url: URL) throws {
+            do { try FileManager.default.removeItem(at: url) }
+            catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile { }
+        }
+        try removeIfPresent(home.appendingPathComponent("shelf.json"))
+        try removeIfPresent(home.appendingPathComponent("Uploads", isDirectory: true))
+        try removeIfPresent(DownloadCheckpoint.root(in: files))
+        let deviceIndex: DeviceIndex?
+        do {
+            deviceIndex = try load(DeviceIndex.self, "device.json")
+        } catch is DecodingError {
+            // A legacy or damaged offline file entry must not lock everyone out after
+            // deletion. Preserve local file metadata and never guess which files to delete.
+            deviceIndex = nil
+            let url = home.appendingPathComponent("device.json")
+            let data = try Data(contentsOf: url)
+            if var raw = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+                raw["transfers"] = []
+                raw.removeValue(forKey: "nextBackgroundPart")
+                try JSONSerialization.data(withJSONObject: raw).write(
+                    to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            }
+        }
+        if var device = deviceIndex, !device.transfers.isEmpty || device.nextBackgroundPart != nil {
+            let kept = Set(device.files.map(\.path))
+            for row in device.transfers where row.state != .complete {
+                for name in Set([row.attempt.uuidString, row.filename]) where !kept.contains(name) {
+                    guard !name.contains("/"), !name.utf8.contains(0) else { continue }
+                    try removeIfPresent(files.appendingPathComponent(name))
+                }
+            }
+            device.transfers = []
+            device.nextBackgroundPart = nil
+            try write(device, "device.json")
+        }
+        try removeIfPresent(PreviewCache.root(scope))
+    }
+
     func load<T: Decodable>(_ type: T.Type, _ name: String) throws -> T? {
         let file = root.appendingPathComponent(name)
         // A protected file can be temporarily inaccessible during a background wake.
@@ -96,17 +164,44 @@ struct AccountDisk {
     }
 }
 
+// Built alongside the tree index. A visible folder never needs its own directory request.
+struct FolderPreview {
+    private(set) var count = 0
+    private(set) var media: Entry?
+    private var hasCover = false
+
+    mutating func include(_ child: Entry, local: Bool = false) {
+        count += 1
+        guard !hasCover, child.kind == .video || child.kind == .image || child.isAudio else { return }
+        if child.cover != nil || (child.kind == .image && child.original != nil) || (local && !child.isAudio) {
+            media = child
+            hasCover = true
+        } else if media == nil && child.source != nil {
+            media = child
+        }
+    }
+}
+
 struct Inventory {
+    let folderPreviews: [Int64: FolderPreview]
     let nodes: [Int64: Entry]
+    private let sources: Set<CopySource>
+    func containsSource(_ link: String, folder: Bool) -> Bool {
+        sources.contains(CopySource(code: link, folder: folder))
+    }
     let units: [Entry]
     let group: [Int64: Int64]
-    var sizes: [Int64: Int64]
-    var used: Int64?
+    let sizes: [Int64: Int64]
+    let used: Int64?
+    private let requiredBytes: [Int64: Int64]
     init(rows: [Entry], saved: [SaveStamp]) throws {
         var byID: [Int64: Entry] = [:]
+        var previews: [Int64: FolderPreview] = [:]
         for row in rows {
             guard let id = row.node, byID.updateValue(row, forKey: id) == nil else { throw Issue.invalid }
+            if let parent = row.parent, parent != 0 { previews[parent, default: FolderPreview()].include(row) }
         }
+        folderPreviews = previews
         var groups: [Int64: Int64] = [:]
         var unitsByID: [Int64: Entry] = [:]
         let savedIDs = Set(saved.map(\.node))
@@ -144,6 +239,7 @@ struct Inventory {
                 sum = nil
             }
         }
+        sources = Set(rows.compactMap(\.copySource))
         nodes = byID
         group = groups
         sizes = measured
@@ -153,6 +249,15 @@ struct Inventory {
             let b = $1.created ?? known[$1.node ?? -1]?.first?.date ?? .distantPast
             return a != b ? a < b : ($0.node ?? 0) < ($1.node ?? 0)
         }
+        // Each quota check uses the same oldest-first ordering, including zero-byte files.
+        var minimum: [Int64: Int64] = [:]
+        var total: Int64 = 0
+        for unit in units {
+            guard let id = unit.node, let size = measured[id] else { break }
+            total = try Wire.add(total, size)
+            minimum[id] = total
+        }
+        requiredBytes = minimum
     }
     func bindings(in parent: Int64) -> [String: [Entry]] {
         var result: [String: [Entry]] = [:]
@@ -163,17 +268,10 @@ struct Inventory {
     }
     func locked(_ node: Int64, limit: Int64) throws -> Bool {
         guard let unit = group[node] else { return false }
-        var left = limit
-        var exceeded = false
-        for row in units {
-            guard let id = row.node, let size = sizes[id] else {
-                throw Issue("Your storage usage could not be confirmed.")
-            }
-            exceeded = exceeded || size > left
-            if !exceeded { left -= size }
-            if id == unit { return exceeded }
+        guard let required = requiredBytes[unit] else {
+            throw Issue("Your storage usage could not be confirmed.")
         }
-        throw Issue.invalid
+        return required > limit
     }
     func destination(_ parent: Int64, limit: Int64) throws {
         if parent == 0 { return }

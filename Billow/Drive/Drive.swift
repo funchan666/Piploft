@@ -76,7 +76,7 @@ final class Drive: ObservableObject {
         reader = DriveReader(api: api)
         disk = AccountDisk(scope: api.session!.scope)
         do { index = try disk.load(ShelfIndex.self, "shelf.json") ?? ShelfIndex() } catch {
-            self.error = error.localizedDescription
+            self.error = error.userMessage
             journalReadable = false
         }
     }
@@ -130,13 +130,13 @@ final class Drive: ObservableObject {
                     scannedFolders = scanned
                 }
             } catch {
-                if api.active && !Task.isCancelled && !(error is CancellationError) { scanError = error.localizedDescription }
+                if api.active && !Task.isCancelled && !(error is CancellationError) { scanError = error.userMessage }
             }
             // Opening even one folder can materialize nodes on the server, including when the response was interrupted.
             if requested && api.active && version == revision {
                 invalidate()
                 do { _ = try await refreshInventory() } catch {
-                    if api.active && !(error is CancellationError) { self.error = error.localizedDescription }
+                    if api.active && !(error is CancellationError) { self.error = error.userMessage }
                 }
             }
         }
@@ -358,7 +358,7 @@ final class Drive: ObservableObject {
         if let current = latestRead { return try await current.1.value }
         if !journalReadable {
             do { try loadIndexIfNeeded() }
-            catch { if api.active && !(error is CancellationError) { self.error = error.localizedDescription } }
+            catch { if api.active && !(error is CancellationError) { self.error = error.userMessage } }
         }
         let ticket = UUID()
         let version = revision
@@ -413,7 +413,7 @@ final class Drive: ObservableObject {
         do {
             _ = try await accountSnapshot()
             if journalReadable { error = nil }
-        } catch is CancellationError {} catch { if api.active { self.error = error.localizedDescription } }
+        } catch is CancellationError {} catch { if api.active { self.error = error.userMessage } }
     }
     func recordSearch(_ text: String) throws {
         try editIndex { log in
@@ -432,12 +432,18 @@ final class Drive: ObservableObject {
                     id: item.id, name: item.name, seconds: completed && total > 0 ? total : seconds,
                     duration: total, date: Date(), directURL: item.id.hasPrefix("url:") ? item.original : nil,
                     completed: completed ? true : nil, cover: item.cover ?? previous?.cover,
-                    shareSource: item.node == nil ? item.source : nil)
+                    shareSource: item.node == nil ? item.source : nil, audio: item.isAudio,
+                    shareVirtual: item.node == nil ? item.virtual : nil,
+                    shareAncestors: item.node == nil && !item.ancestors.isEmpty ? item.ancestors : nil)
                 log.watched.removeAll { $0.id == item.id }
                 log.watched.insert(stamp, at: 0)
                 log.watched = Array(log.watched.prefix(200))
             }
-        } catch { self.error = error.localizedDescription }
+        } catch { self.error = error.userMessage }
+    }
+    var visibleHistory: [WatchStamp] {
+        guard !index.blocked.isEmpty else { return index.watched }
+        return index.watched.filter { !blockedShare($0.thumbnail) }
     }
     var recentSaved: [SaveStamp] {
         guard let inventory else { return index.saved }
@@ -456,7 +462,7 @@ final class Drive: ObservableObject {
         if let cached = coverLookups[code], Date().timeIntervalSince(cached.date) < 60 { return cached.url }
         let version = revision
         do {
-            let detail = try await reader.detail(code)
+            let detail = try await reader.fallback(code)
             try api.check()
             guard revision == version else { return nil }
             let url = detail?.cover ?? (detail?.kind == .image ? detail?.original : nil)
@@ -465,7 +471,17 @@ final class Drive: ObservableObject {
             return url
         } catch { return nil }
     }
-    func access(_ request: Entry, download: Bool = false, excluding: Set<URL> = []) async throws -> Access {
+    func blockedShare(_ item: Entry) -> Bool {
+        guard item.node == nil, !index.blocked.isEmpty else { return false }
+        return item.source.map(index.isBlocked) == true || item.virtual.map(index.isBlocked) == true
+            || item.ancestors.contains(where: index.isBlocked)
+    }
+
+    func access(_ request: Entry, download: Bool = false, excluding: Set<URL> = [], rewardedID: String? = nil) async throws -> Access {
+        if request.node == nil {
+            try loadIndexIfNeeded()
+            guard !blockedShare(request) else { throw Issue("Share blocked") }
+        }
         var snapshot = try await refreshInventory()
         if request.node == nil, let source = request.virtual,
             !snapshot.nodes.values.contains(where: { $0.source == source }), !request.ancestors.isEmpty
@@ -488,6 +504,7 @@ final class Drive: ObservableObject {
         _ = try? await release()
         try api.check()
         guard let total = capacity else { throw Issue("Your storage usage could not be confirmed.") }
+        guard !blockedShare(request) else { throw Issue("Share blocked") }
         let matches: [Entry]
         if let id = request.node {
             matches = snapshot.nodes[id].map { [$0] } ?? []
@@ -500,14 +517,18 @@ final class Drive: ObservableObject {
         if matches.isEmpty {
             if request.node != nil { throw Issue("This saved file is no longer available.") }
             // This permission applies to preview only. Downloads and mutations require an owned node.
-            guard !download, member == true, request.kind != .folder else { return .saveFirst }
+            let granted = rewardedID == request.id && (request.source != nil || request.virtual != nil)
+            guard !download, member == true || granted, request.kind != .folder else { return .saveFirst }
             var shared = request
-            if shared.previewMedia == nil, let link = request.source ?? request.virtual {
-                if let detail = try await reader.detail(link) { shared = detail }
-                else if let detail = try await reader.fallback(link) { shared = detail }
+            shared.reject(excluding)
+            if shared.previewMedia == nil, let link = request.source ?? request.virtual,
+               let detail = try await reader.fallback(link) {
+                // An explicit retry can reuse the same URL if the server confirms it again.
+                shared.fillMissingMedia(from: detail)
             }
             try api.check()
-            guard member == true, let url = shared.previewMedia else {
+            guard !blockedShare(shared) else { throw Issue("Share blocked") }
+            guard member == true || granted, let url = shared.previewMedia else {
                 throw Issue("A preview is unavailable for this file.")
             }
             shared.id = request.id
@@ -519,52 +540,30 @@ final class Drive: ObservableObject {
         for var node in matches {
             guard let id = node.node, try !snapshot.locked(id, limit: total) else { continue }
             // A just-registered upload may not have a media URL in the first tree response.
-            if node.source == nil, node.original == nil, node.stream == nil, let parent = node.parent,
+            if node.source == nil, node.original == nil, node.stream == nil, download || node.previewMedia == nil,
+               let parent = node.parent,
                let latest = try await reader.tree(parent: parent).first(where: { $0.node == id }) {
                 node = latest
             }
-            if download && node.kind == .folder { continue }
-            var detail: Entry?
-            if let source = node.source {
-                if !download, source == request.virtual, request.node == nil { detail = request }
-                let playbackURL = node.stream ?? detail?.stream ?? node.original ?? detail?.original ?? node.preview
-                    ?? detail?.preview
-                if download || playbackURL == nil {
-                    do {
-                        if let found = try await reader.detail(source) {
-                            detail = found
-                        } else if !download, let found = try await reader.fallback(source) {
-                            detail = found
+            guard node.kind != .folder else { continue }
+            // The authenticated tree is authoritative. Do not replace a valid URL with
+            // an older search result, transfer record or public share detail.
+            if download { node.selectDownload(details: [], excluding: excluding) }
+            else { node.reject(excluding) }
+            let missing = download ? node.original == nil && node.stream == nil : node.previewMedia == nil
+            if missing, let source = node.source {
+                do {
+                    if var detail = try await reader.fallback(source), detail.kind != .folder {
+                        if download {
+                            detail.reject(excluding)
+                            node.selectDownload(details: [detail], excluding: excluding)
                         }
-                    } catch {
-                        try api.check()
-                        detailError = error
+                        node.fillMissingMedia(from: detail)
                     }
+                } catch {
+                    try api.check()
+                    detailError = error
                 }
-            }
-            if download {
-                // Never reuse the old transfer's signed URLs. Prefer a fresh file over a playlist.
-                if detail?.kind == .folder { detail = nil }
-                var details = [detail].compactMap { $0 }
-                let treeNode = node
-                node.selectDownload(details: details, excluding: excluding)
-                if node.original == nil, node.stream == nil || detail == nil || !excluding.isEmpty, let source = node.source {
-                    do {
-                        if let batch = try await reader.fallback(source), batch.kind != .folder {
-                            details.append(batch)
-                            detail = detail ?? batch
-                            node = treeNode
-                            node.selectDownload(details: details, excluding: excluding)
-                        }
-                    } catch {
-                        try api.check()
-                        detailError = error
-                    }
-                }
-                if (node.size ?? 0) == 0 { node.size = details.compactMap(\.size).first { $0 > 0 } ?? node.size }
-            } else {
-                node.stream = node.stream ?? detail?.stream
-                node.original = node.original ?? detail?.original
             }
             // Both previews and downloads may span an expiry, refund or inventory change.
             try api.check()
@@ -576,14 +575,15 @@ final class Drive: ObservableObject {
             guard let limit = capacity else { throw Issue("Your storage usage could not be confirmed.") }
             if try current.locked(id, limit: limit) { continue }
             permitted = true
-            node.preview = node.preview ?? detail?.preview
-            node.cover = node.cover ?? detail?.cover ?? request.cover
-            if let kind = detail?.kind, node.kind == .document { node.kind = kind }
+            node.cover = node.cover ?? request.cover
             let media =
                 download
                 ? node.original ?? node.stream
                 : node.previewMedia
             if let media { return .media(node, media) }
+            if !download, !excluding.isEmpty, let refreshed = latest.previewMedia {
+                return .media(latest, refreshed)
+            }
         }
         if !permitted { throw Issue("This file is locked. Free up space or choose Plus.") }
         if let detailError { throw detailError }
@@ -601,7 +601,10 @@ final class Drive: ObservableObject {
         try snapshot.destination(parent, limit: limit)
         let existing = snapshot.bindings(in: parent)
         let version = revision
+        try loadIndexIfNeeded()
+        guard !entries.contains(where: blockedShare) else { throw Issue("Share blocked") }
         let resolved = try await reader.resolvingSaveLinks(entries)
+        guard !resolved.contains(where: blockedShare) else { throw Issue("Share blocked") }
         var linksByID: [String: String] = [:]
         for entry in resolved {
             guard entry.node == nil, let link = entry.virtual, linksByID[entry.id].map({ $0 == link }) ?? true
@@ -735,6 +738,7 @@ final class Drive: ObservableObject {
     func commit(_ plan: SavePlan, allowFree: Bool) async throws -> BatchOutcome {
         guard !writing else { throw Issue("Another save is in progress.") }
         guard plan.owner == api.owner else { throw Issue.changed }
+        guard !plan.items.contains(where: { blockedShare($0.entry) }) else { throw Issue("Share blocked") }
         writing = true
         defer { writing = false; saveProgress = nil }
         try await finishStorageScan()
@@ -752,7 +756,7 @@ final class Drive: ObservableObject {
                 invalidate()
                 Task {
                     do { _ = try await refreshInventory() } catch {
-                        if api.active && !(error is CancellationError) { self.error = error.localizedDescription }
+                        if api.active && !(error is CancellationError) { self.error = error.userMessage }
                     }
                 }
             }
@@ -832,7 +836,7 @@ final class Drive: ObservableObject {
             }
         } catch {
             if !attempted && output.saved.isEmpty { throw error }
-            output.problems.append((L("Remaining files"), error.localizedDescription))
+            output.problems.append((L("Remaining files"), error.userMessage))
         }
         return output
     }
@@ -914,7 +918,8 @@ final class Drive: ObservableObject {
         var result: Any
         switch change {
         case .delete(let item, let expectedCopyDirectory):
-            guard let id = item.node, let current = snapshot.nodes[id] else {
+            guard let id = item.node, let current = snapshot.nodes[id], current.kind == item.kind,
+                  current.name == item.name, current.parent == item.parent, current.source == item.source else {
                 throw Issue("This saved file is no longer available.")
             }
             if let expectedCopyDirectory {
@@ -960,7 +965,7 @@ final class Drive: ObservableObject {
         do {
             _ = try await refreshInventory()
         } catch {
-            if api.active, !(error is CancellationError) { self.error = error.localizedDescription }
+            if api.active, !(error is CancellationError) { self.error = error.userMessage }
             throw error
         }
     }

@@ -1,8 +1,14 @@
 {
   "images": [
     {
+      "filename": "TransferQueue@2x.png",
+      "idiom": "universal",
+      "scale": "2x"
+    },
+    {
       "filename": "TransferQueue.png",
-      "idiom": "universal"
+      "idiom": "universal",
+      "scale": "3x"
     }
   ],
   "info": {

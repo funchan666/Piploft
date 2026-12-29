@@ -34,7 +34,6 @@ struct OrganizeScreen: View {
                                    value: report.groups.count.formatted(.number.locale(appLocale)), showsDivider: false) {
                             desk.push(.storage(.groups))
                         }
-                        .padding(.horizontal, 16).billowFrost(radius: 18)
                         VStack(alignment: .leading, spacing: 0) {
                             SectionLine(
                                 title: L("Largest files"), action: report.files.count > 5 ? L("View all") : nil
@@ -227,6 +226,41 @@ struct StorageListScreen: View {
     @EnvironmentObject private var desk: Desk
     @EnvironmentObject private var drive: Drive
     @State private var hasAppeared = false
+    @State private var documentType = "All"
+    private func documentGroup(_ file: Entry) -> String {
+        switch (file.name as NSString).pathExtension.lowercased() {
+        case "pdf": "PDF"
+        case "zip", "rar", "7z", "gz", "tar", "bz2", "xz": "Archives"
+        default: "Other files"
+        }
+    }
+    @State private var selecting = false
+    @State private var selected = Set<String>()
+    private func deleteFiles(_ rows: [Entry]) {
+        guard !rows.isEmpty else { return }
+        desk.note(L("Delete from your drive?"), L("Files") + " · \(rows.count)\n" + L("This can’t be undone."), [
+            Choice(L("Delete"), destructive: true) {
+                desk.panel = nil
+                desk.activity {
+                    for row in rows {
+                        try Task.checkCancellation()
+                        try await drive.change(.delete(row, expectedCopyDirectory: nil))
+                        selected.remove(row.id)
+                    }
+                    selecting = false
+                    desk.notify(L("Files deleted"))
+                }
+            }, desk.cancel
+        ])
+    }
+    private func totalSize(_ files: [Entry]) -> String {
+        var sum: Int64 = 0
+        for file in files {
+            guard let size = file.size, let total = try? Wire.add(sum, size) else { return L("Size unavailable") }
+            sum = total
+        }
+        return formatBytes(sum)
+    }
     private var title: String {
         switch list {
         case .largest: L("Largest files")
@@ -236,22 +270,57 @@ struct StorageListScreen: View {
         }
     }
     var body: some View {
-        Column(spacing: 16) {
-            PageHead(title: title)
+        Column(spacing: 16, header: PageHead(title: title)) {
             StorageContent { inventory, report in
                 switch list {
                 case .largest:
                     StorageCoverage(report: report)
                     if report.files.isEmpty { noRankedFiles }
+                    else {
+                        HStack {
+                            TextAction(L(selecting ? "Cancel" : "Select")) { selected = []; selecting.toggle() }
+                            Spacer()
+                            if selecting {
+                                TextAction(L("Delete") + " · \(selected.count)", color: .ember) {
+                                    deleteFiles(report.files.filter { selected.contains($0.id) })
+                                }.disabled(selected.isEmpty)
+                            }
+                        }
+                    }
                     LazyVStack(spacing: 0) {
-                        ForEach(report.files) { item in StorageFileRow(item: item, inventory: inventory, queue: report.files) }
+                        ForEach(report.files) { item in
+                            if selecting {
+                                let toggle: () -> Void = {
+                                    if !selected.insert(item.id).inserted { selected.remove(item.id) }
+                                }
+                                EntryRow(item: item, subtitle: (drive.isLocked(item) ? L("Locked") + " · " : "") + item.displaySize + " · " + inventory.directoryPath(for: item),
+                                         open: toggle, trailing: toggle, selected: selected.contains(item.id))
+                            } else { StorageFileRow(item: item, inventory: inventory, queue: report.files) }
+                        }
                     }
                 case .fileType(let kind):
                     StorageCoverage(report: report)
-                    let files = report.files.filter { $0.kind == kind }
+                    let category = report.files.filter { $0.kind == kind }
+                    let groups = kind == .document ? Set(category.map(documentGroup)) : []
+                    let filtered = groups.count > 1 && groups.contains(documentType)
+                    let files = filtered ? category.filter { documentGroup($0) == documentType } : category
+                    if groups.count > 1 {
+                        let options = ["All"] + ["PDF", "Archives", "Other files"].filter(groups.contains)
+                        ViewSwitcher(values: options, selection: $documentType) { L($0) }
+                            .onChange(of: groups, initial: true) { _, available in
+                                if !available.contains(documentType) || available.count < 2 { documentType = "All" }
+                            }
+                    }
                     if files.isEmpty { noRankedFiles }
-                    LazyVStack(spacing: 0) {
-                        ForEach(files) { item in StorageFileRow(item: item, inventory: inventory, queue: files) }
+                    else {
+                        LibraryListing(title: title, actionTitle: nil, action: {}) { grid in
+                            ForEach(files) { item in
+                                let path = inventory.directoryPath(for: item)
+                                LibraryItem(entry: item, grid: grid, subtitle: (drive.isLocked(item) ? L("Locked") + " · " : "") + item.displaySize + " · " + path,
+                                            open: { desk.open(item, queue: files.filter { !drive.isLocked($0) }) },
+                                            options: { desk.folderOptions(item, directory: path) })
+                            }
+                        }
                     }
                 case .groups:
                     StorageCoverage(report: report, showSizeNote: false)
@@ -265,15 +334,16 @@ struct StorageListScreen: View {
                         LazyVStack(spacing: 0) {
                             ForEach(report.groups) { group in
                                 RuleButton(
-                                    title: group.name,
+                                    title: group.name, glyph: group.id.folder ? "Folder" : "FileStack",
                                     value: L("Copies") + " · " + group.copies.count.formatted(.number.locale(appLocale))
+                                        + " · " + totalSize(group.copies)
                                 ) { desk.push(.storage(.copies(group.id))) }
                             }
                         }
                     }
                 case .copies(let source):
                     if let group = report.groups.first(where: { $0.id == source }) {
-                        RuleButton(title: L("Source link"), value: source.code) { desk.push(.share(source.code, nil)) }
+                        RuleButton(title: L("Source link"), glyph: "ShareLink", value: drive.index.invalidShares?.contains(source.code) == true ? L("Unavailable") : source.code) { desk.push(.share(source.code, nil)) }
                         LazyVStack(spacing: 0) {
                             ForEach(group.copies) { item in
                                 StorageFileRow(item: item, inventory: inventory, queue: group.copies, requireCopy: true)
@@ -308,7 +378,7 @@ private struct StorageFileRow: View {
     var body: some View {
         let path = inventory.directoryPath(for: item)
         EntryRow(
-            item: item, subtitle: (drive.isLocked(item) ? L("Locked") + " · " : "") + item.displaySize + " · " + path,
+            item: item, subtitle: (drive.isLocked(item) ? L("Locked") + " · " : "") + item.displaySize + " · " + path + (item.created.map { " · " + $0.formatted(date: .abbreviated, time: .omitted) } ?? ""),
             open: {
                 if item.kind == .folder {
                     do {
@@ -317,11 +387,12 @@ private struct StorageFileRow: View {
                         }
                         try inventory.destination(id, limit: limit)
                         desk.push(.cloud(id, item.name))
-                    } catch { desk.notice = error.localizedDescription }
+                    } catch { desk.notice = error.userMessage }
                 } else {
                     desk.open(item, queue: queue.filter { $0.kind != .folder && !drive.isLocked($0) })
                 }
             }, trailing: { desk.folderOptions(item, directory: path, requireCopy: requireCopy) },
-            optionsLabel: L("More") + " · " + item.name + " · " + path)
+            optionsLabel: L("More") + " · " + item.name + " · " + path,
+            removeCopy: requireCopy ? { desk.confirmDriveDeletion(item, directory: path, requireCopy: true) } : nil)
     }
 }

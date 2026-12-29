@@ -11,7 +11,6 @@ BILLOW_SHARE_SCHEME = billow
 BILLOW_GOOGLE_IOS = 422025544834-cflnomblm2nlc76gmce19djl0g742no0.apps.googleusercontent.com
 BILLOW_GOOGLE_WEB =
 BILLOW_GOOGLE_CALLBACK = com.googleusercontent.apps.422025544834-cflnomblm2nlc76gmce19djl0g742no0
-BILLOW_DELETE_ACCOUNT =
 BILLOW_MONTH_ID = billowdrive.plus.monthly
 BILLOW_YEAR_ID = billowdrive.plus.yearly
 BILLOW_MONTH_PRICE = 9.99

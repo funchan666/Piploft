@@ -8,18 +8,18 @@ struct CreateShareScreen: View {
     @Environment(\.verticalSizeClass) private var verticalSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var link: URL?
-    @State private var copied: URL?
+    @State private var copied: String?
     @State private var limited = false
     @State private var problem: String?
     private var uncertain: Bool { entry.node.map { desk.unconfirmedShareNodes.contains($0) } ?? false }
     private var needsReview: Bool { uncertain || (limited && drive.member == false) }
 
     var body: some View {
-        Column(width: 552, spacing: 18) {
-            PageHead(title: L(link == nil ? "Create share link" : "Share link"))
+        let title = L(uncertain ? "Check share status" : link == nil ? "Create share link" : "Share link ready")
+        Column(width: 552, spacing: 18, header: PageHead(title: title)) {
             if verticalSize != .compact && !type.isAccessibilitySize {
-                Image(decorative: "LinkOrbit").resizable().scaledToFit()
-                    .frame(maxWidth: 180, maxHeight: 114)
+                BillowIllustration("LinkOrbit")
+                    .frame(maxWidth: 104, maxHeight: 84)
                     .frame(maxWidth: .infinity).accessibilityHidden(true)
             }
             VStack(alignment: .leading, spacing: 14) {
@@ -28,26 +28,26 @@ struct CreateShareScreen: View {
                 if let link {
                     Text(verbatim: link.absoluteString).font(.callout).privacySensitive()
                         .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    linkActions(link)
                 } else {
                     creationDetails
                 }
             }
             .padding(16).frame(maxWidth: .infinity, alignment: .leading)
             .billowFrost(radius: 20)
-            if let link {
-                linkActions(link)
-            } else if needsReview {
-                Button(L("My shares"), action: openShares).buttonStyle(BillowButton(primary: true))
+            if needsReview {
+                Button(L("My shares"), action: openShares).buttonStyle(BillowButton(primary: uncertain))
             } else {
-                Button(L("Create share link"), action: createLink).buttonStyle(BillowButton(primary: true))
-                    .disabled(desk.busy)
-            }
-            if !needsReview {
-                RuleButton(title: L("My shares"), showsDivider: false, action: openShares)
+                if link == nil {
+                    Button(L("Create share link"), action: createLink).buttonStyle(BillowButton(primary: true))
+                        .disabled(desk.busy)
+                }
+                RuleButton(title: L("My shares"), glyph: "ShareLink", showsDivider: false, action: openShares)
             }
         }
         .onChange(of: link) { _, value in
-            if value != nil { UIAccessibility.post(notification: .announcement, argument: L("Share link")) }
+            if value != nil { UIAccessibility.post(notification: .announcement, argument: L("Share link ready")) }
         }
     }
 
@@ -68,9 +68,14 @@ struct CreateShareScreen: View {
 
     private var creationDetails: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(verbatim: L("Anyone with this link can access the shared content."))
-                .fixedSize(horizontal: false, vertical: true)
-            if drive.member == false {
+            if !uncertain {
+                Text(verbatim: L(entry.kind == .folder ? "Anyone with this link can open this folder."
+                                                       : "Anyone with this link can open this file."))
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(verbatim: L("Check My shares for the expiration date after creating a link."))
+                    .font(.footnote).foregroundStyle(Color.secondaryInk).fixedSize(horizontal: false, vertical: true)
+            }
+            if !uncertain, drive.member == false {
                 let count = drive.quota.activeLinks.formatted(.number.locale(appLocale))
                 Text(verbatim: L("Active link limit") + " · " + count)
                     .font(.subheadline).monospacedDigit()
@@ -78,11 +83,11 @@ struct CreateShareScreen: View {
                 if limited {
                     Text(verbatim: L("Stop sharing an existing link or choose Plus to create another."))
                         .font(.subheadline).fixedSize(horizontal: false, vertical: true)
-                    TextAction(L("See Plus plans")) { desk.openPlans() }
+                    Button(L("Upgrade to Plus")) { desk.openPlans() }.buttonStyle(BillowButton(primary: true))
                 }
             }
             if uncertain {
-                Text(verbatim: UnconfirmedShare().localizedDescription).foregroundStyle(Color.ember)
+                CloudWarning(message: UnconfirmedShare().localizedDescription)
             } else if let problem {
                 Text(verbatim: problem).foregroundStyle(Color.ember)
             }
@@ -96,13 +101,8 @@ struct CreateShareScreen: View {
                 Text(verbatim: L("Share link"))
             }
         }.buttonStyle(BillowButton(primary: true))
-        let copy = CopyShareLink(url: url, copied: $copied)
-        return ViewThatFits(in: .horizontal) {
-            if !type.isAccessibilitySize {
-                HStack(spacing: 12) { share; copy.fixedSize() }
-            }
-            VStack(spacing: 10) { share; copy }
-        }
+        let copy = CopyShareLink(value: url.absoluteString, copied: $copied)
+        return VStack(spacing: 10) { share; copy }
         .frame(maxWidth: .infinity)
         .transition(reduceMotion ? .identity : .opacity)
     }
@@ -118,8 +118,8 @@ struct CreateShareScreen: View {
             } catch TransferRestriction.sharing { limited = true }
             catch let error as UnconfirmedShare {
                 if let node = entry.node { desk.unconfirmedShareNodes.insert(node) }
-                else { problem = error.localizedDescription }
-            } catch { problem = error.localizedDescription }
+                else { problem = error.userMessage }
+            } catch { problem = error.userMessage }
         }
     }
 
@@ -134,25 +134,31 @@ struct CreateShareScreen: View {
 }
 
 private struct CopyShareLink: View {
-    let url: URL
-    @Binding var copied: URL?
+    @EnvironmentObject private var desk: Desk
+    let value: String
+    @Binding var copied: String?
+    var isCode = false
     var title: String? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var tap = 0
 
     var body: some View {
-        let done = copied == url
-        let action = L(done ? "Copied" : "Copy link")
+        let done = copied == value
+        let label = L(isCode ? "Copy code" : "Copy link")
+        let action = done ? L("Copied") : label
         Button {
-            UIPasteboard.general.string = url.absoluteString
-            copied = url
+            UIPasteboard.general.string = value
+            copied = value
             tap += 1
-            UIAccessibility.post(notification: .announcement, argument: L("Link copied."))
+            desk.notify(L(isCode ? "Code copied" : "Link copied."))
         } label: {
             // Keep both localized widths reserved, including when the status reverts.
-            ZStack {
-                Text(verbatim: L("Copy link")).opacity(done ? 0 : 1)
-                Text(verbatim: L("Copied")).foregroundStyle(Color.brand).opacity(done ? 1 : 0)
+            HStack(spacing: 8) {
+                Glyph(name: done ? "Selected" : "FileStack", size: 16)
+                ZStack {
+                    Text(verbatim: label).opacity(done ? 0 : 1)
+                    Text(verbatim: L("Copied")).foregroundStyle(Color.brand).opacity(done ? 1 : 0)
+                }
             }
             .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: done)
         }
@@ -160,9 +166,9 @@ private struct CopyShareLink: View {
         .accessibilityLabel(Text(verbatim: action + (title.map { ", " + $0 } ?? "")))
         .sensoryFeedback(.success, trigger: tap)
         .task(id: tap) {
-            guard copied == url else { return }
+            guard copied == value else { return }
             do { try await Task.sleep(for: .seconds(2)) } catch { return }
-            if copied == url { copied = nil }
+            if copied == value { copied = nil }
         }
     }
 }
@@ -177,7 +183,7 @@ struct MySharesScreen: View {
     @State private var problem: String?
     @State private var generation = UUID()
     @State private var reload = 0
-    @State private var copied: URL?
+    @State private var copied: String?
 
     private var title: String {
         guard !rows.isEmpty, problem == nil else { return L("My shares") }
@@ -204,6 +210,7 @@ struct MySharesScreen: View {
                     }.disabled(loading != nil)
                 } else if loading == nil {
                     EmptyShelf("ShareLink", title: L("No active links"),
+                               detail: L("Open a file’s menu in My drive and choose Create share link."),
                                actionTitle: L("Browse files"), artwork: "ShareEmpty") {
                         desk.push(.cloud(0, L("My drive")))
                     }
@@ -219,17 +226,21 @@ struct MySharesScreen: View {
 
     private func shareRow(_ row: ActiveShare) -> some View {
         let url = Wire.url(row.code)
-        let copy = url.map { CopyShareLink(url: $0, copied: $copied, title: row.title) }
+        // The active-share list can contain a short code instead of a complete URL.
+        let value = url?.absoluteString ?? row.code.flatMap { Links.code($0) == $0 ? $0 : nil }
+        let copy = value.map { CopyShareLink(value: $0, copied: $copied, isCode: url == nil, title: row.title) }
         let metadata = type.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
             : AnyLayout(HStackLayout(alignment: .top, spacing: 12))
         return VStack(alignment: .leading, spacing: 12) {
             metadata {
+                FileBadge(item: row.item)
                 VStack(alignment: .leading, spacing: 6) {
                     Text(verbatim: row.title).font(.headline)
                         .lineLimit(type.isAccessibilitySize ? nil : 3).truncationMode(.middle)
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityAddTraits(.isHeader)
+                    if let size = row.item.size { Text(verbatim: formatBytes(size)).font(.caption).foregroundStyle(Color.secondaryInk) }
                     if let code = row.code {
                         Text(verbatim: code).font(.subheadline).foregroundStyle(Color.secondaryInk)
                             .privacySensitive().textSelection(.enabled)
@@ -272,7 +283,7 @@ struct MySharesScreen: View {
     }
 
     private func revokeAction(_ row: ActiveShare) -> some View {
-        TextAction(L("Stop sharing"), color: .ember) { confirm(row) }
+        Button(L("Stop sharing")) { confirm(row) }.buttonStyle(BillowButton(destructive: true, compact: true))
             .accessibilityLabel(Text(verbatim: L("Stop sharing") + ", " + row.title))
     }
 
@@ -292,10 +303,10 @@ struct MySharesScreen: View {
             if desk.currentPage == .myShares, !pendingReview.isEmpty {
                 desk.unconfirmedShareNodes.subtract(pendingReview)
             }
-        } catch { if generation == id && !Task.isCancelled { problem = error.localizedDescription } }
+        } catch { if generation == id && !Task.isCancelled { problem = error.userMessage } }
     }
     private func confirm(_ row: ActiveShare) {
-        desk.note(L("Stop sharing"), [row.title, row.code, L("The link will stop working. Your files will stay in Billow.")]
+        desk.note(L("Stop sharing?"), [row.title, L("The link will stop working. Your files will stay in Billow.")]
             .compactMap { $0 }.joined(separator: "\n"), [
                 Choice(L("Stop sharing"), destructive: true) {
                     desk.panel = nil
@@ -303,7 +314,8 @@ struct MySharesScreen: View {
                         do {
                             try await drive.stopSharing(row)
                             rows.removeAll { $0.id == row.id }
-                        } catch { desk.notice = error.localizedDescription }
+                            desk.notify(L("Sharing stopped"))
+                        } catch { desk.notice = error.userMessage }
                         await refresh()
                     }
                 }, desk.cancel

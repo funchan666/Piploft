@@ -231,8 +231,6 @@
 		<string>$(BILLOW_ADS_TEST_MODE)</string>
 		<key>currency</key>
 		<string>$(BILLOW_PRICE_CURRENCY)</string>
-		<key>deleteAccount</key>
-		<string>$(BILLOW_DELETE_ACCOUNT)</string>
 		<key>forceSandboxReceipts</key>
 		<string>$(BILLOW_FORCE_SANDBOX_RECEIPTS)</string>
 		<key>uploadHost</key>

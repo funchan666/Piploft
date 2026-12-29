@@ -32,7 +32,7 @@ struct LinkInbox: View {
     var body: some View {
         if !drive.journalReadable {
             Problem(message: L("Your link inbox could not be read.")) {
-                do { try drive.loadIndexIfNeeded() } catch { desk.notice = error.localizedDescription }
+                do { try drive.loadIndexIfNeeded() } catch { desk.notice = error.userMessage }
             }
         } else if drive.index.inbox.isEmpty {
             EmptyShelf(
@@ -52,8 +52,6 @@ struct LinkInbox: View {
                     LazyVStack(spacing: 0) {
                         ForEach(pins) { link in row(link, divider: link.id != pins.last?.id) }
                     }
-                    .padding(.horizontal, 14).padding(.vertical, 6)
-                    .billowFrost(radius: 20)
                     if !others.isEmpty {
                         SectionLine(title: L("Other links") + " · " + others.count.formatted(.number.locale(appLocale)))
                             .padding(.top, 12)
@@ -80,6 +78,10 @@ struct LinkInbox: View {
                                 .lineLimit(type.isAccessibilitySize ? nil : 2).truncationMode(.middle)
                                 .fixedSize(horizontal: false, vertical: true)
                             subtitle(link)
+                            if drive.index.isBlocked(link.code) || drive.index.invalidShares?.contains(link.code) == true {
+                                Text(verbatim: L(drive.index.isBlocked(link.code) ? "Share blocked" : "Unavailable"))
+                                    .font(.caption.weight(.medium)).foregroundStyle(Color.ember)
+                            }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading).multilineTextAlignment(.leading)
                         .privacySensitive()
@@ -90,12 +92,12 @@ struct LinkInbox: View {
                 .accessibilityAction(named: Text(verbatim: L("Edit label"))) { editLabel(link) }
                 IconAction(glyph: "More", label: L("More") + " · " + link.displayName) {
                     desk.note(link.displayName, link.displayName == link.code ? "" : link.code, [
-                        Choice(pinTitle(link)) {
+                        Choice(pinTitle(link), glyph: "FavoriteMark") {
                             desk.panel = nil
                             changePin(link)
                         },
-                        Choice(L("Edit label"), primary: true) { editLabel(link) },
-                        Choice(L("Remove link"), destructive: true) { confirmRemoval(link) }, desk.cancel,
+                        Choice(L("Edit label"), glyph: "Document") { editLabel(link) },
+                        Choice(L("Remove link"), destructive: true, glyph: "CleanShelf") { confirmRemoval(link) }, desk.cancel,
                     ])
                 }
             }
@@ -111,7 +113,7 @@ struct LinkInbox: View {
                 let code = Text(verbatim: link.code)
                     .lineLimit(type.isAccessibilitySize ? nil : 1).truncationMode(.middle)
                 ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) { code.fixedSize(); added.fixedSize() }
+                    HStack(spacing: 8) { code.fixedSize(); Text(verbatim: "·"); added.fixedSize() }
                     VStack(alignment: .leading, spacing: 3) { code; added }
                 }
             } else {
@@ -130,7 +132,7 @@ struct LinkInbox: View {
         do {
             try drive.setInboxPin(link.code, pinned: link.pinnedAt == nil)
             pinFeedback.toggle()
-        } catch { desk.notice = error.localizedDescription }
+        } catch { desk.notice = error.userMessage }
     }
 
     private func editLabel(_ link: InboxLink) {
@@ -138,15 +140,15 @@ struct LinkInbox: View {
             do {
                 try drive.editInboxLabel(link.code, label: value)
                 desk.panel = nil
-            } catch { desk.notice = error.localizedDescription }
+            } catch { desk.notice = error.userMessage }
         }
     }
 
     private func confirmRemoval(_ link: InboxLink) {
-        desk.note(L("Remove link from this device?"), link.displayName, [
+        desk.note(L("Remove link from this device?"), link.displayName + "\n" + L("The original link and your saved files are unchanged."), [
             Choice(L("Remove link"), destructive: true) {
                 desk.panel = nil
-                do { try drive.removeInboxLink(link.code) } catch { desk.notice = error.localizedDescription }
+                do { try drive.removeInboxLink(link.code) } catch { desk.notice = error.userMessage }
             }, desk.cancel,
         ])
     }
@@ -186,6 +188,7 @@ struct AddInboxLinkScreen: View {
                     .accessibilityLabel(Text(verbatim: L("Label (optional)")))
                     .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: focus == .label)
             }
+            Text(verbatim: L("Links stay on this device. You can save files to your drive later.")).font(.footnote).foregroundStyle(Color.secondaryInk)
             Button(L("Add to inbox"), action: submit).buttonStyle(BillowButton(primary: true)).disabled(empty)
         }
         .onAppear { focus = .link }
@@ -206,7 +209,7 @@ struct AddInboxLinkScreen: View {
             HStack(spacing: 10) {
                 Glyph(name: "ShareLink", size: 18)
                     .foregroundStyle(problem != nil ? Color.ember : (focus == .link ? Color.brand : Color.secondaryInk))
-                TextField("", text: text, prompt: Text(verbatim: "\(Links.shareScheme)://open?link=…"))
+                TextField("", text: text, prompt: Text(verbatim: L("Paste an HTTPS link or short code")))
                     .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
                     .focused($focus, equals: .link).submitLabel(.next)
                     .onSubmit { advance() }.frame(minHeight: 44).privacySensitive()
@@ -256,7 +259,7 @@ struct AddInboxLinkScreen: View {
             if !added { desk.notice = L("This link is already in your inbox.") }
             else if desk.tab == .home { desk.notice = L("Link inbox") + " · " + L("Saved") }
         } catch {
-            problem = error.localizedDescription
+            problem = error.userMessage
             focus = .link
         }
     }

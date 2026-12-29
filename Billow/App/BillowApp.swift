@@ -31,6 +31,8 @@ struct BillowApp: App {
             Group {
                 if let api = identity.api, let session = api.session {
                     WorkspaceRoot(api: api).id(session.id)
+                } else if let phase = identity.accountRemovalPhase {
+                    AccountDeletedScreen(cleanupPending: phase == .cleanupPending)
                 } else {
                     LoginScreen()
                 }
@@ -73,7 +75,13 @@ struct LoginScreen: View {
         ScrollViewReader { scroll in
             ZStack {
                 BillowBackdrop(intensity: 0.1)
-                landingPage
+                if identity.activity == .restoring && identity.message == nil {
+                    VStack(spacing: 16) {
+                        Image(decorative: "Mark").resizable().scaledToFit().frame(width: 78, height: 78)
+                        Text(verbatim: "Billow").font(.system(.largeTitle, design: .serif, weight: .semibold))
+                        LoadingGlyph().accessibilityLabel(Text(verbatim: L("Signing in…")))
+                    }
+                } else { landingPage }
             }
             .onChange(of: agreementRequest) { _, request in
                 guard request != nil else { return }
@@ -126,10 +134,10 @@ struct LoginScreen: View {
 
     private func introduction(height: CGFloat, wide: Bool) -> some View {
         let small = dynamicTypeSize.isAccessibilitySize || height < 560
-        let artHeight = small ? min(110, height * 0.25) : min(242, height * 0.29)
+        let artHeight = small ? min(110, height * 0.25) : min(230, height * 0.29)
         return VStack(alignment: wide ? .leading : .center, spacing: 8) {
-            Image(decorative: "SkyVoyage").resizable().scaledToFit()
-                .frame(maxWidth: 360, maxHeight: artHeight)
+            BillowIllustration("SkyVoyage")
+                .frame(maxWidth: 230, maxHeight: artHeight)
                 .padding(.bottom, small ? 0 : 8)
                 .offset(x: reduceMotion || introduced ? 0 : -10, y: reduceMotion || introduced ? 0 : 8)
                 .opacity(reduceMotion || introduced ? 1 : 0.65)
@@ -137,7 +145,7 @@ struct LoginScreen: View {
             Text(verbatim: "Billow")
                 .font(.system(size: min(introductionTitleSize, small ? 48 : 68), weight: .semibold, design: .serif))
                 .tracking(-1.2).accessibilityAddTraits(.isHeader)
-            Text(verbatim: L("Save shared files and resume videos where you left off."))
+            Text(verbatim: L("Save shared files and pick up where you left off."))
                 .font(.body).foregroundStyle(Color.secondaryInk)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: 320, alignment: wide ? .leading : .center)
@@ -161,6 +169,7 @@ struct LoginScreen: View {
                     Button(L("Retry")) { identity.retrySavedLogin() }.buttonStyle(BillowButton(primary: true))
                     Button(L("Authorize again")) { identity.beginReauthorization() }.buttonStyle(BillowButton())
                     if identity.canUseSavedSession {
+                        Text(verbatim: L("Offline files are available. Cloud actions need a connection.")).font(.footnote)
                         TextAction(L("Use saved session")) { identity.useSavedSession() }
                             .frame(maxWidth: .infinity)
                     }
@@ -171,18 +180,14 @@ struct LoginScreen: View {
                     }
                 }
             } else {
-                providers.disabled(identity.working)
+                providers.disabled(identity.working).opacity(agreed || identity.working ? 1 : 0.65)
                 agreementRow
             }
         }
     }
     @ViewBuilder private var errorNotice: some View {
         if let message = identity.message {
-            Text(verbatim: message).font(.callout.weight(.medium)).foregroundStyle(Color.ember)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, 4).padding(.vertical, 6)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .id("login-error")
+            CloudWarning(message: message).id("login-error")
         }
     }
     private var providers: some View {
@@ -247,8 +252,8 @@ struct LoginScreen: View {
 
     private var agreementCopy: AttributedString {
         let label = agreementRequest != nil
-            ? L("To continue, agree to the [Terms of Use](billow-policy://terms) and [Privacy Policy](billow-policy://privacy).")
-            : L("I agree to the [Terms of Use](billow-policy://terms) and [Privacy Policy](billow-policy://privacy).")
+            ? L("To continue, agree to the [Terms of use](billow-policy://terms) and [Privacy policy](billow-policy://privacy).")
+            : L("I agree to the [Terms of use](billow-policy://terms) and [Privacy policy](billow-policy://privacy).")
         var copy = (try? AttributedString(markdown: label, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
             ?? AttributedString(label)
         let links = copy.runs.filter { $0.link != nil }.map(\.range)
@@ -265,7 +270,7 @@ struct LoginScreen: View {
                 CheckField(selected: agreed).frame(width: 44, height: 44).contentShape(Rectangle())
             }
             .buttonStyle(BillowPress())
-            .accessibilityLabel(Text(verbatim: L("Agree to the Terms of Use and Privacy Policy")))
+            .accessibilityLabel(Text(verbatim: L("Agree to the Terms of use and Privacy policy")))
             .accessibilityValue(Text(verbatim: L(agreed ? "Selected" : "Not selected")))
             .accessibilityAddTraits(agreed ? .isSelected : [])
             .accessibilityFocused($agreementFocused)
@@ -383,7 +388,7 @@ struct DeskSurface: View {
         guard phase == .active, case .note(let note) = desk.panel, note.rewardBytes == drive.quota.reward else { return nil }
         return ads.preloadUnit(5)
     }
-    var body: some View {
+    private var workspace: some View {
         ZStack {
             ZStack {
                 stack(.home, path: $desk.home) { HomeScreen() }
@@ -392,34 +397,31 @@ struct DeskSurface: View {
                 stack(.transfers, path: $desk.transfers) { TransfersScreen() }
                 stack(.profile, path: $desk.profile) { ProfileScreen() }
             }
-            .environment(\.dockClearance, desk.currentPage == nil ? dockHeight : 0)
+            .environment(\.dockClearance, desk.currentPage == nil ? max(108, dockHeight + 20) : 0)
             .overlay(alignment: .bottom) {
                 if desk.currentPage == nil {
-                    DriveDock(selection: $desk.tab) {
-                        if desk.currentPage == nil { desk.push(.search) }
-                    }
+                    DriveDock(selection: $desk.tab)
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { dockHeight = $0 }
                 }
             }.disabled(desk.panel != nil || desk.busy)
                 .accessibilityHidden(desk.panel != nil || desk.busy || identity.accountRemovalPhase != nil)
             if let panel = desk.panel { PanelHost(panel: panel).accessibilityAddTraits(.isModal) }
-            if let phase = identity.accountRemovalPhase {
-                Color.black.opacity(0.38).ignoresSafeArea().accessibilityHidden(true)
-                VStack(spacing: 12) {
-                    if phase == .removing { LoadingGlyph(size: 28) }
-                    Text(verbatim: L(phase == .removing ? "Removing account…" : "Account removed from this device."))
-                        .font(.headline).multilineTextAlignment(.center)
-                }
-                .padding(24).frame(maxWidth: 340)
-                .billowFrost(radius: 24)
-                .padding(.horizontal, 20).accessibilityElement(children: .combine).accessibilityAddTraits(.isModal)
-            } else if desk.busy && desk.panel == nil {
+            if desk.busy && desk.panel == nil {
                 ActivityOverlay(message: drive.saveProgress ?? desk.activityMessage ?? L("Working…"))
             }
         }.foregroundStyle(Color.ink).background { Color.paper.ignoresSafeArea(.container) }
+            .overlay(alignment: .bottom) {
+                if let toast = desk.toast, desk.panel == nil {
+                    Text(verbatim: toast).font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+                        .multilineTextAlignment(.center).padding(.horizontal, 20).padding(.vertical, 12)
+                        .background(Color.black.opacity(0.86), in: Capsule())
+                        .padding(.horizontal, 22).padding(.bottom, (desk.currentPage == nil ? dockHeight : 0) + 18)
+                        .protectedBar().allowsHitTesting(false)
+                }
+            }
             .overlay(alignment: .top) {
                 ZStack(alignment: .top) {
-                    if identity.accountRemovalPhase == nil, let note = desk.notice {
+                    if identity.accountRemovalPhase == nil, !desk.showingAdGuide, let note = desk.notice {
                         ViewThatFits(in: .vertical) {
                             noticeBar(note).fixedSize(horizontal: false, vertical: true)
                                 .modifier(SwipeNotice { dismissNotice(note) })
@@ -433,6 +435,10 @@ struct DeskSurface: View {
                 }
                 .animation(reduceMotion ? nil : .smooth(duration: 0.22), value: desk.notice)
             }
+    }
+
+    private var activeWorkspace: some View {
+        workspace
             .task(id: phase == .active ? drive.membershipExpiration : nil) {
                 if phase == .active, let expiration = drive.membershipExpiration {
                     await drive.refreshAtExpiry(expiration)
@@ -454,7 +460,6 @@ struct DeskSurface: View {
                     Task { await desk.prepareConsent() }
                 }
             }
-            .onChange(of: desk.tab) { _, _ in desk.interacted() }
             .onChange(of: desk.currentPage) { _, page in
                 if page == nil { desk.checkGuide() } else { desk.interacted() }
             }
@@ -482,19 +487,37 @@ struct DeskSurface: View {
                     Task { await desk.prepareConsent() }
                 }
             }
+    }
+
+    private var previewPresented: Binding<Bool> {
+        Binding(get: {
+            guard let route = desk.media else { return false }
+            return route.item.kind != .video
+        }, set: { presented in
+            guard !presented, let route = desk.media, route.item.kind != .video else { return }
+            desk.closePreview(route)
+        })
+    }
+
+    var body: some View {
+        activeWorkspace
             .background {
                 if let route = desk.media, route.item.kind == .video {
                     MoviePresentation(route: route, desk: desk)
                 }
             }
-            .fullScreenCover(isPresented: Binding(
-                get: { desk.media.map { $0.item.kind != .video } ?? false },
-                set: { if !$0 && desk.media?.item.kind != .video { desk.media = nil } }
-            ), onDismiss: { desk.mediaClosed(); desk.checkGuide() }) {
+            .sheet(item: $desk.exportRequest, onDismiss: resumeIncoming) { request in
+                MediaExportScreen(request: request).environmentObject(desk)
+            }
+            .sheet(item: $desk.shareCopy, onDismiss: resumeIncoming) { file in FileShareSheet(file: file) }
+            .fullScreenCover(isPresented: previewPresented, onDismiss: { desk.mediaClosed(); desk.checkGuide() }) {
                 if let route = desk.media, route.item.kind != .video {
                     MediaScreen(route: route).id(route.id).environmentObject(desk).environmentObject(desk.drive)
                 }
             }
+    }
+    private func resumeIncoming() {
+        if let incoming = identity.incoming { desk.receive(incoming, identity: identity) }
     }
     private func dismissNotice(_ text: String) {
         if desk.notice == text { desk.notice = nil }
@@ -528,6 +551,7 @@ struct DeskSurface: View {
                 Group {
                     switch page {
                     case .search: SearchScreen()
+                    case .help: HelpScreen()
                     case .plans: PlansScreen()
                     case .launch(let id, let code): ShareScreen(code: code, folder: nil).id(id)
                     case .share(let code, let folder): ShareScreen(code: code, folder: folder)
@@ -608,105 +632,129 @@ private struct ActivityOverlay: View {
 
 private struct DriveDock: View {
     @Binding var selection: ShelfTab
-    let search: () -> Void
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-
-    init(selection: Binding<ShelfTab>, search: @escaping () -> Void) {
-        self._selection = selection
-        self.search = search
-    }
-
-    var body: some View {
-        Group {
-            if #available(iOS 26.0, *), !reduceTransparency {
-                GlassEffectContainer(spacing: 7) { controls }
-            } else {
-                controls
-            }
-        }
-        .frame(maxWidth: 500).padding(.horizontal, 12).padding(.vertical, 6).protectedBar()
-    }
-
-    private var controls: some View {
-        HStack(spacing: 10) {
-            ViewThatFits(in: .horizontal) {
-                // Keep tab locations independent of which localized label is selected.
-                DockTabs(selection: $selection, showNames: true)
-                    .fixedSize(horizontal: true, vertical: true)
-                DockTabs(selection: $selection, showNames: true, compact: true)
-                    .fixedSize(horizontal: true, vertical: true)
-                DockTabs(selection: $selection, showNames: false)
-                    .fixedSize(horizontal: true, vertical: true)
-                DockTabs(selection: $selection, showNames: false, compact: true)
-                    .fixedSize(horizontal: true, vertical: true)
-                ScrollViewReader { proxy in
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        DockTabs(selection: $selection, showNames: false, compact: true)
-                    }
-                    .onAppear { proxy.scrollTo(selection, anchor: .center) }
-                    .onChange(of: selection) { _, tab in proxy.scrollTo(tab, anchor: .center) }
-                }.fixedSize(horizontal: false, vertical: true)
-            }
-            .controlGlass(in: Capsule())
-            .accessibilityElement(children: .contain).accessibilityAddTraits(.isTabBar)
-            Button(action: search) {
-                Glyph(name: "Search", size: 23)
-                    .frame(width: 53, height: 53).foregroundStyle(Color.brand).contentShape(Circle())
-                    .controlGlass(in: Circle(), interactive: true, tint: Color.brand.opacity(0.12))
-            }
-            .buttonStyle(BillowPress()).accessibilityLabel(Text(verbatim: L("Search")))
-            .accessibilityShowsLargeContentViewer { Text(verbatim: L("Search")) }
-        }
-    }
-}
-
-private struct DockTabs: View {
-    @Binding var selection: ShelfTab
-    let showNames: Bool
-    var compact = false
-    @Namespace private var indicator
-    @State private var selectionTick = false
+    @EnvironmentObject private var uploads: UploadQueue
+    @EnvironmentObject private var device: DeviceLibrary
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceTransparency) private var opaque
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.layoutDirection) private var direction
+    @State private var selectionTick = false
+    @Namespace private var indicator
+
+    private var dark: Bool { scheme == .dark }
+    private var pending: Int {
+        uploads.jobs.lazy.filter { $0.state != .complete }.count +
+            device.book.transfers.lazy.filter { $0.state != .complete }.count
+    }
 
     var body: some View {
-        HStack(spacing: compact ? 0 : 2) {
+        let count = pending
+        GeometryReader { proxy in
+            // Keep all five hit targets at least 44 pt, even in a narrow split window.
+            let width = proxy.size.width
+            if width >= 236 {
+                tabs(width: width, count: count)
+            } else {
+                ScrollViewReader { reader in
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        tabs(width: 308, count: count)
+                    }
+                    .onAppear { reader.scrollTo(selection, anchor: .center) }
+                    .onChange(of: selection) { _, tab in reader.scrollTo(tab, anchor: .center) }
+                }
+            }
+        }
+        .frame(height: 60)
+        .background(alignment: .bottom) { tray }
+        .frame(maxWidth: 500).padding(.horizontal, 16).padding(.bottom, 6)
+        .protectedBar()
+        .background(alignment: .bottom) {
+            let paper = Color(billowRGB: dark ? 0x10131A : 0xF7F8FC)
+            LinearGradient(stops: [
+                .init(color: paper.opacity(0), location: 0),
+                .init(color: paper.opacity(dark ? 0.88 : 0.86), location: 0.52),
+                .init(color: paper.opacity(0.99), location: 1)
+            ], startPoint: .top, endPoint: .bottom)
+            .frame(height: 124).ignoresSafeArea(edges: .bottom)
+            .allowsHitTesting(false).accessibilityHidden(true)
+        }
+        .accessibilityElement(children: .contain).accessibilityAddTraits(.isTabBar)
+        .sensoryFeedback(.selection, trigger: selectionTick)
+    }
+
+    private var tray: some View {
+        let shape = RoundedRectangle(cornerRadius: 18, style: .circular)
+        let ink = Color(billowRGB: 0x16234D)
+        let fill = dark ? Color(billowRGB: 0x1C202B) : .white
+        return shape.fill(.ultraThinMaterial)
+            .overlay(shape.fill(fill.opacity(opaque ? 1 : (dark ? 0.91 : 0.93))))
+            .overlay(shape.strokeBorder(LinearGradient(colors: [.white.opacity(dark ? 0.08 : 0.65), .clear],
+                                                       startPoint: .top, endPoint: .center), lineWidth: 1))
+            .overlay(shape.strokeBorder(dark ? .white.opacity(0.12) : ink.opacity(0.10), lineWidth: 0.85))
+            .frame(height: 48)
+            .shadow(color: dark ? .black.opacity(0.52) : ink.opacity(0.12), radius: 16, y: 8)
+            .allowsHitTesting(false)
+    }
+
+    private func tabs(width: CGFloat, count: Int) -> some View {
+        let hasBadge = selection == .transfers && count > 0
+        let preferred: CGFloat = hasBadge || selection.label.count > 8 ? 134 : 116
+        let selectedWidth = min(preferred, width - 16 - 4 * 44)
+        let otherWidth = (width - 16 - selectedWidth) / 4
+        return HStack(alignment: .bottom, spacing: 2) {
             ForEach(ShelfTab.allCases, id: \.self) { tab in
                 let active = tab == selection
+                let number = tab == .transfers ? count : 0
+                let showTitle = active && selectedWidth >= 88
                 Button {
                     guard !active else { return }
                     selection = tab
                     selectionTick.toggle()
                 } label: {
-                    VStack(spacing: 2) {
-                        Glyph(name: tab.art, size: showNames ? 20 : 23)
-                        if showNames {
-                            Text(verbatim: tab.label).font(.caption2.weight(.semibold)).fixedSize()
-                        }
-                    }
-                    .padding(.horizontal, compact ? 3 : 5).padding(.vertical, 4)
-                    .padding(.top, compact ? 0 : 4)
-                    .frame(minWidth: compact ? 44 : 55, minHeight: showNames ? 50 : 44)
-                    .foregroundStyle(active ? Color.actionLabel : .ink)
-                    .background {
-                        if active {
-                            Group {
-                                if compact {
-                                    Capsule().fill(Color.actionFill)
-                                } else {
-                                    IndexTabFace(color: .actionFill)
+                    HStack(spacing: 6) {
+                        Glyph(name: tab.art + (active ? "Selected" : ""), size: 20)
+                            .overlay(alignment: .topTrailing) {
+                                if number > 0 && !showTitle {
+                                    badge(number, active: active).offset(x: direction == .rightToLeft ? -7 : 7, y: -7)
                                 }
                             }
-                            .matchedGeometryEffect(id: "tab", in: indicator)
+                        if showTitle {
+                            Text(verbatim: tab.label).font(.system(size: 12.5, weight: .semibold))
+                                .lineLimit(1).minimumScaleFactor(0.72)
+                            if number > 0 { badge(number, active: true) }
+                        }
+                    }
+                    .foregroundStyle(active ? .white : Color(billowRGB: dark ? 0x9AA3B5 : 0x5B6473))
+                    .padding(.horizontal, showTitle ? 7 : 0)
+                    .frame(width: active ? selectedWidth : otherWidth, height: 44)
+                    .padding(.top, active ? 12 : 0)
+                    .background {
+                        if active {
+                            Image(decorative: "DockBackground")
+                                .resizable(capInsets: EdgeInsets(top: 18, leading: 15, bottom: 14, trailing: 15))
+                                .shadow(color: dark ? Color(billowRGB: 0x0A102D).opacity(0.68)
+                                                    : Color(billowRGB: 0x2942B8).opacity(0.34), radius: 10, y: 8)
+                                .matchedGeometryEffect(id: "folder", in: indicator)
                         }
                     }.contentShape(Rectangle())
                 }
                 .buttonStyle(BillowPress()).id(tab)
-                .accessibilityLabel(Text(verbatim: tab.label)).accessibilityAddTraits(active ? .isSelected : [])
+                .accessibilityLabel(Text(verbatim: tab.label))
+                .accessibilityValue(Text(verbatim: number == 0 ? "" : number.formatted(.number.locale(appLocale))))
+                .accessibilityAddTraits(active ? .isSelected : [])
                 .accessibilityShowsLargeContentViewer { Text(verbatim: tab.label) }
             }
         }
-        .padding(compact ? 4 : 5)
-        .animation(reduceMotion ? nil : .snappy(duration: 0.26), value: selection)
-        .sensoryFeedback(.selection, trigger: selectionTick)
+        .padding(.horizontal, 4).padding(.bottom, 4)
+        .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.78), value: selection)
+    }
+
+    private func badge(_ count: Int, active: Bool) -> some View {
+        let side: CGFloat = active ? 16 : 15
+        return Text(verbatim: count > 99 ? "99+" : count.formatted(.number.locale(appLocale)))
+            .font(.system(size: 9.5, weight: .bold)).monospacedDigit()
+            .padding(.horizontal, 3).frame(minWidth: side, minHeight: side)
+            .foregroundStyle(active ? Color(billowRGB: 0x2942B8) : .white)
+            .background(active ? .white : Color(billowRGB: 0xDC2626), in: Capsule()).fixedSize()
     }
 }

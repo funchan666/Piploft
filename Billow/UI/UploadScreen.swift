@@ -34,6 +34,8 @@ private final class UploadItem: Identifiable {
 struct UploadScreen: View {
     private enum Anchor { case result, problem }
     let parent: Int64
+    @State private var chosenParent: Int64?
+    private var target: Int64 { chosenParent ?? parent }
     @EnvironmentObject private var drive: Drive
     @EnvironmentObject private var desk: Desk
     @EnvironmentObject private var uploads: UploadQueue
@@ -54,41 +56,50 @@ struct UploadScreen: View {
     @State private var restriction: TransferRestriction?
     private var busy: Bool { operation != nil }
     private var selectionDisabled: Bool { busy || desk.transferBusy || picker || importing }
+    private var limits: TransferLimits? {
+        guard drive.member == false || (drive.member == nil && restriction == .upload) else { return nil }
+        return TransferLimits(plus: false, quota: drive.quota)
+    }
+    private var firstOversized: UUID? {
+        guard let limits, !limits.requiresPlusForUploads else { return nil }
+        return items.first { !limits.allowsUpload(size: $0.bytes) }?.id
+    }
+    private var needsPlus: Bool { limits?.requiresPlusForUploads == true || firstOversized != nil }
     private var total: Int64? { try? items.reduce(Int64(0)) { try Wire.add($0, $1.bytes) } }
 
     var body: some View {
         GeometryReader { geometry in
             // A long selection keeps its action within reach. On a short viewport
             // or at large text sizes let the controls scroll with the list.
-            let pinned = geometry.size.height >= 500 && verticalSize != .compact && type < .xxLarge
+            let pinned = geometry.size.height >= 540 && verticalSize != .compact && type < .xxLarge
             VStack(spacing: 0) {
                 ScrollViewReader { scroll in
-                    Column(width: 640, spacing: 16) {
-                        PageHead(title: L("Upload files")).disabled(busy || picker || importing).id(Anchor.result)
+                    Column(width: 640, spacing: 16,
+                           header: PageHead(title: L("Upload files")).disabled(busy || picker || importing)) {
                         if let receipt {
-                            uploadResult(receipt)
+                            VStack(spacing: 16) { uploadResult(receipt) }.id(Anchor.result)
                             importFailures
                         } else {
                             selection
-                            if !pinned { controls(pinned: false) }
                             importFailures
                             selectedFiles
+                            if !pinned { controls(pinned: false) }
+                        }
+                    }
+                    .onChange(of: busy ? nil : firstOversized) { _, fileID in
+                        if let fileID, receipt == nil {
+                            scroll.scrollTo(fileID, anchor: .center)
                         }
                     }
                     .onChange(of: problem) { _, message in
                         if message != nil { scroll.scrollTo(Anchor.problem, anchor: .center) }
                     }
                     .onChange(of: receipt != nil) { _, accepted in
-                        if accepted { scroll.scrollTo(Anchor.result, anchor: .center) }
+                        if accepted { scroll.scrollTo(Anchor.result, anchor: .top) }
                     }
                 }
                 if pinned && receipt == nil && (busy || !items.isEmpty) {
-                    let margins = geometry.billowContentMargins
-                    controls(pinned: true).frame(maxWidth: 640)
-                        .padding(.leading, max(20, margins.leading - geometry.safeAreaInsets.leading))
-                        .padding(.trailing, max(20, margins.trailing - geometry.safeAreaInsets.trailing))
-                        .padding(.vertical, 8)
-                        .protectedBar()
+                    controls(pinned: true).pinnedFileActions(in: geometry, width: 640)
                 }
             }
         }
@@ -100,7 +111,7 @@ struct UploadScreen: View {
                     let copy = try await FileImport.stage(url, forUpload: true)
                     return try UploadItem(copy: copy)
                 }
-            } catch { if (error as NSError).code != NSUserCancelledError { problem = error.localizedDescription } }
+            } catch { if (error as NSError).code != NSUserCancelledError { problem = error.userMessage } }
         }
         .photosPicker(isPresented: $picker, selection: $photos, selectionBehavior: .ordered,
                       matching: .any(of: [.images, .videos]), preferredItemEncoding: .current)
@@ -123,7 +134,7 @@ struct UploadScreen: View {
     }
 
     private var destination: String {
-        parent == 0 ? L("My drive") : drive.inventory?.nodes[parent]?.name ?? "#\(parent)"
+        target == 0 ? L("My drive") : drive.inventory?.nodes[target]?.name ?? L("Destination")
     }
 
     @ViewBuilder private var importFailures: some View {
@@ -162,7 +173,7 @@ struct UploadScreen: View {
             let height: CGFloat = type.isAccessibilitySize || verticalSize == .compact ? 86 : 144
             VStack(spacing: 12) {
                 if success {
-                    TransferSuccessArt().frame(maxWidth: 216, maxHeight: height)
+                    TransferSuccessArt().frame(maxWidth: 156, maxHeight: height)
                 } else {
                     if !tracking || height > 86 {
                         Glyph(name: archived || finished ? "Folder" : "UploadMark", size: 28)
@@ -177,6 +188,11 @@ struct UploadScreen: View {
                 .foregroundStyle(attention ? Color.ember : Color.ink).accessibilityAddTraits(.isHeader)
             Text(verbatim: destination).font(.body.weight(.medium))
                 .lineLimit(type.isAccessibilitySize ? nil : 3).truncationMode(.middle)
+            if success {
+                let count = batch.added.formatted(.number.locale(appLocale))
+                Text(verbatim: L("Files") + " · " + count + " · " + formatBytes(batch.addedBytes))
+                    .monospacedDigit().foregroundStyle(Color.secondaryInk)
+            }
             if batch.added > 0 && batch.duplicates > 0 {
                 Text(verbatim: L("Already queued or uploaded") + " · " + batch.duplicates.formatted(.number.locale(appLocale)))
                     .font(.subheadline).foregroundStyle(Color.secondaryInk)
@@ -193,7 +209,7 @@ struct UploadScreen: View {
             Button(L("Show in folder"), action: showDestination).buttonStyle(BillowButton(primary: true))
         } else {
             Button(L("View transfers"), action: showTransfers).buttonStyle(BillowButton(primary: true))
-            TextAction(L("Done")) { desk.pop() }.frame(maxWidth: .infinity)
+            Button(L("Done")) { desk.pop() }.buttonStyle(BillowButton())
         }
     }
 
@@ -201,13 +217,20 @@ struct UploadScreen: View {
         let total = jobs.reduce(0.0) { $0 + Double($1.bytes) }
         let sent = jobs.reduce(0.0) { $0 + $1.progress * Double($1.bytes) }
         let fraction = min(1, max(0, sent / max(1, total)))
-        let completedCount = jobs.filter { $0.state == .complete }.count
-        let counts = L("Completed") + " · " + completedCount.formatted(.number.locale(appLocale))
-            + " / " + jobs.count.formatted(.number.locale(appLocale))
-        let status = jobs.count == 1 ? jobs[0].transferStatus : counts
+        let pending = jobs.filter { $0.state != .complete }
+        let status: String
+        if pending.contains(where: { $0.state == .uploading && $0.sent < $0.bytes }) {
+            status = L("Uploading")
+        } else if let active = pending.first(where: { $0.state != .paused && $0.state != .queued }) {
+            status = active.transferStatus
+        } else if let queued = pending.first(where: { $0.state == .queued }) {
+            status = queued.transferStatus
+        } else {
+            status = L(pending.isEmpty ? "Completed" : "Paused")
+        }
         let percent = min(fraction, 0.99).formatted(.percent.precision(.fractionLength(0)).locale(appLocale))
         return VStack(spacing: 8) {
-            Text(verbatim: fraction < 1 ? status + " · " + percent : status)
+            Text(verbatim: fraction > 0 && fraction < 1 ? status + " · " + percent : status)
                 .font(.subheadline.weight(.medium)).monospacedDigit().fixedSize(horizontal: false, vertical: true)
             Meter(fraction: fraction)
                 .animation(reduceMotion ? nil : .linear(duration: 0.14), value: fraction)
@@ -218,32 +241,58 @@ struct UploadScreen: View {
     private func resultTitle(_ batch: UploadQueue.Batch, archived: Bool, finished: Bool, attention: Bool) -> String {
         if attention { return L("Needs review") }
         if archived || (finished && batch.added == 0) { return L("Already saved to your drive.") }
-        if finished { return L("Upload complete.") }
+        if finished { return L("Upload complete") }
         let count = batch.added > 0 ? batch.added : batch.duplicates
         return L(batch.added > 0 ? "Added to queue" : "Already queued or uploaded") + " · " + count.formatted(.number.locale(appLocale))
     }
 
+    private var destinationLabel: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(verbatim: L("Destination")).font(.subheadline.weight(.medium)).foregroundStyle(Color.secondaryInk)
+            Text(verbatim: destination).font(.title2.weight(.semibold)).tracking(-0.4)
+                .lineLimit(type.isAccessibilitySize ? nil : 3).truncationMode(.middle)
+            Text(verbatim: L("Available") + " · " + drive.availableSpaceLabel)
+                .font(.subheadline).foregroundStyle(Color.secondaryInk).monospacedDigit()
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
     @ViewBuilder private var selection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(verbatim: L("Destination")).font(.subheadline.weight(.medium)).foregroundStyle(Color.secondaryInk)
-                    Text(verbatim: destination).font(.title2.weight(.semibold)).tracking(-0.4)
-                        .lineLimit(type.isAccessibilitySize ? nil : 3).truncationMode(.middle)
-                    Text(verbatim: L("Available") + " · " + drive.availableSpaceLabel)
-                        .font(.subheadline).foregroundStyle(Color.secondaryInk).monospacedDigit()
-                        .fixedSize(horizontal: false, vertical: true)
-                }.frame(maxWidth: .infinity, alignment: .leading)
-                if type < .xxLarge && verticalSize != .compact {
-                    Image(decorative: "UploadPaper").resizable().scaledToFit()
-                        .frame(maxWidth: 108, maxHeight: 78).accessibilityHidden(true)
+            Button {
+                desk.panel = .destination(FolderPickerRequest(title: L("Destination"), initial: target) { folder in
+                    chosenParent = folder
+                    desk.panel = nil
+                    restriction = nil
+                    problem = nil
+                })
+            } label: {
+                HStack(spacing: 12) {
+                    ViewThatFits(in: .horizontal) {
+                        if type < .xxLarge && verticalSize != .compact {
+                            HStack(spacing: 12) {
+                                destinationLabel.frame(minWidth: 166, idealWidth: 166, maxWidth: .infinity, alignment: .leading)
+                                BillowIllustration("UploadPaper")
+                                    .frame(width: 96, height: 72).accessibilityHidden(true)
+                            }
+                        }
+                        destinationLabel
+                    }
+                    Glyph(name: "Back", size: 12, forward: true).foregroundStyle(Color.brand)
                 }
-            }.accessibilityElement(children: .combine)
-            if drive.member == false {
+                .contentShape(Rectangle()).multilineTextAlignment(.leading)
+            }.buttonStyle(BillowPress()).disabled(selectionDisabled)
+            if let limits {
                 Hairline()
-                VStack(alignment: .leading, spacing: 6) {
-                    detail(L("Free upload limit per file"), value: formatBytes(drive.quota.uploadMaximum))
-                    detail(L("Upload speed"), value: formatBytes(drive.quota.uploadRate) + "/s")
+                if limits.requiresPlusForUploads {
+                    Text(verbatim: L("Uploads require Plus.")).font(.subheadline.weight(.medium))
+                        .foregroundStyle(Color.secondaryInk).fixedSize(horizontal: false, vertical: true)
+                } else {
+                    VStack(alignment: .leading, spacing: 6) {
+                        detail(L("Free upload limit per file"), value: formatBytes(drive.quota.uploadMaximum))
+                        detail(L("Upload speed"), value: formatBytes(drive.quota.uploadRate) + "/s")
+                    }
                 }
             }
         }
@@ -262,10 +311,20 @@ struct UploadScreen: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(verbatim: problem).font(.subheadline.weight(.medium)).foregroundStyle(Color.ember)
                     .fixedSize(horizontal: false, vertical: true)
-                if restriction != nil, drive.member == false {
-                    TextAction(L("See Plus plans")) { desk.openPlans() }
+                if restriction == .space {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 20) { spaceActions.fixedSize() }
+                        VStack(alignment: .leading, spacing: 4) { spaceActions }
+                    }
                 }
             }.id(Anchor.problem)
+        }
+    }
+
+    @ViewBuilder private var spaceActions: some View {
+        TextAction(L("Clean up")) { desk.push(.storage(.largest)) }
+        if drive.member == false {
+            TextAction(L("See Plus plans")) { desk.openPlans() }
         }
     }
 
@@ -273,8 +332,8 @@ struct UploadScreen: View {
         if !items.isEmpty {
             LazyVStack(spacing: 0) {
                 ForEach(items) { file in
-                    fileRow(file)
-                    Hairline().padding(.leading, 58)
+                    fileRow(file).id(file.id)
+                        .overlay(alignment: .bottom) { Hairline().padding(.leading, 58) }
                 }
             }
         }
@@ -295,7 +354,7 @@ struct UploadScreen: View {
     }
 
     @ViewBuilder private func pickerActions(compact: Bool) -> some View {
-        pickerAction("Import photos", icon: "PhotoImport", compact: compact) { picker = true }
+        pickerAction("Photos & videos", icon: "PhotoImport", compact: compact) { picker = true }
         pickerAction("Import files", icon: "Document", compact: compact) { importing = true }
     }
 
@@ -344,58 +403,54 @@ struct UploadScreen: View {
                 }
                 if busy && (!submitting || !pinned) { cancel }
             }
-            .padding(12)
-            .billowFrost(radius: 24)
+            .fileActionCard()
         }
     }
 
     private var submitControls: some View {
-        let count = Text(verbatim: L("Selected") + " · " + items.count.formatted(.number.locale(appLocale)))
-            .font(.subheadline).monospacedDigit().foregroundStyle(Color.secondaryInk)
-            .contentTransition(reduceMotion ? .identity : .numericText(value: Double(items.count)))
-            .animation(reduceMotion ? nil : .smooth(duration: 0.18), value: items.count)
-        let size = Text(verbatim: total.map(formatBytes) ?? L("Size unavailable"))
-            .font(.body.weight(.semibold)).monospacedDigit()
-        let submit = Button {
-            run(submit: true) { try await enqueue() }
-        } label: {
-            Text(verbatim: L(submitting ? "Adding to queue…" : (problem == nil ? "Upload files" : "Retry")))
-        }
-        .buttonStyle(BillowButton(primary: true, isLoading: submitting))
-        .disabled(selectionDisabled)
-        return ViewThatFits(in: .horizontal) {
-            HStack(spacing: 16) {
-                VStack(alignment: .leading, spacing: 3) { count; size }
-                    .fixedSize().padding(.leading, 4).accessibilityElement(children: .combine)
-                submit
+        let count = String(format: L("%@ selected"), locale: appLocale,
+                           items.count.formatted(.number.locale(appLocale)))
+        let upgrade = !submitting && needsPlus
+        let title = upgrade ? "Upgrade to Plus" : submitting ? "Adding to queue…" : problem == nil ? "Upload files" : "Retry"
+        return VStack(alignment: .leading, spacing: 12) {
+            SelectionSummary(count: count, size: total.map(formatBytes) ?? L("Size unavailable"))
+                .contentTransition(reduceMotion ? .identity : .numericText(value: Double(items.count)))
+                .animation(reduceMotion ? nil : .smooth(duration: 0.18), value: items.count)
+            Button {
+                guard !selectionDisabled else { return }
+                if needsPlus { desk.openPlans(); return }
+                run(submit: true) { try await enqueue() }
+            } label: {
+                Text(verbatim: L(title)).frame(maxWidth: .infinity)
             }
-            VStack(alignment: .leading, spacing: 10) {
-                ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        count.fixedSize()
-                        Spacer(minLength: 0)
-                        size.fixedSize()
-                    }
-                    VStack(alignment: .leading, spacing: 3) { count; size }
-                }
-                .accessibilityElement(children: .combine)
-                submit
-            }
+            .buttonStyle(BillowButton(primary: true, isLoading: upgrade ? nil : submitting))
+            .disabled(selectionDisabled)
+            .accessibilityIdentifier(upgrade ? "upload.upgrade" : "upload.submit")
         }
     }
 
     private func fileRow(_ file: UploadItem) -> some View {
         let name = file.url.lastPathComponent
-        let exceeds = drive.member == false && (file.bytes > drive.quota.uploadMaximum || drive.quota.uploadRate == 0)
-        return TransferFileLine(item: Entry(id: file.id.uuidString, name: name, kind: .resolve(name)),
-                                detail: formatBytes(file.bytes), warning: exceeds ? L("Upload limit reached.") : nil) {
-            TextAction(L("Remove"), color: exceeds ? .ember : .brand) {
-                file.releaseCopy()
-                items.removeAll { $0.id == file.id }
-                problem = nil
-                restriction = nil
-            }.disabled(busy).accessibilityLabel(Text(verbatim: L("Remove from selection") + ", " + name))
-        }.padding(.vertical, 10)
+        let warning = limits?.requiresPlusForUploads == true ? nil : limits?.uploadWarning(for: file.bytes)
+        let entry = Entry(id: file.id.uuidString, name: name, kind: .resolve(name))
+        return VStack(alignment: .leading, spacing: 8) {
+            TransferFileLine(item: entry, detail: warning == nil ? formatBytes(file.bytes) : nil) {
+                TextAction(L("Remove"), color: warning == nil ? .brand : .ember) {
+                    file.releaseCopy()
+                    items.removeAll { $0.id == file.id }
+                    problem = nil
+                    restriction = nil
+                }
+                .disabled(busy)
+                .accessibilityLabel(Text(verbatim: L("Remove from selection") + ", " + name))
+            }
+            if let warning {
+                Text(verbatim: warning).font(.subheadline.weight(.medium)).foregroundStyle(Color.ember)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .padding(.vertical, 12)
     }
 
     private func importItems<Source>(_ selection: [Source], name: @escaping (Int, Source) -> String,
@@ -414,7 +469,7 @@ struct UploadScreen: View {
                     items.append(item)
                 } catch {
                     try drive.api.check()
-                    failedImports.append(name(index, source) + " — " + error.localizedDescription)
+                    failedImports.append(name(index, source) + " — " + error.userMessage)
                 }
             }
         }
@@ -432,13 +487,19 @@ struct UploadScreen: View {
                 submitting = false
                 desk.transferBusy = false
             }
-            do { try await work() }
-            catch is CancellationError {
+            do {
+                try await work()
+                if submit, !Task.isCancelled, let receipt, receipt.added > 0, desk.currentPage == .upload(parent) {
+                    desk.taskEnded()
+                }
+            } catch is CancellationError {
                 if submit, !Task.isCancelled, drive.api.active { problem = L("Upload failed. Try again.") }
             } catch let limit as TransferRestriction {
                 restriction = limit
-                problem = L(limit == .space ? "There is not enough cloud space." : "Upload limit reached.")
-            } catch { if !Task.isCancelled { problem = error.localizedDescription } }
+                // Size and plan restrictions already have one explanation at the source.
+                if limit == .space { problem = L("There is not enough cloud space.") }
+                else if !needsPlus { problem = L("Upload limit reached.") }
+            } catch { if !Task.isCancelled { problem = error.userMessage } }
         }
     }
 
@@ -446,7 +507,7 @@ struct UploadScreen: View {
         guard !items.isEmpty else { return }
         guard Settings.value("uploadHost") != nil else { throw Issue("Cloud upload is currently unavailable.") }
         let selection = items.map { UploadSelection(url: $0.url, bytes: $0.bytes) }
-        receipt = try await uploads.enqueue(selection, parent: parent)
+        receipt = try await uploads.enqueue(selection, parent: target)
         // The queue owns its copies now. A rejected handoff leaves all staged files available to retry.
         for item in items { item.releaseCopy() }
         items.removeAll()
@@ -454,13 +515,8 @@ struct UploadScreen: View {
 
     private func showDestination() {
         guard desk.currentPage == .upload(parent) else { return }
-        if desk.tab == .transfers, desk.transfers.count == 1 {
-            desk.transfers = [.cloud(parent, destination)]
-        } else if desk.tab == .home, desk.home.count == 1 {
-            desk.home = [.cloud(parent, destination)]
-        } else {
-            desk.pop()
-        }
+        desk.pop()
+        desk.push(.cloud(target, destination))
     }
 
     private func showTransfers() {

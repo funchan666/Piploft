@@ -9,6 +9,7 @@ struct ActiveShare: Identifiable {
     let title: String
     let code: String?
     let expires: Date?
+    let item: Entry
 }
 
 extension Drive {
@@ -35,7 +36,9 @@ extension Drive {
                 let disk = row["netDiskInfo"] as? Object
                 let title = Wire.string(disk?["name"]) ?? Wire.string(row["channelName"])
                     ?? Wire.string(row["name"]) ?? L("Shared files") + " #\(id)"
-                result.append(ActiveShare(id: id, title: title, code: Wire.string(row["externalLinks"]), expires: expiry))
+                let kind: FileKind = Wire.bool(disk?["isFolder"]) == true ? .folder : .resolve(title, mime: Wire.string(disk?["mimeType"]))
+                let item = Entry(id: "active:" + id, name: title, kind: kind, size: Wire.fileBytes(disk?["fileSize"] ?? row["fileSize"]))
+                result.append(ActiveShare(id: id, title: title, code: Wire.string(row["externalLinks"]), expires: expiry, item: item))
             }
             if Int64(seen.count) >= total { return result }
             guard seen.count > before else { throw Issue.invalid }
@@ -53,7 +56,8 @@ extension Drive {
             if let limit = TransferLimits(plus: snapshot.member, quota: quota).activeLinks {
                 guard try await activeShares().count < limit else { throw TransferRestriction.sharing }
             }
-            let body: Object = ["billowIds": [id], "packageName": package]
+            // All packages share by drive node ID, independently of the upload registration response.
+            let body: Object = ["nodeIds": [id], "packageName": package]
             do {
                 let data = try await api.call(Settings.cloud("resource/share"), "POST", body: body)
                 guard let link = Wire.url(data), link != current.original, link != current.stream, link != current.preview

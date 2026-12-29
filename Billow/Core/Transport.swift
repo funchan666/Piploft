@@ -13,6 +13,40 @@ struct Issue: LocalizedError {
     static var changed: Self { .init("Your account changed. Open this item again.") }
 }
 
+struct DeviceStorageFull: Error {}
+
+enum UserFacingErrorMapper {
+    static func needsStorage(_ error: Error) -> Bool {
+        if error is DeviceStorageFull { return true }
+        let ns = error as NSError
+        return ns.domain == NSCocoaErrorDomain && ns.code == NSFileWriteOutOfSpaceError
+    }
+
+    static func message(_ error: Error) -> String {
+        let ns = error as NSError
+        if ns.domain == NSURLErrorDomain {
+            switch URLError.Code(rawValue: ns.code) {
+            case .notConnectedToInternet, .networkConnectionLost, .dataNotAllowed:
+                return L("You’re offline. Check your connection and try again.")
+            case .timedOut: return L("The connection took too long. Try again.")
+            default: return L("Couldn’t connect. Check your network and try again.")
+            }
+        }
+        if needsStorage(error) {
+            return L("Not enough space on this device. Free up storage and try again.")
+        }
+        if let rejection = error as? Rejection, rejection.httpStatus >= 500 || rejection.message.localizedCaseInsensitiveContains("exception") {
+            return L("Billow is temporarily unavailable. Please try again later.")
+        }
+        if let error = error as? LocalizedError, let message = error.errorDescription { return message }
+        return L("The request failed. Try again.")
+    }
+}
+
+extension Error {
+    var userMessage: String { UserFacingErrorMapper.message(self) }
+}
+
 enum Settings {
     static let displayName = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "Billow"
     static let values = Bundle.main.object(forInfoDictionaryKey: "Billow") as? [String: String] ?? [:]
@@ -23,7 +57,7 @@ enum Settings {
         return s
     }
     static var appVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.2.1"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.4.0"
     }
     static var namespace: String {
         digest(
@@ -236,6 +270,16 @@ final class API {
         }
         try check()
         return true
+    }
+
+    // The account is identified solely by the current bearer token. A write with
+    // an unknown outcome must never be replayed after a refresh or on relaunch.
+    func logOff(sessionID: UUID) async throws {
+        guard let current = session, current.id == sessionID, !current.token.isEmpty else { throw Issue.changed }
+        let result = try await call(Settings.cloud("auth/log-off"), "POST", retryRead: false)
+        guard session?.id == sessionID, owner == current.user, Wire.strictBool(result) == true else {
+            throw Issue.invalid
+        }
     }
 
     func call(_ path: String, _ method: String = "GET", query: [String: String] = [:], body: Any? = nil,

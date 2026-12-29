@@ -37,6 +37,20 @@ struct UploadJob: Codable, Identifiable {
     var canRestart: Bool {
         state == .uncertain && receipt == nil && (pending == .merge || pending == .confirm)
     }
+    var needsReview: Bool {
+        state == .failed || state == .uncertain || (state == .syncing && problem != nil)
+    }
+
+    // Older journals also marked insufficient cloud space as a file-size restriction.
+    // Recheck the current policy so that freeing space or changing plans lets the user retry.
+    func needsUpgrade(plus: Bool, quota: Quota) -> Bool {
+        restricted && !TransferLimits(plus: plus, quota: quota).allowsUpload(size: bytes)
+    }
+    // Batch retry never restarts a paused transfer or replays an unconfirmed write.
+    func canRetryInBatch(plus: Bool, quota: Quota) -> Bool {
+        guard pending == nil, attempt == nil, !needsUpgrade(plus: plus, quota: quota) else { return false }
+        return state == .failed || (state == .syncing && receipt != nil && problem != nil)
+    }
     var progress: Double {
         if state == .complete { return 1 }
         return min(1, Double(sent) / Double(max(1, bytes)))
@@ -80,6 +94,8 @@ final class UploadQueue: ObservableObject {
     private var connecting = false
     struct Batch {
         let added: Int
+        // A matching, previously queued job may also be in jobs. Count its bytes only once.
+        let addedBytes: Int64
         let duplicates: Int
         let jobs: Set<UUID>
     }
@@ -122,7 +138,7 @@ final class UploadQueue: ObservableObject {
     }
 
     static func reconnectSession(_ id: String) -> Bool {
-        guard !UserDefaults.standard.bool(forKey: Settings.namespace + ".clearSession"),
+        guard !Identity.cleanupPending, !UserDefaults.standard.bool(forKey: Settings.namespace + ".clearSession"),
               let saved = try? Vault.read(Credentials.self, name: "session"), identifier(saved) == id,
               !revoked(saved) else { return false }
         let queue: UploadQueue
@@ -218,7 +234,7 @@ final class UploadQueue: ObservableObject {
                     try? fm.removeItem(at: url)
                 }
             }
-        } catch { self.error = error.localizedDescription }
+        } catch { self.error = error.userMessage }
     }
 
     private func save(_ next: Journal) throws {
@@ -231,7 +247,7 @@ final class UploadQueue: ObservableObject {
             for id in cleanupAfterSave { try? FileManager.default.removeItem(at: folder(id)) }
             cleanupAfterSave.removeAll()
         } catch {
-            self.error = error.localizedDescription
+            self.error = error.userMessage
             throw error
         }
     }
@@ -490,7 +506,7 @@ final class UploadQueue: ObservableObject {
         guard required <= available else { throw TransferRestriction.space }
         try save(next)
         start()
-        return Batch(added: added, duplicates: files.count - added, jobs: ids)
+        return Batch(added: added, addedBytes: required, duplicates: files.count - added, jobs: ids)
     }
 
     func pause(_ id: UUID) {
@@ -521,8 +537,32 @@ final class UploadQueue: ObservableObject {
         if error == nil { start() }
     }
 
+    func retryFailed(_ ids: Set<UUID>) {
+        guard !ids.isEmpty, !stopped, drive.api.active else { return }
+        var next = journal
+        var changed = false
+        for i in next.jobs.indices where ids.contains(next.jobs[i].id) && next.jobs[i].id != current {
+            guard next.jobs[i].canRetryInBatch(plus: drive.member == true, quota: drive.quota) else { continue }
+            Self.requeue(&next.jobs[i])
+            changed = true
+        }
+        guard changed else { return }
+        do { try save(next) } catch { return }
+        if let id = signed?.id, ids.contains(id), current != id { signed = nil }
+        start()
+    }
+
+    private static func requeue(_ job: inout UploadJob) {
+        job.state = job.receipt == nil ? .queued : .syncing
+        job.problem = nil
+        job.restricted = false
+        job.renewedPart = false
+        job.retriedCancellation = false
+        job.retryOnLaunch = false
+    }
+
     func retry(_ id: UUID) {
-        guard let job = jobs.first(where: { $0.id == id }), current != id || job.state == .paused,
+        guard !stopped, drive.api.active, let job = jobs.first(where: { $0.id == id }), current != id || job.state == .paused,
               job.canRestart || (job.pending == nil && [.paused, .failed, .syncing].contains(job.state)) else { return }
         do {
             try update(id) {
@@ -531,12 +571,7 @@ final class UploadQueue: ObservableObject {
                     $0.pending = nil
                     $0.sent = 0
                 }
-                $0.state = $0.receipt == nil ? .queued : .syncing
-                $0.problem = nil
-                $0.restricted = false
-                $0.renewedPart = false
-                $0.retriedCancellation = false
-                $0.retryOnLaunch = false
+                Self.requeue(&$0)
             }
             if signed?.id == id { signed = nil }
             start()
@@ -623,7 +658,7 @@ final class UploadQueue: ObservableObject {
                             row.state = .failed
                             row.retryOnLaunch = error is URLError
                             row.problem = Self.message(error)
-                            row.restricted = error is TransferRestriction
+                            row.restricted = (error as? TransferRestriction) == .upload
                         }
                     }
                 } catch {
@@ -633,7 +668,7 @@ final class UploadQueue: ObservableObject {
                         if journal.jobs[i].pending != nil { journal.jobs[i].uncertain() }
                         else {
                             journal.jobs[i].state = journal.jobs[i].receipt == nil ? .failed : .syncing
-                            journal.jobs[i].problem = error.localizedDescription
+                            journal.jobs[i].problem = error.userMessage
                         }
                         jobs = journal.jobs
                     }
@@ -647,7 +682,7 @@ final class UploadQueue: ObservableObject {
         if let limit = error as? TransferRestriction {
             return L(limit == .space ? "There is not enough cloud space." : "Upload limit reached.")
         }
-        return error.localizedDescription
+        return error.userMessage
     }
 
     private func preflight(_ job: UploadJob) async throws -> TransferLimits? {
@@ -887,7 +922,7 @@ final class UploadQueue: ObservableObject {
                 row.sent = 0
             }
             row.retryOnLaunch = status == 0 && failure is URLError && !cancelled
-            row.problem = failure?.localizedDescription ?? UploadFailure.storageRejected.localizedDescription
+            row.problem = failure?.userMessage ?? UploadFailure.storageRejected.localizedDescription
         }
         next.jobs[i] = row
         _ = record(next)

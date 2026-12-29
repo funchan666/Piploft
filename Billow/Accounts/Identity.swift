@@ -1,6 +1,5 @@
 import AuthenticationServices
 import GoogleSignIn
-import OSLog
 import Security
 import SwiftUI
 
@@ -141,13 +140,15 @@ final class Identity: NSObject, ObservableObject {
     }
     @Published private(set) var api: API?
     @Published private(set) var activity: Activity?
-    enum AccountRemovalPhase { case removing, complete }
+    enum AccountRemovalPhase { case deleting, cleanupPending, complete }
+    // Only a confirmed deletion creates this marker. It never authorizes another POST.
+    static var deletionKey: String { Settings.namespace + ".deletedScope" }
+    static var cleanupPending: Bool { UserDefaults.standard.string(forKey: deletionKey) != nil }
     @Published private(set) var accountRemovalPhase: AccountRemovalPhase?
     var working: Bool { activity != nil }
     @Published var message: String?
     @Published var incoming: ShareIntent?
     weak var window: UIWindow?
-    private var guestLaunch: Task<Void, Never>?
     private var queuedShares: [ShareIntent] = []
     private var launchedExternally = false
     private var receivedDefault = false
@@ -169,36 +170,14 @@ final class Identity: NSObject, ObservableObject {
     }
     override init() {
         super.init()
-        retrySavedLogin()
-        guestLaunch = Task { [weak self] in
-            do {
-                guard let package = Settings.value("package") else { throw Issue.setup }
-                let deviceCode: String
-                if let existing = try Vault.read(String.self, name: "guest-installation") {
-                    deviceCode = existing
-                } else {
-                    deviceCode = UUID().uuidString
-                    try Vault.put(deviceCode, name: "guest-installation")
-                }
-                // Guest and provider accounts are independent. Only consume the optional launch link.
-                let raw = try await API().call(Settings.cloud("auth/app_tourist_login"), "POST",
-                    body: ["source": package, "deviceCode": deviceCode, "uniqueId": ""])
-                try Task.checkCancellation()
-                if let row = raw as? Object,
-                   let code = Links.code(Wire.string(row["shortLink"]) ?? Wire.string(row["shortlink"])),
-                   self?.incoming == nil {
-                    self?.receive(code, explicit: false)
-                }
-            } catch is CancellationError {
-                return
-            } catch {
-                Logger(subsystem: Bundle.main.bundleIdentifier ?? "Billow", category: "Startup")
-                    .notice("Guest login did not complete.")
-            }
+        if Self.cleanupPending {
+            finishDeletedAccountCleanup()
+        } else {
+            retrySavedLogin()
         }
     }
     func retrySavedLogin() {
-        guard !working, api == nil else { return }
+        guard !working, api == nil, accountRemovalPhase == nil, !Self.cleanupPending else { return }
         message = nil
         offlineSession = nil
         activity = .restoring
@@ -251,15 +230,15 @@ final class Identity: NSObject, ObservableObject {
                     if let saved, !UploadQueue.revoked(saved) { offlineSession = saved }
                 }
                 recovery = .retryable
-                message = saved == nil ? error.localizedDescription : L("We couldn’t reconnect to your account. Try again in a moment.")
+                message = saved == nil ? error.userMessage : L("We couldn’t reconnect to your account. Try again in a moment.")
             }
         }
     }
     func beginReauthorization() {
-        guard !working, api == nil else { return }
+        guard !working, api == nil, accountRemovalPhase == nil, !Self.cleanupPending else { return }
         // Once a new sign-in is requested, a relaunch must not replay the previous provider.
         do { try clearCredentials() } catch {
-            message = error.localizedDescription
+            message = error.userMessage
             return
         }
         recovery = nil
@@ -267,7 +246,7 @@ final class Identity: NSObject, ObservableObject {
         message = nil
     }
     func useSavedSession() {
-        guard !working, let saved = offlineSession else { return }
+        guard !working, accountRemovalPhase == nil, !Self.cleanupPending, let saved = offlineSession else { return }
         guard canUseSavedSession else { retrySavedLogin(); return }
         install(saved)
         Task { await checkValidity() }
@@ -322,9 +301,10 @@ final class Identity: NSObject, ObservableObject {
         api = client
     }
     func signOut(expired: Bool = false) {
+        guard accountRemovalPhase == nil else { return }
         do { try clearCredentials() } catch {
             if !expired {
-                message = error.localizedDescription
+                message = error.userMessage
                 return
             }
             UserDefaults.standard.set(true, forKey: pendingClearKey)
@@ -332,27 +312,66 @@ final class Identity: NSObject, ObservableObject {
         }
         endSession(expired: expired)
     }
-    func removeAccountFromDevice() async throws {
-        guard accountRemovalPhase == nil, let client = api else { return }
-        accountRemovalPhase = .removing
-        defer { accountRemovalPhase = nil }
-        try await Task.sleep(for: .milliseconds(500))
-        guard api === client else { return }
-        try clearCredentials()
-        // Shut down refresh and payment work before it can re-persist the cleared session.
-        client.end()
-        accountRemovalPhase = .complete
-        UIAccessibility.post(notification: .announcement, argument: L("Account removed from this device."))
-        // Once local credentials have been removed, always finish exiting this session.
-        // Ending the Desk cancels its own action. Keep only the success message alive.
-        _ = await Task { try? await Task.sleep(for: .milliseconds(1200)) }.value
-        if api === client { endSession(expired: false) }
+    func deleteAccount(client: API, sessionID: UUID) async throws {
+        guard api === client, let session = client.session, session.id == sessionID,
+              accountRemovalPhase == nil, !Self.cleanupPending else { throw Issue.changed }
+        // The purchase preflight already refreshed the session before its final order check.
+        accountRemovalPhase = .deleting
+        do {
+            try await client.logOff(sessionID: sessionID)
+        } catch {
+            accountRemovalPhase = nil
+            throw error
+        }
+
+        // Keep this path synchronous after success. Ending the workspace cancels UI tasks.
+        let defaults = UserDefaults.standard
+        defaults.set(session.scope, forKey: Self.deletionKey)
+        defaults.set(true, forKey: pendingClearKey)
+        BackgroundSessions.endLogin(session)
+        pendingRestore = nil
+        endSession(expired: false)
+        finishDeletedAccountCleanup()
     }
+
+    func finishDeletedAccountCleanup() {
+        guard api == nil, let scope = UserDefaults.standard.string(forKey: Self.deletionKey) else { return }
+        accountRemovalPhase = .cleanupPending
+        do {
+            guard UIApplication.shared.isProtectedDataAvailable,
+                  scope.utf8.count == 64, scope.allSatisfy(\.isHexDigit) else { throw Issue.invalid }
+            if let stored = try Vault.read(Credentials.self, name: "session"), stored.scope == scope {
+                if !UploadQueue.revoked(stored) { BackgroundSessions.endLogin(stored) }
+                if stored.provider == "google" { GIDSignIn.sharedInstance.signOut() }
+                try Vault.remove("session")
+            }
+            // Legacy installs may still have a device identifier from the discontinued guest login.
+            try Vault.remove("guest-installation")
+            try AccountDisk(scope: scope).clearDeletedAccount()
+            try Subscriptions.clearDeletedAccount(scope: scope)
+            Advertising.clearGuideHistory(scope: scope)
+            let defaults = UserDefaults.standard
+            for suffix in [".guide", ".offerDay", ".firstAuth"] {
+                defaults.removeObject(forKey: scope + suffix)
+            }
+            defaults.removeObject(forKey: pendingClearKey)
+            defaults.removeObject(forKey: Self.deletionKey)
+            accountRemovalPhase = .complete
+        } catch {
+            // Login remains blocked until the previous workspace has been cleaned.
+            accountRemovalPhase = .cleanupPending
+        }
+    }
+
+    func returnToLogin() {
+        guard accountRemovalPhase == .complete, !Self.cleanupPending, api == nil else { return }
+        accountRemovalPhase = nil
+    }
+
     private func endSession(expired: Bool) {
         recovery = expired ? .authorizationRequired : nil
         offlineSession = nil
         let googleSession = api?.session?.provider == "google"
-        guestLaunch?.cancel()
         providerCheck?.task.cancel()
         providerCheck = nil
         api?.end()
@@ -363,7 +382,8 @@ final class Identity: NSObject, ObservableObject {
             launchedExternally = false
         }
         receivedDefault = false
-        if googleSession { GIDSignIn.sharedInstance.signOut() }
+        // A confirmed deletion clears the provider alongside the stored session, including on cold launch.
+        if googleSession, accountRemovalPhase != .deleting { GIDSignIn.sharedInstance.signOut() }
         message = expired ? L("Please sign in again.") : nil
     }
     private func waitUntilActive() async throws {
@@ -448,7 +468,7 @@ final class Identity: NSObject, ObservableObject {
     }
     private weak var checking: API?
     func checkValidity() async {
-        guard let client = api, let old = client.session, checking !== client else { return }
+        guard accountRemovalPhase == nil, let client = api, let old = client.session, checking !== client else { return }
         checking = client
         defer { if checking === client { checking = nil } }
         do {
@@ -533,7 +553,7 @@ final class Identity: NSObject, ObservableObject {
         try await login(.google(idToken: token), subject: Settings.digest(subject))
     }
     func perform(_ activity: Activity, _ operation: @escaping () async throws -> Void) {
-        guard !working else { return }
+        guard !working, accountRemovalPhase == nil, !Self.cleanupPending else { return }
         self.activity = activity
         message = nil
         Task {
@@ -552,7 +572,7 @@ final class Identity: NSObject, ObservableObject {
         if e.domain == ASAuthorizationError.errorDomain, activity == .signIn(.apple) {
             message = L("Apple couldn’t complete sign-in. Check your Apple Account in Settings, then try again.")
         } else {
-            message = error.localizedDescription
+            message = error.userMessage
         }
     }
 }

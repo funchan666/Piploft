@@ -1,8 +1,14 @@
 {
   "images": [
     {
+      "filename": "DeviceEmpty@2x.png",
+      "idiom": "universal",
+      "scale": "2x"
+    },
+    {
       "filename": "DeviceEmpty.png",
-      "idiom": "universal"
+      "idiom": "universal",
+      "scale": "3x"
     }
   ],
   "info": {
