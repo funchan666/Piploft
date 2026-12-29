@@ -366,6 +366,7 @@ struct ShareScreen: View {
             }
             desk.push(.share(key, entry))
         } else {
+            desk.ads.trace("preview_tap", at: .sharePreview, type: 5)
             desk.open(entry, queue: rows.filter { $0.kind != .folder }, parent: target)
         }
     }

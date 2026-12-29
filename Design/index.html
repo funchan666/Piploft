@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; connect-src 'none'; font-src 'none'; form-action 'none'; base-uri 'none'">
-<title>Billow 1.4.0 · 全页面预览</title>
+<title>Billow 1.2.1 · 全页面预览</title>
 <style>
 :root {
  --ink:#161922;--muted:#58616f;--paper:#fbfbfc;--blue:#314dc7;--action:#344dcc;--surface:#fff;--inset:#f0f2f5;--tint:#eaf0ff;--red:#a12f32;--line:#d9dde5;
@@ -458,7 +458,7 @@ dialog[open]{animation:appear .16s ease-out}
 <body>
 <header class="mast">
  <div class="wrap topbar">
-  <button class="identity" id="brand" aria-label="返回全部页面"><img data-art="Mark" alt="" width="43" height="43"><span class="serif">Billow</span><span class="release">1.4.0</span></button>
+  <button class="identity" id="brand" aria-label="返回全部页面"><img data-art="Mark" alt="" width="43" height="43"><span class="serif">Billow</span><span class="release">1.2.1</span></button>
   <h1>全页面预览</h1>
   <div class="actions">
    <label class="lookup"><span data-symbol="Search"></span><input id="query" type="text" autocomplete="off" placeholder="搜索页面、功能" aria-label="搜索页面、功能"><button type="button" id="reset" hidden>清除</button><kbd>/</kbd></label>
@@ -471,7 +471,7 @@ dialog[open]{animation:appear .16s ease-out}
  <div class="byline"><div><strong id="resultCount" aria-live="polite"></strong><span>点按画面放大，进入交互预览</span></div><button id="about">预览说明</button></div>
  <div class="gallery" id="gallery"></div>
  <div id="nothing" hidden><img data-art="SearchMiss" width="190" alt=""><h2>没有找到相关页面</h2><button id="showAll">查看全部页面</button></div>
- <footer>Billow 1.4.0 <span>界面示意 · 示例数据 · 离线浏览</span><button id="top">回到顶部</button></footer>
+ <footer>Billow 1.2.1 <span>界面示意 · 示例数据 · 离线浏览</span><button id="top">回到顶部</button></footer>
 </main>
 <dialog id="detail" aria-labelledby="currentTitle">
  <div class="detailTop">
@@ -491,7 +491,7 @@ dialog[open]{animation:appear .16s ease-out}
 </dialog>
 <dialog id="guide" aria-label="预览说明">
  <h2>预览说明</h2>
- <p>根据 Billow 1.4.0 的 SwiftUI 布局、英文文案和原画制作。明暗模式采用项目配色，浏览器中的玻璃效果、字体和系统控件会与 iOS 略有差异。</p>
+ <p>根据 Billow 1.2.1 的 SwiftUI 布局、英文文案和原画制作。明暗模式采用项目配色，浏览器中的玻璃效果、字体和系统控件会与 iOS 略有差异。</p>
  <p>点按总览里的任一画面，滚动查看长页面，或点按按钮体验页面跳转。用键盘左右键翻页，按 Esc 退出。可以复制地址栏中的页面锚点，在同一个文件里定位。</p>
  <p>账户、文件、价格、广告和容量均为示例。不同画面展示独立状态。授权、付款、系统选择器、外部网页及视频播放仅作示意，文件不会被修改。</p>
  <button id="ok">知道了</button>
@@ -1664,7 +1664,7 @@ function phone(id){
    if(matchMedia('(prefers-reduced-motion:no-preference)').matches){
      live.animate([{opacity:.7},{opacity:1}],{duration:145,easing:'ease-out'});
    }
-   document.title=p.title+' · Billow 1.4.0';
+   document.title=p.title+' · Billow 1.2.1';
    anchor(id);
  }
  function dismiss(){
@@ -1673,7 +1673,7 @@ function phone(id){
    const active=gallery.querySelector('[data-open="'+firstOpened+'"]');
    current='';path=[];anchor('');
    live.replaceChildren();
-   document.title='Billow 1.4.0 · 全页面预览';
+   document.title='Billow 1.2.1 · 全页面预览';
    if(active)active.focus({preventScroll:true});
    window.scrollTo(0,savedScroll);
  }

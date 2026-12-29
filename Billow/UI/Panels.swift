@@ -249,7 +249,12 @@ private struct PreviewOfferView: View {
 
     private struct RequestKey: Equatable {
         let unit: String?
+        let awaitingConsent: Bool
         let retry: Int
+    }
+
+    private var awaitingConsent: Bool {
+        offer.canReward && phase == .active && ads.awaitingPreviewConsent
     }
 
     private var unit: String? {
@@ -271,7 +276,9 @@ private struct PreviewOfferView: View {
                 .font(.subheadline).foregroundStyle(Color.secondaryInk).fixedSize(horizontal: false, vertical: true)
             Button(action: offer.upgrade) { Text(verbatim: L("Get Plus")) }
                 .buttonStyle(BillowButton(primary: true))
-            if let unit {
+            if awaitingConsent {
+                watchButton(loading: true)
+            } else if let unit {
                 switch displayedUnit == unit ? availability : .loading {
                 case .loading:
                     watchButton(loading: true)
@@ -289,10 +296,17 @@ private struct PreviewOfferView: View {
             }
             TextAction(L("Save to my drive"), offer.save).frame(maxWidth: .infinity)
         }
-        .task(id: RequestKey(unit: unit, retry: retry)) {
+        .task(id: RequestKey(unit: unit, awaitingConsent: awaitingConsent, retry: retry)) {
+            // The card can still receive updates while it animates out to present the ad.
+            guard case .preview = desk.panel, !Task.isCancelled else { return }
             displayedUnit = nil
+            guard phase == .active, offer.canReward else { return }
+            if awaitingConsent {
+                ads.trace("watch_pending", at: .sharePreview, type: 5, reason: "consent_pending")
+                return
+            }
             guard let unit else {
-                if offer.canReward { ads.traceBlocked(at: .sharePreview, type: 5, fallback: "inactive_scene") }
+                ads.traceBlocked(at: .sharePreview, type: 5, fallback: "reward_unavailable")
                 return
             }
             while !Task.isCancelled, self.unit == unit {

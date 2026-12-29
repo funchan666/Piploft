@@ -477,6 +477,14 @@ final class Desk: ObservableObject {
         Task { @MainActor [weak self] in
             do { try await Task.sleep(for: .milliseconds(180)) } catch { return }
             guard let self else { return }
+            // AVKit may still be detaching after its close callback. Never wait
+            // for a new presentation or carry this ad into another interaction.
+            for _ in 0..<8 {
+                guard self.launchID == generation,
+                      self.identity?.window?.rootViewController?.presentedViewController?.isBeingDismissed == true
+                else { break }
+                do { try await Task.sleep(for: .milliseconds(60)) } catch { return }
+            }
             guard self.tab == origin, self.currentPage == page, self.launchID == generation,
                   self.canShowGuide, self.afterInterstitial == nil else {
                 self.ads.traceBlocked(at: placement, type: 3, fallback: "context_changed")
@@ -744,7 +752,15 @@ final class Desk: ObservableObject {
             route = MediaRoute(item: entry, url: url, queue: queue, originID: entry.id, parent: parent,
                                rewarded: rewardedID == entry.id)
         } else {
-            let result = try await drive.access(entry, excluding: excluding, rewardedID: rewardedID)
+            let result: Access
+            do {
+                result = try await drive.access(entry, excluding: excluding, rewardedID: rewardedID)
+            } catch {
+                if entry.node == nil {
+                    ads.trace("preview_access_failed", at: .sharePreview, error: error)
+                }
+                throw error
+            }
             guard token == openID, media?.id == previous, origin == tab, page == currentPage else { return }
             switch result {
             case .saveFirst:

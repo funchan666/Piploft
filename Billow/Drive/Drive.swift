@@ -503,7 +503,7 @@ final class Drive: ObservableObject {
         _ = try await rights()
         _ = try? await release()
         try api.check()
-        guard let total = capacity else { throw Issue("Your storage usage could not be confirmed.") }
+        guard member != nil else { throw Issue("Your storage usage could not be confirmed.") }
         guard !blockedShare(request) else { throw Issue("Share blocked") }
         let matches: [Entry]
         if let id = request.node {
@@ -535,6 +535,9 @@ final class Drive: ObservableObject {
             shared.cover = shared.cover ?? request.cover
             return .media(shared, url)
         }
+        // Only owned nodes need a quota/lock check. An unsaved share does not
+        // consume storage, including a single preview earned with a rewarded ad.
+        guard let total = capacity else { throw Issue("Your storage usage could not be confirmed.") }
         var permitted = false
         var detailError: Error?
         for var node in matches {

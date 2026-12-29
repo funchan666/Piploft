@@ -467,9 +467,9 @@ struct DeskSurface: View {
             .task(id: rewardUnit) {
                 if rewardUnit != nil { await ads.maintainReward() }
             }
-            .task(id: viewingShare) {
+            .task(id: viewingShare && ads.verifiedFreeUser) {
                 // An incoming link can interrupt cold-launch consent setup.
-                if viewingShare { await desk.prepareConsent(retry: true) }
+                if viewingShare && ads.verifiedFreeUser { await desk.prepareConsent(retry: true) }
             }
             .simultaneousGesture(DragGesture(minimumDistance: 8).onChanged { _ in desk.interacted() })
             .onChange(of: identity.working) { _, working in
@@ -493,7 +493,7 @@ struct DeskSurface: View {
             .onChange(of: desk.busy) { _, busy in
                 if !busy {
                     desk.checkGuide()
-                    if viewingShare && desk.panel == nil { Task { await desk.prepareConsent() } }
+                    if viewingShare && desk.panel == nil && ads.verifiedFreeUser { Task { await desk.prepareConsent() } }
                 }
             }
             .onChange(of: drive.member) { _, _ in desk.membershipChanged() }

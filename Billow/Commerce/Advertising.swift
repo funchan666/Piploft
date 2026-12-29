@@ -277,6 +277,10 @@ final class Advertising: NSObject, ObservableObject, FullScreenContentDelegate {
         return slot
     }
     var mayReward: Bool { drive.canReward && eligibleSlot(5) != nil }
+    // While UMP is updating, reserve the preview action without exposing a loadable unit.
+    var awaitingPreviewConsent: Bool {
+        busy && !consentReady && verifiedFreeUser && slot(5) != nil
+    }
 
     func consent(retry: Bool = false, mayPresent: () -> Bool) async {
         guard !consentFinished, !busy, !consentFailed || retry, drive.api.active, appID != nil,
@@ -339,7 +343,9 @@ final class Advertising: NSObject, ObservableObject, FullScreenContentDelegate {
                 VunglePrivacySettings.setCCPAStatus(false)
                 UnityAds.setUserOptOut(true)
                 UnityAds.setNonBehavioral(true)
+                self?.trace("sdk_start")
                 _ = await ads.start()
+                self?.trace("sdk_ready")
             }
         }
         try await Self.sdkStart?.value
@@ -439,8 +445,12 @@ final class Advertising: NSObject, ObservableObject, FullScreenContentDelegate {
                 try await preload(rewarded)?.value
             } catch {
                 guard !Task.isCancelled, preloadUnit(5) == unit else { return .unavailable }
-                guard (error as? GoogleMobileAds.RequestError)?.code != .noFill,
-                      retryable(error) else { return .unavailable }
+                let noFill = (error as? GoogleMobileAds.RequestError)?.code == .noFill
+                guard !noFill, retryable(error) else {
+                    trace("watch_unavailable", at: .sharePreview, type: 5,
+                          reason: noFill ? "no_fill" : "load_failed", error: error)
+                    return .unavailable
+                }
                 if attempt == 1 { return .retry }
                 trace("load_retry", at: .sharePreview, type: 5, error: error)
                 do { try await Task.sleep(for: .seconds(2)) } catch { return .unavailable }
@@ -503,6 +513,7 @@ final class Advertising: NSObject, ObservableObject, FullScreenContentDelegate {
         }
         try drive.api.check()
         guard eligibleSlot(5)?.unit == unit, available() else {
+            traceBlocked(at: placement, type: 5, fallback: "state_changed")
             throw unavailable
         }
         do { try await preload(rewarded)?.value }
@@ -678,6 +689,9 @@ final class Advertising: NSObject, ObservableObject, FullScreenContentDelegate {
         dismissalTimeout?.cancel()
         dismissalTimeout = nil
         let callback = finish
+        if rewardCompletion != nil, rewardResult == nil, drive.api.active, presenter != nil {
+            trace("reward_not_earned", at: activePlacement, type: 5)
+        }
         let result = rewardResult ?? .success(false)
         let reward = rewardCompletion
         rewardCompletion = nil
