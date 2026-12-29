@@ -413,6 +413,18 @@ struct AccountDeletedScreen: View {
     }
 }
 
+private extension Product {
+    var renewalLabel: String {
+        guard let period = subscription?.subscriptionPeriod, let cycle = billingCycle else { return "" }
+        switch (cycle.unit, cycle.count) {
+        case (.weekOfYear, 1): return L("per week")
+        case (.month, 1): return L("per month")
+        case (.year, 1): return L("per year")
+        default: return "/ " + period.formatted(subscriptionPeriodFormatStyle.locale(appLocale))
+        }
+    }
+}
+
 struct PlansScreen: View {
     @EnvironmentObject var desk: Desk
     @EnvironmentObject var shop: Subscriptions
@@ -421,11 +433,9 @@ struct PlansScreen: View {
     @State private var selected: Term = .year
     @State private var trialPrice: String?
     @State private var manualSelection: Term?
-    @State private var lastOfferEligible: Bool?
-
-    private var offersTrial: Bool {
-        planVerified && shop.canPromoteTrial &&
-            trialPrice != nil && trialPrice == products[.month]?.displayPrice
+    private func offersTrial(_ term: Term) -> Bool {
+        planVerified && shop.canPromoteTrial && Term.monthly(in: products) == term &&
+            trialPrice != nil && trialPrice == products[term]?.displayPrice
     }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var choiceTick = false
@@ -500,44 +510,41 @@ struct PlansScreen: View {
         }
         .background { BillowBackdrop() }
         .sensoryFeedback(.selection, trigger: choiceTick)
-        .task(id: catalogRequest) {
+        .task(id: catalogRequest) { [request = catalogRequest] in
             loadingProducts = true
-            planVerified = false
             trialPrice = nil
-            products.removeAll()
             catalogError = nil
             do {
-                if drive.member == nil { _ = try await drive.rights() }
-                try Task.checkCancellation()
                 let store = await Storefront.current?.id
                 let loaded = try await Term.loadProducts()
-                try Task.checkCancellation()
+                guard !Task.isCancelled, request == catalogRequest else { return }
                 guard !loaded.isEmpty else { throw Issue("This subscription is unavailable in your store. Try again.") }
                 catalogStore = store
                 products = loaded
-                if loaded[selected] == nil, let first = Term.allCases.first(where: { loaded[$0] != nil }) { selected = first }
+                if drive.member == nil { _ = try await drive.rights() }
+                try Task.checkCancellation()
                 try await shop.refreshPlan(in: loaded)
                 try Task.checkCancellation()
-                let price = await Term.trialPrice(for: loaded[.month])
-                try Task.checkCancellation()
-                guard await Storefront.current?.id == store else { catalogRequest += 1; return }
-                try Task.checkCancellation()
+                let monthly = Term.monthly(in: loaded)
+                let price = await Term.trialPrice(for: monthly.flatMap { loaded[$0] })
+                let currentStore = await Storefront.current?.id
+                guard !Task.isCancelled, request == catalogRequest else { return }
+                guard currentStore == store else { catalogRequest += 1; return }
                 trialPrice = price
-                // Compare only completed catalog loads. Canceled refreshes clear the
-                // visible price temporarily and must not undo a deliberate annual choice.
-                let eligible = price != nil
-                if lastOfferEligible != eligible { manualSelection = nil }
-                lastOfferEligible = eligible
                 planVerified = true
-                if let manualSelection, loaded[manualSelection] != nil {
+                if let manualSelection {
+                    // Never substitute a different SKU if the selected one disappears.
                     selected = manualSelection
+                } else if let monthly, offersTrial(monthly) {
+                    selected = monthly
                 } else {
-                    selected = offersTrial || loaded[.year] == nil ? .month : .year
+                    selected = loaded[.year] == nil ? .month : .year
                 }
                 selectCurrentPlan()
                 if loaded.count < Term.allCases.count { catalogError = L("This subscription is unavailable in your store. Try again.") }
             } catch {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, request == catalogRequest else { return }
+                planVerified = false
                 catalogError = error.userMessage
             }
             loadingProducts = false
@@ -648,12 +655,12 @@ struct PlansScreen: View {
 
     private var planChoices: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if loadingProducts {
+            if loadingProducts && products.isEmpty {
                 ProgressMessage(line: L("Loading…"))
             } else {
                 if planVerified, let plan = shop.plan, plan.owned,
                    let current = Term.allCases.first(where: { $0.productID == plan.product }), products[current] == nil {
-                    Text(verbatim: L("Current plan") + " · " + L(current == .month ? "Monthly" : "Yearly"))
+                    Text(verbatim: L("Current plan"))
                         .font(.headline)
                 }
                 if !products.isEmpty {
@@ -677,7 +684,13 @@ struct PlansScreen: View {
         VStack(alignment: .leading, spacing: 8) {
             Text(verbatim: L("Subscriptions renew automatically unless canceled in your Apple account before renewal."))
                 .font(.footnote).foregroundStyle(Color.secondaryInk).fixedSize(horizontal: false, vertical: true)
-            if shop.pendingMessage == nil && !shop.restoring { purchaseButton }
+            if shop.pendingMessage == nil && !shop.restoring {
+                if loadingProducts && !products.isEmpty {
+                    ProgressMessage(line: L("Loading…"), centered: true).frame(minHeight: 52)
+                } else {
+                    purchaseButton
+                }
+            }
             if planVerified, let plan = shop.plan, plan.owned, let date = plan.renewal {
                 Text(verbatim: L(plan.autoRenews ? "Renews" : "Access until") + " · " + date.formatted(date: .abbreviated, time: .omitted))
                     .font(.subheadline.weight(.medium))
@@ -713,28 +726,30 @@ struct PlansScreen: View {
     private func selectCurrentPlan() {
         guard planVerified, let plan = shop.plan, plan.owned,
               let term = Term.allCases.first(where: { products[$0]?.id == plan.product }) else { return }
+        if let manualSelection, let chosen = products[manualSelection], canSwitch(to: chosen) { return }
         selected = term
     }
 
     private var canChoose: Bool {
-        guard planVerified, !loadingProducts, shop.pendingMessage == nil else { return false }
+        guard planVerified, shop.pendingMessage == nil else { return false }
         if let plan = shop.plan { return plan.owned && drive.member == true }
         return drive.member == false
     }
 
     @ViewBuilder private var purchaseButton: some View {
-        if let product = products[selected], canChoose, shop.plan == nil || canSwitch(to: product) {
+        if let product = products[selected], !loadingProducts, canChoose, shop.plan == nil || canSwitch(to: product) {
             let term = selected
-            let trial = term == .month && offersTrial
+            let trial = offersTrial(term)
             let store = catalogStore
             let original = shop.plan?.original
             let request = catalogRequest
             let action = shop.plan != nil ? String(format: L("Switch to %@"), product.displayName)
                 : L(trial ? "Start 3-day free trial" : "Continue")
-            let price = product.displayPrice + " " + L(selected == .month ? "per month" : "per year")
+            let price = product.displayPrice + " " + product.renewalLabel
             Button {
-                guard !shop.busy, !shop.checkingAdEligibility, canChoose, selected == term, catalogRequest == request,
-                      trial == (term == .month && offersTrial), original == shop.plan?.original else { return }
+                guard !shop.busy, !shop.checkingAdEligibility, !loadingProducts, canChoose,
+                      selected == term, catalogRequest == request, trial == offersTrial(term),
+                      original == shop.plan?.original else { return }
                 Task {
                     guard desk.currentPage == .plans, selected == term, catalogRequest == request else { return }
                     await shop.purchase(term, product: product, storefront: store,
@@ -766,7 +781,9 @@ struct PlansScreen: View {
     }
 
     private func annualComparison(_ product: Product) -> String? {
-        guard let monthly = products[.month], monthly.price > 0,
+        guard product.billingCycle == .yearly, let slot = Term.monthly(in: products),
+              let monthly = products[slot], monthly.price > 0,
+              monthly.subscription?.subscriptionGroupID == product.subscription?.subscriptionGroupID,
               monthly.priceFormatStyle.currencyCode == product.priceFormatStyle.currencyCode else { return nil }
         let monthlyCost = product.price / 12
         let percentage = (1 - monthlyCost / monthly.price) * 100
@@ -783,11 +800,11 @@ struct PlansScreen: View {
         let outline = RoundedRectangle(cornerRadius: 18, style: .continuous)
         let name = VStack(alignment: .leading, spacing: 3) {
             Text(verbatim: product.displayName).font(.headline)
-            if term == .month && selected == .month && offersTrial {
+            if term == selected && offersTrial(term) {
                 Text(verbatim: L("3-day free trial")).font(.footnote.weight(.semibold)).foregroundStyle(Color.brand)
                     .padding(.horizontal, 9).padding(.vertical, 4).background(Color.brand.opacity(0.10), in: Capsule())
             }
-            if term == .year, let comparison = annualComparison(product) {
+            if let comparison = annualComparison(product) {
                 Text(verbatim: comparison).font(.footnote.weight(.semibold)).foregroundStyle(Color.brand)
             }
             if current || scheduled || (checked && canChoose && canSwitch(to: product)) {
@@ -795,17 +812,19 @@ struct PlansScreen: View {
                     .font(.footnote).foregroundStyle(Color.secondaryInk)
             }
         }
-        let trial = term == .month && selected == .month && offersTrial
+        let trial = term == selected && offersTrial(term)
         let price = Text(verbatim: trial ? String(format: L("Then %@/month"), locale: appLocale, product.displayPrice)
                                          : product.displayPrice)
             .font(trial ? .headline : .title3.weight(.semibold)).monospacedDigit()
-        let period = Text(verbatim: L(term == .month ? "per month" : "per year"))
+        let period = Text(verbatim: product.renewalLabel)
             .font(.subheadline).foregroundStyle(Color.secondaryInk)
         return Button {
-            guard selected != term, !shop.busy, selectable else { return }
+            guard !shop.busy, selectable else { return }
+            if selected != term { choiceTick.toggle() }
             manualSelection = term
             selected = term
-            choiceTick.toggle()
+            loadingProducts = true
+            catalogRequest += 1
             shop.status = nil
         } label: {
             HStack(spacing: 12) {
@@ -830,6 +849,7 @@ struct PlansScreen: View {
             .contentShape(outline)
         }
         .buttonStyle(BillowPress()).accessibilityElement(children: .combine)
+        .accessibilityIdentifier("plan." + term.rawValue)
         .accessibilityAddTraits(checked ? .isSelected : [])
         .disabled(shop.busy || !selectable)
     }

@@ -223,7 +223,8 @@ private struct TrialAction<Content: View>: View {
                 guard available else { return }
                 let store = await Storefront.current?.id
                 guard let catalog = try? await Term.loadProducts(),
-                      let offer = await Term.trialPrice(for: catalog[.month]),
+                      let monthly = Term.monthly(in: catalog),
+                      let offer = await Term.trialPrice(for: catalog[monthly]),
                       await Storefront.current?.id == store, !Task.isCancelled, available else { return }
                 price = offer
             }

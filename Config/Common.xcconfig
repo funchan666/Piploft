@@ -12,13 +12,14 @@ BILLOW_GOOGLE_IOS = 422025544834-cflnomblm2nlc76gmce19djl0g742no0.apps.googleuse
 BILLOW_GOOGLE_WEB =
 BILLOW_GOOGLE_CALLBACK = com.googleusercontent.apps.422025544834-cflnomblm2nlc76gmce19djl0g742no0
 // Temporary test subscriptions for all builds, including Release and Production.
+// MONTH/YEAR are legacy keys. The test SKUs currently renew weekly/monthly.
 BILLOW_MONTH_ID = coins_1.99
 BILLOW_YEAR_ID = conis_4.99
-BILLOW_MONTH_PRICE = 9.99
-BILLOW_YEAR_PRICE = 99.99
+BILLOW_MONTH_PRICE = 1.99
+BILLOW_YEAR_PRICE = 4.99
 BILLOW_PRICE_CURRENCY = USD
-BILLOW_MONTH_ORDER_USD = 999
-BILLOW_YEAR_ORDER_USD = 9999
+BILLOW_MONTH_ORDER_USD = 199
+BILLOW_YEAR_ORDER_USD = 499
 BILLOW_TERMS = $(BILLOW_WEBSITE)/terms-of-service/
 BILLOW_PRIVACY = $(BILLOW_WEBSITE)/privacy-policy/
 BILLOW_WEBSITE = https:/$()/www.billow.uno
