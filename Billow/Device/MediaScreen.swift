@@ -295,7 +295,8 @@ private final class FileSwipe: NSObject, UIGestureRecognizerDelegate {
         var node = touch.view
         while let view = node {
             if view === excluded || view is UIControl { return false }
-            if let scroll = view as? UIScrollView, scroll.isZooming || scroll.zoomScale > scroll.minimumZoomScale + 0.01 {
+            if let scroll = view as? UIScrollView,
+               scroll.isZooming || scroll.isZoomBouncing || scroll.zoomScale > scroll.minimumZoomScale + 0.01 {
                 return false
             }
             if view === gestureRecognizer.view { break }
@@ -349,7 +350,7 @@ private struct PhotoPage: UIViewRepresentable {
             guard viewport != bounds.size, !bounds.isEmpty, let size = photo.image?.size else { return }
             viewport = bounds.size
             zoomScale = 1
-            let fit = min(viewport.width / size.width, viewport.height / size.height)
+            let fit = min(1, viewport.width / size.width, viewport.height / size.height)
             photo.frame = CGRect(x: 0, y: 0, width: size.width * fit, height: size.height * fit)
             contentSize = photo.bounds.size
             scrollViewDidZoom(self)
