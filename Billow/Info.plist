@@ -247,6 +247,8 @@
 		<string>$(BILLOW_NAME)</string>
 		<key>package</key>
 		<string>$(BILLOW_PACKAGE)</string>
+		<key>storagePackage</key>
+		<string>$(BILLOW_BASE_PACKAGE)</string>
 		<key>prefix</key>
 		<string>$(BILLOW_CLOUD_PREFIX)</string>
 		<key>privacy</key>

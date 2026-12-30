@@ -414,6 +414,16 @@ struct AccountDeletedScreen: View {
 }
 
 private extension Product {
+    var planTitle: String {
+        guard let cycle = billingCycle, cycle.count == 1 else { return displayName }
+        switch cycle.unit {
+        case .weekOfYear: return L("Weekly")
+        case .month: return L("Monthly")
+        case .year: return L("Yearly")
+        default: return displayName
+        }
+    }
+
     var renewalLabel: String {
         guard let period = subscription?.subscriptionPeriod, let cycle = billingCycle else { return "" }
         switch (cycle.unit, cycle.count) {
@@ -724,9 +734,8 @@ struct PlansScreen: View {
     }
 
     private func selectCurrentPlan() {
-        guard planVerified, let plan = shop.plan, plan.owned,
+        guard manualSelection == nil, planVerified, let plan = shop.plan, plan.owned,
               let term = Term.allCases.first(where: { products[$0]?.id == plan.product }) else { return }
-        if let manualSelection, let chosen = products[manualSelection], canSwitch(to: chosen) { return }
         selected = term
     }
 
@@ -743,7 +752,7 @@ struct PlansScreen: View {
             let store = catalogStore
             let original = shop.plan?.original
             let request = catalogRequest
-            let action = shop.plan != nil ? String(format: L("Switch to %@"), product.displayName)
+            let action = shop.plan != nil ? String(format: L("Switch to %@"), product.planTitle)
                 : L(trial ? "Start 3-day free trial" : "Continue")
             let price = product.displayPrice + " " + product.renewalLabel
             Button {
@@ -795,11 +804,11 @@ struct PlansScreen: View {
     private func planRow(_ term: Term, product: Product) -> some View {
         let current = planVerified && shop.plan?.owned == true && shop.plan?.product == product.id
         let scheduled = planVerified && shop.plan?.owned == true && !current && shop.plan?.next == product.id
-        let selectable = canChoose && (shop.plan == nil || current || canSwitch(to: product))
-        let checked = selectable ? selected == term : current
+        // Browsing live prices is independent of whether the account can buy or switch.
+        let checked = selected == term
         let outline = RoundedRectangle(cornerRadius: 18, style: .continuous)
         let name = VStack(alignment: .leading, spacing: 3) {
-            Text(verbatim: product.displayName).font(.headline)
+            Text(verbatim: product.planTitle).font(.headline)
             if term == selected && offersTrial(term) {
                 Text(verbatim: L("3-day free trial")).font(.footnote.weight(.semibold)).foregroundStyle(Color.brand)
                     .padding(.horizontal, 9).padding(.vertical, 4).background(Color.brand.opacity(0.10), in: Capsule())
@@ -819,16 +828,20 @@ struct PlansScreen: View {
         let period = Text(verbatim: product.renewalLabel)
             .font(.subheadline).foregroundStyle(Color.secondaryInk)
         return Button {
-            guard !shop.busy, selectable else { return }
+            guard !shop.busy else { return }
             if selected != term { choiceTick.toggle() }
             manualSelection = term
             selected = term
             loadingProducts = true
             catalogRequest += 1
-            shop.status = nil
+            if canChoose { shop.status = nil }
         } label: {
             HStack(spacing: 12) {
-                if selectable { CheckField(selected: checked) }
+                if checked && loadingProducts {
+                    LoadingGlyph(size: 18, color: .brand).frame(width: 24, height: 24)
+                } else {
+                    CheckField(selected: checked)
+                }
                 ViewThatFits(in: .horizontal) {
                     HStack(alignment: .firstTextBaseline, spacing: 12) {
                         name.fixedSize()
@@ -851,7 +864,7 @@ struct PlansScreen: View {
         .buttonStyle(BillowPress()).accessibilityElement(children: .combine)
         .accessibilityIdentifier("plan." + term.rawValue)
         .accessibilityAddTraits(checked ? .isSelected : [])
-        .disabled(shop.busy || !selectable)
+        .disabled(shop.busy)
     }
 }
 

@@ -86,7 +86,16 @@ enum Term: String, CaseIterable, Identifiable {
     static func loadProducts() async throws -> [Term: Product] {
         let ids = allCases.compactMap(\.productID)
         guard Set(ids).count == allCases.count else { throw Issue.setup }
-        let result = try await Product.products(for: ids)
+        try Task.checkCancellation()
+        var result = try await Product.products(for: ids)
+        try Task.checkCancellation()
+        // StoreKit sometimes returns an empty catalog while a transaction settles.
+        // Retry the read once, without ever resubmitting a payment or an order.
+        if result.isEmpty {
+            try await Task.sleep(for: .milliseconds(300))
+            result = try await Product.products(for: ids)
+            try Task.checkCancellation()
+        }
         var products: [Term: Product] = [:]
         let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "Billow", category: "Purchases")
         for term in allCases {
@@ -106,7 +115,7 @@ private struct Order: Codable {
     let user: String
     let product: String
     let number: String
-    let sandbox: Bool
+    var sandbox: Bool
     var purchaseTransaction: UInt64?
     var original: UInt64?
     var failure: String?
@@ -832,7 +841,7 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
         ]
         if let key = order.verificationKey { body["iosVerifyShareKey"] = key }
         try drive.api.check()
-        log.notice("Submitting buySuccess status=\(status, privacy: .public)")
+        log.notice("Submitting buySuccess status=\(status, privacy: .public) sandbox=\(order.sandbox, privacy: .public)")
         do {
             let result = try await drive.api.call("/app-api/flow/rights-order/buySuccess", "POST", body: body)
             guard Wire.bool(result) == true else { throw Issue.invalid }
@@ -1243,6 +1252,15 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
             let id = Wire.string(tx.transactionIdentifier) ?? deliveryID
             let alreadyConfirmed = order.acknowledged(id) || order.acknowledged(deliveryID)
             if !alreadyConfirmed {
+                // The verified transaction is authoritative for this delivery. Keep the
+                // configured fallback for legacy queue entries without a signed match.
+                if let signed {
+                    switch signed.environment {
+                    case .sandbox: order.sandbox = true
+                    case .production: order.sandbox = false
+                    default: break
+                    }
+                }
                 order.queueTransaction = order.transactionID ?? deliveryID
                 order.queueOriginal = signed.map { String($0.originalID) } ?? order.originalID ?? order.switchOriginal ?? deliveryID
                 try update(order)

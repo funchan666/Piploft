@@ -60,8 +60,11 @@ enum Settings {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.2.1"
     }
     static var namespace: String {
-        digest(
-            [Bundle.main.bundleIdentifier, value("host"), value("package")].compactMap { $0 }.joined(separator: "|"))
+        // Keep existing Keychain, order and transfer keys when the request package changes.
+        // The installed bundle and API host still isolate each app and environment.
+        let storagePackage = value("storagePackage") ?? value("package")
+        return digest(
+            [Bundle.main.bundleIdentifier, value("host"), storagePackage].compactMap { $0 }.joined(separator: "|"))
     }
     static func digest(_ s: String) -> String {
         SHA256.hash(data: Data(s.utf8)).map { String(format: "%02x", $0) }.joined()

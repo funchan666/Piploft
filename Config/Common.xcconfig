@@ -5,8 +5,10 @@ BILLOW_UPLOAD_HOST = apuroodo.billow.uno
 BILLOW_CLOUD_PREFIX = /app-api/billow
 BILLOW_NAME = $(PRODUCT_NAME)
 BILLOW_FORCE_SANDBOX_RECEIPTS = NO
-BILLOW_PACKAGE = io.silverquay.billowdrives
-PRODUCT_BUNDLE_IDENTIFIER = $(BILLOW_PACKAGE)
+// The target can override its bundle ID for testing. Send that same ID to Billow.
+BILLOW_BASE_PACKAGE = io.silverquay.billowdrives
+PRODUCT_BUNDLE_IDENTIFIER = $(BILLOW_BASE_PACKAGE)
+BILLOW_PACKAGE = $(PRODUCT_BUNDLE_IDENTIFIER)
 BILLOW_SHARE_SCHEME = billow
 BILLOW_GOOGLE_IOS = 422025544834-cflnomblm2nlc76gmce19djl0g742no0.apps.googleusercontent.com
 BILLOW_GOOGLE_WEB =
