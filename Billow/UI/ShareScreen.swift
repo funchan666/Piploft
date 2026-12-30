@@ -302,7 +302,7 @@ struct ShareScreen: View {
                         .overlay(alignment: .bottom) {
                             outline.strokeBorder(selected ? Color.brand.opacity(0.68) : Color.hairline,
                                                  lineWidth: selected ? 1.5 : 1)
-                                .frame(height: item.kind == .folder ? 92 : 112)
+                                .padding(.top, item.kind == .folder ? FileBadge.folderTabHeight : 0)
                                 .allowsHitTesting(false)
                         }
                         .padding(.bottom, 3)

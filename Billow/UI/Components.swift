@@ -489,7 +489,7 @@ struct IndexTabFace: View {
 
     var body: some View {
         Image("IndexTab").renderingMode(.template)
-            .resizable(capInsets: EdgeInsets(top: 11, leading: 46, bottom: 5, trailing: 9), resizingMode: .stretch)
+            .resizable(capInsets: EdgeInsets(top: 11, leading: 7, bottom: 5, trailing: 9), resizingMode: .stretch)
             .foregroundStyle(color).flipsForRightToLeftLayoutDirection(true)
             .allowsHitTesting(false).accessibilityHidden(true)
     }
@@ -657,6 +657,8 @@ private struct CoverRequest: Equatable {
 }
 
 struct FileBadge: View {
+    static let folderTabHeight: CGFloat = 22
+
     @EnvironmentObject private var desk: Desk
     @EnvironmentObject private var drive: Drive
     @State private var loaded: (request: CoverRequest, image: UIImage)?
@@ -714,7 +716,7 @@ struct FileBadge: View {
         let image = loaded?.request == key ? loaded?.image : nil
         Group {
             if item.kind == .folder {
-                FolderStack(image: image, count: summary?.count, grid: gallery)
+                FolderCover(image: image, count: summary?.count, grid: gallery)
             } else if immersive {
                 LinearGradient(colors: [Color(billowRGB: 0x24346B), Color(billowRGB: 0x4361C7)],
                                startPoint: .topLeading, endPoint: .bottomTrailing)
@@ -725,7 +727,7 @@ struct FileBadge: View {
         }
         .frame(width: gallery ? nil : (previewSize?.width ?? 50), height: previewSize?.height ?? (gallery ? 112 : 48))
         .frame(maxWidth: gallery ? .infinity : nil)
-        .accessibilityHidden(true)
+        .accessibilityHidden(!gallery || item.kind != .folder)
         .task(id: key) {
             if loaded?.request == key { return }
             loaded = nil
@@ -789,72 +791,77 @@ private struct CoverPhoto: View {
     }
 }
 
-private struct FolderStack: View {
+private struct FolderCover: View {
     let image: UIImage?
     let count: Int?
     let grid: Bool
-    @Environment(\.colorScheme) private var scheme
-    private var dark: Bool { scheme == .dark }
-    private var blue: Color { Color(billowRGB: dark ? 0x4964E4 : 0x314DC7) }
 
-    var body: some View {
-        GeometryReader { proxy in
-            let width = proxy.size.width
-            let middle = RoundedRectangle(cornerRadius: grid ? 11 : 8, style: .continuous)
-            let front = RoundedRectangle(cornerRadius: grid ? 12 : 8.5, style: .continuous)
-            ZStack(alignment: .bottom) {
-                RoundedRectangle(cornerRadius: grid ? 11 : 7.5, style: .continuous)
-                    .fill(blue)
-                    .frame(width: width * 0.84, height: grid ? 88 : 35)
-                    .rotationEffect(.degrees(4.6))
-                    .offset(x: grid ? 6 : 3, y: grid ? -17 : -8)
-                middle.fill(Color(billowRGB: dark ? 0x34477A : 0xB8CCFF))
-                    .overlay(middle.strokeBorder(.white.opacity(dark ? 0.22 : 0.65), lineWidth: 1))
-                    .frame(width: width * 0.91, height: grid ? 90 : 36)
-                    .rotationEffect(.degrees(2.3))
-                    .offset(x: grid ? 3 : 1.5, y: grid ? -10 : -4.5)
-                LinearGradient(colors: [Color(billowRGB: dark ? 0x253050 : 0xF2F6FF),
-                                        Color(billowRGB: dark ? 0x1C2338 : 0xE4ECFF)],
-                               startPoint: .topLeading, endPoint: .bottomTrailing)
-                    .overlay {
-                        if let image {
-                            CoverPhoto(image: image)
-                        } else {
-                            VStack(spacing: 3) {
-                                Glyph(name: "DockFiles", size: grid ? 23 : 18)
-                                if grid && count == 0 {
-                                    Text(verbatim: L("Empty")).font(.system(size: 10, weight: .semibold))
-                                }
-                            }.foregroundStyle(Color(billowRGB: dark ? 0x8FA4FF : 0x314DC7))
-                        }
-                    }
-                    .frame(width: width, height: grid ? 92 : 37)
-                    .clipShape(front)
-                    .overlay(front.strokeBorder(.white.opacity(dark ? 0.22 : 1), lineWidth: grid ? 2 : 1.5))
-                    .overlay(alignment: grid ? .bottomLeading : .bottomTrailing) {
-                        if image != nil || (count ?? 0) > 0 { badge }
-                    }
-                    .shadow(color: dark ? .black.opacity(0.52) : Color(billowRGB: 0x182662).opacity(0.18), radius: 8, y: 4)
-            }.frame(width: width, height: proxy.size.height, alignment: .bottom)
-        }.clipped()
+    private var tabHeight: CGFloat { grid ? FileBadge.folderTabHeight : 11 }
+    private var hasContents: Bool { image != nil || (count ?? 0) > 0 }
+    private var folderLabel: String {
+        guard let count else { return L("Folder") }
+        return L("Folder") + " · " + (count == 0 ? L("Empty") : count.formatted(.number.locale(appLocale)))
     }
 
-    @ViewBuilder private var badge: some View {
-        if grid {
-            HStack(spacing: 4) {
-                Glyph(name: "DockFilesSelected", size: 11)
-                if let count {
-                    Text(verbatim: count.formatted(.number.locale(appLocale)))
-                        .font(.system(size: 10, weight: .semibold)).lineLimit(1)
+    var body: some View {
+        let radius: CGFloat = grid ? 12 : 8.5
+        let inset: CGFloat = grid ? 3 : 1.5
+        let front = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        ZStack(alignment: .top) {
+            IndexTabFace(color: .actionFill)
+                .frame(height: tabHeight + radius)
+                .padding(.horizontal, grid ? 3 : 1.5)
+                .overlay(alignment: .topLeading) {
+                    if grid && hasContents { tabLabel }
                 }
-            }
-            .foregroundStyle(.white).padding(.horizontal, 7).padding(.vertical, 3)
-            .background(blue, in: Capsule()).padding(6)
-        } else {
-            Glyph(name: "DockFilesSelected", size: 10).foregroundStyle(.white)
-                .frame(width: 15, height: 15)
-                .background(blue, in: RoundedRectangle(cornerRadius: 4.5)).padding(2)
+
+            Color.tintPaper
+                .overlay {
+                    if let image {
+                        CoverPhoto(image: image)
+                            .clipShape(RoundedRectangle(cornerRadius: radius - inset, style: .continuous))
+                            .padding(inset)
+                    } else {
+                        VStack(spacing: 4) {
+                            Glyph(name: "FileStack", size: grid ? 32 : 21)
+                            if grid && count == 0 {
+                                Text(verbatim: L("Empty")).font(.caption.weight(.medium))
+                                    .lineLimit(1).minimumScaleFactor(0.8)
+                            }
+                        }
+                        .foregroundStyle(Color.brand)
+                    }
+                }
+                .clipShape(front)
+                .overlay { front.strokeBorder(Color.brand.opacity(0.18), lineWidth: 1) }
+                .overlay(alignment: .bottomTrailing) {
+                    if !grid && image != nil {
+                        Glyph(name: "DockFilesSelected", size: 10).foregroundStyle(Color.actionLabel)
+                            .frame(width: 15, height: 15)
+                            .background(Color.actionFill, in: RoundedRectangle(cornerRadius: 4.5))
+                            .padding(3)
+                    }
+                }
+                .padding(.top, tabHeight)
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: folderLabel))
+    }
+
+    // Leave the opposite corner free for the share selection control.
+    private var tabLabel: some View {
+        HStack(spacing: 4) {
+            Glyph(name: "DockFilesSelected", size: 13)
+            if let count {
+                Text(verbatim: count.formatted(.number.locale(appLocale)))
+                    .font(.caption2.weight(.semibold)).monospacedDigit()
+                    .lineLimit(1).minimumScaleFactor(0.8)
+            }
+        }
+        .foregroundStyle(Color.actionLabel)
+        .padding(.leading, 12).padding(.trailing, 48)
+        .padding(.top, 2)
+        .frame(height: tabHeight)
     }
 }
 
@@ -864,18 +871,16 @@ struct GridCaption: View {
     var hasAction = false
     @ScaledMetric(relativeTo: .footnote) private var titleSize: CGFloat = 13.5
     @ScaledMetric(relativeTo: .caption) private var detailSize: CGFloat = 11.5
-    @ScaledMetric(relativeTo: .footnote) private var titleHeight: CGFloat = 32
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(verbatim: title).font(.system(size: titleSize, weight: .semibold))
                 .lineLimit(2).truncationMode(.middle).fixedSize(horizontal: false, vertical: true)
-                .frame(height: titleHeight, alignment: .topLeading)
             Text(verbatim: detail).font(.system(size: detailSize)).monospacedDigit()
                 .foregroundStyle(Color.secondaryInk).lineLimit(1).truncationMode(.tail)
         }
         .padding(.trailing, hasAction ? 44 : 0)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, minHeight: hasAction ? 44 : 0, alignment: .topLeading)
     }
 }
 
