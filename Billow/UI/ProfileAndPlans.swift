@@ -543,7 +543,6 @@ struct PlansScreen: View {
                 trialPrice = price
                 planVerified = true
                 if let manualSelection {
-                    // Never substitute a different SKU if the selected one disappears.
                     selected = manualSelection
                 } else if let monthly, offersTrial(monthly) {
                     selected = monthly
@@ -804,7 +803,6 @@ struct PlansScreen: View {
     private func planRow(_ term: Term, product: Product) -> some View {
         let current = planVerified && shop.plan?.owned == true && shop.plan?.product == product.id
         let scheduled = planVerified && shop.plan?.owned == true && !current && shop.plan?.next == product.id
-        // Browsing live prices is independent of whether the account can buy or switch.
         let checked = selected == term
         let outline = RoundedRectangle(cornerRadius: 18, style: .continuous)
         let name = VStack(alignment: .leading, spacing: 3) {
@@ -956,7 +954,6 @@ struct PolicyReader: UIViewRepresentable {
 }
 
 private extension PolicyReader {
-    // Apply the reader only to configured policy URLs and the recognized Billow document layout.
     static var readingStyle: WKUserScript? {
         let urls = AccountPolicy.allCases.compactMap { $0.url?.absoluteString }
         guard !urls.isEmpty, let data = try? JSONEncoder().encode(urls),

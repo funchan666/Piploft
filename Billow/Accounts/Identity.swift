@@ -41,7 +41,6 @@ enum Vault {
     static func selector(_ name: String) -> [String: Any] {
         [
             kSecClass as String: kSecClassGenericPassword,
-            // Stable service for existing sessions and synchronized purchase recovery records.
             kSecAttrService as String: "Piploft." + Settings.namespace,
             kSecAttrAccount as String: name,
         ]
@@ -73,7 +72,6 @@ enum Vault {
             throw Issue("Your account could not be stored on this device.")
         }
     }
-    // Each recovery record is immutable and has its own key, so devices never overwrite a shared order list.
     static func addRecoveryRecord<T: Encodable>(_ value: T, name: String) throws {
         var attrs = selector(name)
         attrs[kSecAttrSynchronizable as String] = true
@@ -141,7 +139,6 @@ final class Identity: NSObject, ObservableObject {
     @Published private(set) var api: API?
     @Published private(set) var activity: Activity?
     enum AccountRemovalPhase { case deleting, cleanupPending, complete }
-    // Only a confirmed deletion creates this marker. It never authorizes another POST.
     static var deletionKey: String { Settings.namespace + ".deletedScope" }
     static var cleanupPending: Bool { UserDefaults.standard.string(forKey: deletionKey) != nil }
     @Published private(set) var accountRemovalPhase: AccountRemovalPhase?
@@ -194,13 +191,11 @@ final class Identity: NSObject, ObservableObject {
                 }
                 do { saved = try Vault.read(Credentials.self, name: "session") }
                 catch is Issue {
-                    // A background relaunch can race the device's protected data becoming available.
                     try await Task.sleep(for: .milliseconds(750))
                     try await waitUntilActive()
                     saved = try Vault.read(Credentials.self, name: "session")
                 }
                 guard let saved else { recovery = nil; return }
-                // A successful rotation is not repeatable with the old token if Keychain was locked.
                 let restored: Credentials
                 if let fresh = pendingRestore, fresh.id == saved.id, fresh.user == saved.user {
                     restored = fresh
@@ -236,7 +231,6 @@ final class Identity: NSObject, ObservableObject {
     }
     func beginReauthorization() {
         guard !working, api == nil, accountRemovalPhase == nil, !Self.cleanupPending else { return }
-        // Once a new sign-in is requested, a relaunch must not replay the previous provider.
         do { try clearCredentials() } catch {
             message = error.userMessage
             return
@@ -315,7 +309,6 @@ final class Identity: NSObject, ObservableObject {
     func deleteAccount(client: API, sessionID: UUID) async throws {
         guard api === client, let session = client.session, session.id == sessionID,
               accountRemovalPhase == nil, !Self.cleanupPending else { throw Issue.changed }
-        // The purchase preflight already refreshed the session before its final order check.
         accountRemovalPhase = .deleting
         do {
             try await client.logOff(sessionID: sessionID)
@@ -324,7 +317,6 @@ final class Identity: NSObject, ObservableObject {
             throw error
         }
 
-        // Keep this path synchronous after success. Ending the workspace cancels UI tasks.
         let defaults = UserDefaults.standard
         defaults.set(session.scope, forKey: Self.deletionKey)
         defaults.set(true, forKey: pendingClearKey)
@@ -345,7 +337,6 @@ final class Identity: NSObject, ObservableObject {
                 if stored.provider == "google" { GIDSignIn.sharedInstance.signOut() }
                 try Vault.remove("session")
             }
-            // Legacy installs may still have a device identifier from the discontinued guest login.
             try Vault.remove("guest-installation")
             try AccountDisk(scope: scope).clearDeletedAccount()
             try Subscriptions.clearDeletedAccount(scope: scope)
@@ -358,7 +349,6 @@ final class Identity: NSObject, ObservableObject {
             defaults.removeObject(forKey: Self.deletionKey)
             accountRemovalPhase = .complete
         } catch {
-            // Login remains blocked until the previous workspace has been cleaned.
             accountRemovalPhase = .cleanupPending
         }
     }
@@ -382,7 +372,6 @@ final class Identity: NSObject, ObservableObject {
             launchedExternally = false
         }
         receivedDefault = false
-        // A confirmed deletion clears the provider alongside the stored session, including on cold launch.
         if googleSession, accountRemovalPhase != .deleting { GIDSignIn.sharedInstance.signOut() }
         message = expired ? L("Please sign in again.") : nil
     }
@@ -452,7 +441,6 @@ final class Identity: NSObject, ObservableObject {
     private typealias GoogleProof = (token: String, subject: String)
     private var providerCheck: (session: UUID, task: Task<GoogleProof?, Error>)?
 
-    // Foreground validation and a concurrent 401 must not each restore the SDK user.
     private func verifyProvider(_ saved: Credentials) async throws -> GoogleProof? {
         if let check = providerCheck, check.session == saved.id { return try await check.task.value }
         let task = Task { @MainActor () throws -> GoogleProof? in
@@ -477,7 +465,7 @@ final class Identity: NSObject, ObservableObject {
             _ = try await verifyProvider(old)
         } catch is ReauthorizationRequired {
             if api === client && accountRemovalPhase == nil { signOut(expired: true) }
-        } catch { /* A transient outage does not revoke a session. */ }
+        } catch {}
     }
     private func renew(_ old: Credentials) async throws -> Credentials {
         let proof = try await verifyProvider(old)

@@ -61,7 +61,6 @@ struct ShelfIndex: Codable {
     var searches: [String] = []
     var blockedShares: Set<String>?
     var invalidShares: Set<String>?
-    // Keep one unblock action per link, even when the landing page resolves to another code.
     private var blockedAliases: [String: Set<String>]?
     var blocked: Set<String> { blockedShares ?? [] }
     func isBlocked(_ code: String) -> Bool {
@@ -82,7 +81,6 @@ struct ShelfIndex: Codable {
     }
     var pending: [PendingBind] = []
     var rewards: [Reward] = []
-    // Shelves written before the link inbox have no storedLinks key.
     private var storedLinks: [InboxLink]?
     var inbox: [InboxLink] {
         get { storedLinks ?? [] }
@@ -99,13 +97,10 @@ struct AccountDisk {
     let scope: String
     var root: URL {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        // Existing accounts may have active downloads writing into their original directory.
         let previous = support.appendingPathComponent("Piploft", isDirectory: true).appendingPathComponent(scope, isDirectory: true)
         if FileManager.default.fileExists(atPath: previous.path) { return previous }
         return support.appendingPathComponent("Billow", isDirectory: true).appendingPathComponent(scope, isDirectory: true)
     }
-    // Clear account history and unfinished transfer data only. Never remove the
-    // Files directory: it also contains imports and completed offline copies.
     func clearDeletedAccount() throws {
         let home = root
         let files = home.appendingPathComponent("Files", isDirectory: true)
@@ -120,8 +115,6 @@ struct AccountDisk {
         do {
             deviceIndex = try load(DeviceIndex.self, "device.json")
         } catch is DecodingError {
-            // A legacy or damaged offline file entry must not lock everyone out after
-            // deletion. Preserve local file metadata and never guess which files to delete.
             deviceIndex = nil
             let url = home.appendingPathComponent("device.json")
             let data = try Data(contentsOf: url)
@@ -149,8 +142,6 @@ struct AccountDisk {
 
     func load<T: Decodable>(_ type: T.Type, _ name: String) throws -> T? {
         let file = root.appendingPathComponent(name)
-        // A protected file can be temporarily inaccessible during a background wake.
-        // Only a genuinely missing index permits starting from an empty queue.
         let data: Data
         do { data = try Data(contentsOf: file) }
         catch let error as CocoaError where error.code == .fileReadNoSuchFile { return nil }
@@ -164,7 +155,6 @@ struct AccountDisk {
     }
 }
 
-// Built alongside the tree index. A visible folder never needs its own directory request.
 struct FolderPreview {
     private(set) var count = 0
     private(set) var media: Entry?
@@ -249,7 +239,6 @@ struct Inventory {
             let b = $1.created ?? known[$1.node ?? -1]?.first?.date ?? .distantPast
             return a != b ? a < b : ($0.node ?? 0) < ($1.node ?? 0)
         }
-        // Each quota check uses the same oldest-first ordering, including zero-byte files.
         var minimum: [Int64: Int64] = [:]
         var total: Int64 = 0
         for unit in units {

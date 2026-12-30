@@ -8,7 +8,6 @@ struct HomeScreen: View {
 
     var body: some View {
         Column(spacing: 20, header: ShelfHeader(showsSearch: true)) {
-            // Keep the same route to the drive, even after the first video is played.
             VStack(alignment: .leading, spacing: 16) {
                 HomeDrive()
                 quickActions
@@ -117,8 +116,6 @@ struct HomeScreen: View {
     }
 }
 
-// Keep the drive shortcut and storage report in the same reading order. Let
-// the labels take the full width when a value or translated heading needs it.
 struct DriveArtworkHeader<Heading: View, Detail: View>: View {
     let artwork: String
     let heading: Heading
@@ -594,7 +591,6 @@ struct SearchScreen: View {
                     TextAction(L("Open share")) { focus = false; desk.push(.share(code, nil)) }
                 }
                 Button(L("Search files")) { submit() }.buttonStyle(BillowButton(primary: true))
-                // Draft text stays on the device until the user actually submits it.
                 let keyword = trim
                 let suggestions = drive.index.searches.lazy.filter { $0.localizedCaseInsensitiveContains(keyword) }.prefix(5)
                 if !suggestions.isEmpty {
@@ -617,7 +613,6 @@ struct SearchScreen: View {
             if !submitted.isEmpty && next != submitted { reset() }
         }
         .onReceive(drive.$inventory) { inventory in
-            // The initial inventory may arrive after the remote results.
             if !submitted.isEmpty && query == submitted { matchInventory(inventory) }
         }
         .task(id: request) {
@@ -736,7 +731,6 @@ struct SearchScreen: View {
     }
 
     @ViewBuilder private func results(_ items: [Entry], source: Source, hasNextSection: Bool = false) -> some View {
-        // A long local match list must leave the other sources within reach.
         let limited = hasNextSection && items.count > 5 && !expanded.contains(source)
         let showCount = !items.isEmpty && (source != .shared || cursor == nil)
         let count = showCount ? " · " + items.count.formatted(.number.locale(appLocale)) : ""
@@ -818,7 +812,6 @@ struct SearchScreen: View {
     }
 
     private func loadResults(id: UUID, text: String, next: String?) async {
-        // Keep the original query intact for search-check, including any whitespace.
         do {
             let result = try await drive.reader.search(text, cursor: next, feed: feed)
             guard !Task.isCancelled, request == id, query == text else { return }

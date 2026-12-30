@@ -62,7 +62,6 @@ struct CloudUploadCheckpoint: Codable {
     var confirmed: Bool
 }
 
-// IDs and byte counts on the wire may be JSON numbers or decimal strings.
 private struct UploadID: Decodable {
     let value: String
     init(from decoder: Decoder) throws {
@@ -185,7 +184,6 @@ struct CloudUploadPart: Decodable {
         let sorted = parts.sorted { $0.partNumber < $1.partNumber }
         var addresses: Set<String> = []
         for (index, part) in sorted.enumerated() {
-            // Uploading two different parts to the same PUT target overwrites the first.
             guard part.partNumber == index + 1, addresses.insert(part.url).inserted,
                   CloudUploadStorage.matches(part.url, uploadID: uploadID, partNumber: part.partNumber) else {
                 throw UploadFailure.invalidStorageResponse
@@ -227,8 +225,6 @@ final class CloudUploadStorage: Sendable {
         guard let raw = response?.value(forHTTPHeaderField: "ETag")?.trimmingCharacters(in: .whitespaces) else {
             return nil
         }
-        // A malformed or combined header must never become a durable receipt.
-        // Some compatible stores omit both enclosing quotes.
         let tag: Substring
         if raw.hasPrefix("\""), raw.hasSuffix("\"") {
             tag = raw.dropFirst().dropLast()
@@ -242,8 +238,6 @@ final class CloudUploadStorage: Sendable {
         return String(tag)
     }
 
-    // Some signing services use opaque URLs. Explicit S3 identifiers must
-    // agree with the same multipart session for both PUT and completion.
     static func matches(_ value: String, uploadID: String, partNumber: Int?) -> Bool {
         guard secureURL(value) != nil, let components = URLComponents(string: value) else { return false }
         for item in components.queryItems ?? [] {
@@ -280,7 +274,6 @@ final class CloudUploadStorage: Sendable {
         } catch let error as UploadFailure where error == .storageRejected || error == .multipartExpired {
             throw error
         } catch {
-            // The storage service may have merged the parts before the response was lost.
             throw UploadFailure.mergeUncertain
         }
         guard let result = CloudUploadXML(body) else { throw UploadFailure.mergeUncertain }
@@ -331,8 +324,6 @@ private final class CloudUploadXML: NSObject, XMLParserDelegate {
     private(set) var hasError = false
     private var errorCode = ""
     var rejection: UploadFailure {
-        // Re-signing cannot repair a missing upload or a discarded part. Rebuild
-        // only after an explicit rejection, never after a missing merge response.
         switch Wire.string(errorCode) {
         case "NoSuchUpload", "InvalidPart": return .multipartExpired
         default: return .storageRejected

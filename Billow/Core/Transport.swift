@@ -60,8 +60,6 @@ enum Settings {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.2.1"
     }
     static var namespace: String {
-        // Keep existing Keychain, order and transfer keys when the request package changes.
-        // The installed bundle and API host still isolate each app and environment.
         let storagePackage = value("storagePackage") ?? value("package")
         return digest(
             [Bundle.main.bundleIdentifier, value("host"), storagePackage].compactMap { $0 }.joined(separator: "|"))
@@ -92,8 +90,6 @@ enum AppLanguage {
         return Bundle.preferredLocalizations(from: supported, forPreferences: preferences).first ?? defaultCode
     }
 
-    // Native authentication controls resolve their bundle language at process startup.
-    // Keep the original language list so Follow System can restore it during the same session.
     static func applyToNativeControls(_ choice: String = selection) {
         let defaults = UserDefaults.standard
         let original = originalArguments["AppleLanguages"]
@@ -124,7 +120,6 @@ enum Wire {
         return s
     }
     static func count(_ v: Any?) -> Int64? { string(v).flatMap(Int64.init).flatMap { $0 >= 0 ? $0 : nil } }
-    // File sizes may arrive as decimal strings. Accept only whole bytes without rounding.
     static func fileBytes(_ value: Any?) -> Int64? {
         guard let text = string(value) else { return nil }
         let parts = text.split(separator: ".", maxSplits: 1, omittingEmptySubsequences: false)
@@ -208,7 +203,6 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
 @MainActor
 final class API {
     private static let transport: URLSession = {
-        // Business requests authenticate with the current Bearer token, including after an account switch.
         let configuration = URLSessionConfiguration.ephemeral
         configuration.httpShouldSetCookies = false
         configuration.httpCookieStorage = nil
@@ -240,7 +234,6 @@ final class API {
         try Task.checkCancellation()
     }
 
-    // All requests in this workspace share one renewal, including a rotating refresh token.
     @discardableResult func prepare() async throws -> Bool {
         try check()
         if let renewing { try await renewing.value; try check(); return true }
@@ -254,7 +247,6 @@ final class API {
             let updated = try await renew(old)
             try self.check()
             guard updated.id == old.id, updated.user == old.user else { throw Issue.changed }
-            // Keep a rotated refresh token for retry even if protected storage is temporarily unavailable.
             self.session = updated
             self.credentialGeneration = UUID()
             self.needsRenewal = false
@@ -275,8 +267,6 @@ final class API {
         return true
     }
 
-    // The account is identified solely by the current bearer token. A write with
-    // an unknown outcome must never be replayed after a refresh or on relaunch.
     func logOff(sessionID: UUID) async throws {
         guard let current = session, current.id == sessionID, !current.token.isEmpty else { throw Issue.changed }
         let result = try await call(Settings.cloud("auth/log-off"), "POST", retryRead: false)
@@ -324,7 +314,6 @@ final class API {
             if generation == credentialGeneration { needsRenewal = true }
             if retryRead {
                 try await prepare()
-                // An uncertain write (especially an order or a share) must never be replayed.
                 if method == "GET", !upload {
                     return try await call(path, method, query: query, body: body, retryRead: false)
                 }
@@ -344,7 +333,6 @@ final class API {
         if session == nil, [401, 403].contains(http.statusCode) {
             throw Rejection(code: http.statusCode, message: L("Please sign in again."), httpStatus: http.statusCode)
         }
-        // A gateway outage can return HTML or an empty response instead of a service code.
         if path == Settings.cloud("user/get"), (500..<600).contains(http.statusCode) {
             throw Rejection(code: http.statusCode, message: L("The request failed. Try again."), httpStatus: http.statusCode)
         }
@@ -393,7 +381,6 @@ enum Links {
         }
         return nil
     }
-    // External launches are events. Never use the inbox validator or de-duplicate them.
     static func incoming(_ url: URL) -> [String] {
         guard url.scheme?.lowercased() == shareScheme,
               let parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return [] }

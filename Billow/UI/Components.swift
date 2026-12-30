@@ -29,7 +29,6 @@ extension TransferLimits {
         if requiresPlusForUploads { return L("Uploads require Plus.") }
         let size = formatBytes(bytes)
         let limit = formatBytes(maximum)
-        // A file just over the byte limit may round to the same label as the limit.
         if size == limit {
             return String(format: L("This file exceeds the %@ limit."), locale: appLocale, limit)
         }
@@ -37,8 +36,6 @@ extension TransferLimits {
     }
 }
 
-// Keep the measured summary independent of the button's ideal width, including
-// when a localized action grows or a progress indicator appears.
 struct SelectionSummary: View {
     let count: String
     let size: String
@@ -62,8 +59,6 @@ struct SelectionSummary: View {
 }
 
 extension View {
-    // The content inset belongs to the material. The second inset belongs to
-    // the page and must not disappear when the actions move into the scroll view.
     func fileActionCard(top: CGFloat = 16) -> some View {
         self.frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 16).padding(.top, top).padding(.bottom, 16)
@@ -109,7 +104,6 @@ struct BillowButton: ButtonStyle {
     let primary: Bool
     let destructive: Bool
     let compact: Bool
-    // A supplied state reserves room for activity even before the operation starts.
     let isLoading: Bool?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var opaque
@@ -400,8 +394,6 @@ struct ViewSwitcher<Value: Hashable>: View {
     }
 
     var body: some View {
-        // Keep the labels outside the refracting layer. On a material toolbar
-        // a shared glass container can wash out the selected label entirely.
         buttons
         .padding(4)
         .background(Color.brand.opacity(solid ? 0.16 : 0.11), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
@@ -437,7 +429,6 @@ struct ViewSwitcher<Value: Hashable>: View {
             .allowsHitTesting(false)
     }
 
-    // Preview while scrubbing. Do not launch data loads until the user lifts a finger.
     private var slide: some Gesture {
         DragGesture(minimumDistance: 14, coordinateSpace: .local)
             .updating($preview) { drag, value, _ in value = hit(drag) }
@@ -684,7 +675,6 @@ struct FileBadge: View {
               let node = inventory.nodes[id], node.kind == .folder, !drive.isLocked(node),
               node.childrenSyncStatus != 1, item.childrenSyncStatus != 1 else { return nil }
         if let summary = inventory.folderPreviews[id] { return summary }
-        // A share or a folder still syncing has no reliable zero count.
         return node.needsStorageScan ? nil : FolderPreview()
     }
 
@@ -848,7 +838,6 @@ private struct FolderCover: View {
         .accessibilityLabel(Text(verbatim: folderLabel))
     }
 
-    // Leave the opposite corner free for the share selection control.
     private var tabLabel: some View {
         HStack(spacing: 4) {
             Glyph(name: "DockFilesSelected", size: 13)
@@ -1056,7 +1045,6 @@ struct AvailableSpace: View {
     }
 }
 
-// Storage bars consistently represent space used, including after a quota change.
 struct StorageMeter: View {
     let used: Int64
     let capacity: Int64
@@ -1223,8 +1211,6 @@ struct CloseControl: View {
         }.buttonStyle(BillowPress()).accessibilityLabel(Text(verbatim: label))
     }
 }
-// A faint reflection from the same cover across the workspace gives the
-// foreground glass some depth without putting artwork behind individual rows.
 struct BillowBackdrop: View {
     var intensity: Double = 0.045
     @Environment(\.accessibilityReduceTransparency) private var opaque
@@ -1277,7 +1263,6 @@ struct Column<Content: View, Header: View>: View {
             let bottom = max(20, dockClearance)
             VStack(spacing: 0) {
                 if pinned, let header {
-                    // The header sits outside the scroll view and shares its page backdrop.
                     header.frame(maxWidth: width)
                         .padding(.leading, leading).padding(.trailing, trailing)
                         .padding(.vertical, 8).protectedBar(atTop: true)
@@ -1313,7 +1298,6 @@ extension GeometryProxy {
     }
 }
 
-// The hit target sits behind the form. Fields, selection handles, buttons and scrolling keep their normal gestures.
 struct KeyboardBackdrop: View {
     let dismiss: () -> Void
     var body: some View {
@@ -1378,7 +1362,6 @@ private struct BarProtection: ViewModifier {
         return inset
     }
 }
-// Flat frosted content stays legible behind the interactive controls.
 private struct BillowFrost: ViewModifier {
     let radius: CGFloat
     @Environment(\.accessibilityReduceTransparency) private var opaque
@@ -1469,8 +1452,6 @@ extension View {
     func protectedBar(atTop: Bool = false) -> some View { modifier(BarProtection(atTop: atTop)) }
 }
 
-// A horizontal swipe requests the same confirmation as the visible row action.
-// Never delete a record as a side effect of scrolling or of finishing a drag.
 private struct RemoveRecordSwipe: ViewModifier {
     @Environment(\.layoutDirection) private var direction
     @Environment(\.accessibilityReduceMotion) private var reduceMotion

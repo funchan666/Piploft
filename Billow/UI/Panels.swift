@@ -120,7 +120,6 @@ struct PanelHost: View {
                     }
                 } else {
                     if choices.count == 2, choices.contains(where: { $0.destructive }), !type.isAccessibilitySize {
-                        // Only place destructive confirmations side by side if both labels fit.
                         ViewThatFits(in: .horizontal) {
                             ConfirmationRow { actionButtons(Array(choices.reversed())) }
                             VStack(spacing: 10) { actionButtons(choices) }
@@ -143,8 +142,6 @@ struct PanelHost: View {
     }
 }
 
-// ViewThatFits must measure two equal columns. A normal HStack can report
-// success after wrapping only the longer of the two confirmation buttons.
 private struct ConfirmationRow: Layout {
     private let gap: CGFloat = 10
 
@@ -202,7 +199,6 @@ private struct FittingPanel<Content: View>: View {
     }
 }
 
-// These buttons only open PlansScreen. Never advertise a trial using a cached eligibility bit.
 private struct TrialAction<Content: View>: View {
     @EnvironmentObject private var drive: Drive
     @EnvironmentObject private var shop: Subscriptions
@@ -298,7 +294,6 @@ private struct PreviewOfferView: View {
             TextAction(L("Save to my drive"), offer.save).frame(maxWidth: .infinity)
         }
         .task(id: RequestKey(unit: unit, awaitingConsent: awaitingConsent, retry: retry)) {
-            // The card can still receive updates while it animates out to present the ad.
             guard case .preview = desk.panel, !Task.isCancelled else { return }
             displayedUnit = nil
             guard phase == .active, offer.canReward else { return }

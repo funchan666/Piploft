@@ -47,7 +47,6 @@ final class Advertising: NSObject, ObservableObject, FullScreenContentDelegate {
         let interval: TimeInterval?
         let hourly: Int64
     }
-    // A Desk owns a single account. Never share loaded ads with another Desk.
     @MainActor
     private final class Inventory<Ad: AnyObject> {
         let type: Int
@@ -91,7 +90,6 @@ final class Advertising: NSObject, ObservableObject, FullScreenContentDelegate {
         trace("configuration")
     }
 
-    // Debug-only local diagnostics. Never log names, links, user identifiers or SDK error text.
     func trace(_ event: String, at placement: Placement? = nil, type: Int? = nil,
                reason: String = "-", error: Error? = nil) {
         #if DEBUG
@@ -126,7 +124,6 @@ final class Advertising: NSObject, ObservableObject, FullScreenContentDelegate {
         #endif
     }
 
-    // Some releases encode the list, individual rows or the nested config as JSON text.
     static func rows(from value: Any?) -> [Object] {
         let rows = Wire.releaseField(value) as? [Any] ?? []
         return rows.compactMap { value in
@@ -159,7 +156,6 @@ final class Advertising: NSObject, ObservableObject, FullScreenContentDelegate {
             return Slot(unit: String(publisher) + "/" + unit, interval: interval(row?["displayInterval"]) ?? (type == 3 ? 2 : 0),
                         hourly: Wire.quotaCount(row?["maxHourlyImps"]) ?? 0)
         }
-        // Partner placements are mapped in AdMob. Ambiguous Google units must not be served.
         guard matches.count == 1, let row = matches.first, let config = row["config"] as? Object,
               Wire.string(config["appId"]) == app, let unit = Wire.string(config["adUnitId"]),
               unit.hasPrefix(String(publisher) + "/"),
@@ -167,7 +163,6 @@ final class Advertising: NSObject, ObservableObject, FullScreenContentDelegate {
         else { return nil }
         return Slot(unit: unit, interval: interval(row["displayInterval"]), hourly: Wire.quotaCount(row["maxHourlyImps"]) ?? 0)
     }
-    // Frequency limits apply across accounts and unit rotations.
     private func historyKey(_ type: Int) -> String {
         let mode = appID == Self.demoApp ? "demo" : "production"
         return Settings.namespace + ".ad." + mode + "." + String(type)
@@ -175,7 +170,6 @@ final class Advertising: NSObject, ObservableObject, FullScreenContentDelegate {
     private var dailyKey: String { historyKey(3) + ".daily." + drive.disk.scope }
 
     static func clearGuideHistory(scope: String) {
-        // Delete only user-scoped counters. The device-wide delivery cap must survive account changes.
         for mode in ["demo", "production"] {
             let base = Settings.namespace + ".ad." + mode + ".3.daily." + scope
             for suffix in ["", ".count", ".guide", ".watched", ".watched.count", ".postGuide", ".postGuide.total"] {
@@ -211,12 +205,10 @@ final class Advertising: NSObject, ObservableObject, FullScreenContentDelegate {
         UserDefaults.standard.set(count + 1, forKey: key + ".count")
     }
 
-    // The delivery cap spans all placements and accounts. Guide history is per account.
     private var deliveryKey: String { historyKey(3) + ".delivered" }
     private var watchedKey: String { dailyKey + ".watched" }
     private var postGuideKey: String { dailyKey + ".postGuide" }
 
-    // Honor a guide already seen today before updating from an older build.
     private func showedLegacyGuide(on day: Date) -> Bool {
         guard let date = UserDefaults.standard.object(forKey: dailyKey + ".guide") as? Date else { return false }
         return Calendar.current.isDate(date, inSameDayAs: day)
@@ -270,8 +262,6 @@ final class Advertising: NSObject, ObservableObject, FullScreenContentDelegate {
         return slot
     }
     var mayReward: Bool { drive.canReward && eligibleSlot(5) != nil }
-    // An interrupted privacy update is recoverable. Never start an ad request
-    // until UMP permits it, or re-prompt after a completed privacy choice.
     var awaitingPreviewConsent: Bool {
         !consentFinished && !consentReady && verifiedFreeUser && slot(5) != nil
     }
@@ -298,7 +288,6 @@ final class Advertising: NSObject, ObservableObject, FullScreenContentDelegate {
             try await ConsentForm.loadAndPresentIfRequired(from: vc)
             consentFinished = true
         } catch {
-            // UMP may still allow the previous choice. Retry the unfinished step on the next foreground.
             consentFailed = true
             trace("consent_error", error: error)
         }
@@ -358,8 +347,6 @@ final class Advertising: NSObject, ObservableObject, FullScreenContentDelegate {
             try await self.prepareSDK()
             guard !Task.isCancelled, UIApplication.shared.applicationState == .active,
                   self.eligibleSlot(inventory.type)?.unit == unit else { return }
-            // Preloading can happen while a sheet or player covers the root.
-            // Use the workspace window, independently of presentation readiness.
             guard let scene = self.hostingScene?(), scene.activationState == .foregroundActive else {
                 self.trace("skipped", type: inventory.type, reason: "no_active_scene")
                 return
@@ -407,7 +394,6 @@ final class Advertising: NSObject, ObservableObject, FullScreenContentDelegate {
     func maintainInterstitial() async { await maintain(interstitial) }
     func maintainReward() async { await maintain(rewarded) }
 
-    // The view owns the retry and expiry timers. A tap only waits for the current request.
     private func maintain<Ad: AnyObject>(_ inventory: Inventory<Ad>) async {
         guard let unit = preloadUnit(inventory.type) else { return }
         var retried = false
@@ -440,8 +426,6 @@ final class Advertising: NSObject, ObservableObject, FullScreenContentDelegate {
         case loading, ready(until: ContinuousClock.Instant), unavailable, retry
     }
 
-    // Share-screen warmup and the dialog join the same load. A temporary lack of a
-    // presenter (e.g. dismissing AVKit) is independent of whether the ad was filled.
     func preparePreviewReward(for unit: String) async -> PreviewAvailability {
         for attempt in 0...1 {
             guard !Task.isCancelled, preloadUnit(5) == unit else { return .unavailable }
@@ -640,7 +624,6 @@ final class Advertising: NSObject, ObservableObject, FullScreenContentDelegate {
     func adDidRecordImpression(_ ad: FullScreenPresentingAd) {
         guard activeAd === ad, drive.api.active, let type = activeType else { return }
         trace("impression", at: activePlacement, type: type)
-        // Rewarded impressions have no automatic frequency cap, but can still be reported.
         if let reward = ad as? RewardedAd {
             lastImpression = AdImpression(format: .rewarded, responseID: Wire.string(reward.responseInfo.responseIdentifier))
             return
@@ -663,9 +646,7 @@ final class Advertising: NSObject, ObservableObject, FullScreenContentDelegate {
     func adDidDismissFullScreenContent(_ ad: FullScreenPresentingAd) {
         guard activeAd === ad else { return }
         trace("dismiss", at: activePlacement, type: activeType)
-        // Only a dismissed interstitial with an actual impression counts. Failed shows and app opens do not.
         if activeType == 3, impressionUnit == nil, drive.api.active { increment(watchedKey, now: Date()) }
-        // Mediated networks may report a reward shortly after dismissal.
         if let reward = ad as? RewardedAd, rewardResult == nil,
            reward.responseInfo.loadedAdNetworkResponseInfo?.adNetworkClassName != GADGoogleAdNetworkClassName {
             guard dismissalTimeout == nil else { return }

@@ -56,7 +56,6 @@ extension Drive {
             if let limit = TransferLimits(plus: snapshot.member, quota: quota).activeLinks {
                 guard try await activeShares().count < limit else { throw TransferRestriction.sharing }
             }
-            // All packages share by drive node ID, independently of the upload registration response.
             let body: Object = ["nodeIds": [id], "packageName": package]
             do {
                 let data = try await api.call(Settings.cloud("resource/share"), "POST", body: body)
@@ -91,7 +90,6 @@ private extension Inventory {
             if let unit = group[next] { selectedUnits.insert(unit) }
             if node.kind == .folder { pending += (children[next] ?? []).compactMap(\.node) }
         }
-        // The quota locks a suffix of the ordered storage units. Check the last selected unit once.
         if let last = units.last(where: { $0.node.map(selectedUnits.contains) == true })?.node,
            try locked(last, limit: limit) { throw Issue("This file is locked.") }
     }

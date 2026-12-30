@@ -119,7 +119,6 @@ final class Desk: ObservableObject {
     @Published var transfers: [Page] = []
     @Published var transferScope: TransferScope = .queue
     @Published var profile: [Page] = []
-    // Keep the review requirement when the user closes and reopens a file's share screen.
     @Published var unconfirmedShareNodes = Set<Int64>()
     @Published var panel: Panel?
     @Published var media: MediaRoute?
@@ -141,8 +140,6 @@ final class Desk: ObservableObject {
     private var launchID = UUID()
     private var backgrounded = false
     private var eligibleForOpen = false
-    // WorkspaceRoot is recreated on account changes. Only the first workspace
-    // in this process owns a cold opening, independent of the calendar day.
     private static var firstWorkspace = true
     private var coldGuidePending = false
     private var awaitingWelcome = true
@@ -311,7 +308,6 @@ final class Desk: ObservableObject {
         coldGuidePending = Self.firstWorkspace
         Self.firstWorkspace = false
         if let incoming = identity.incoming { receive(incoming, identity: identity) }
-        // Slow file lists and background download recovery must not consume the ad window.
         async let inventory: Void = loadInitialInventory()
         async let deviceSync: Void = device.reconnect()
         await refreshOpeningRights()
@@ -319,8 +315,6 @@ final class Desk: ObservableObject {
         if backgrounded, UIApplication.shared.applicationState == .active {
             await foreground()
         } else if drive.api.active && !backgrounded {
-            // The local creative needs verified account and StoreKit status,
-            // not an AdMob fill or a free slot in the warm-open frequency cap.
             checkGuide()
             await prepareConsent()
             checkGuide()
@@ -460,8 +454,6 @@ final class Desk: ObservableObject {
         nextMedia = nil
         previewAction = nil
         sequentialIDs = []
-        // A pending upload can own temporary copies and registration receipts.
-        // Opening a link must leave that screen available when the user goes back.
         let preservesUpload = home.contains { page in
             if case .upload = page { return true }
             return false
@@ -477,7 +469,6 @@ final class Desk: ObservableObject {
             && afterInterstitial == nil && !transferBusy && !drive.writing
     }
 
-    // Wait for the presenting controller to finish dismissing. Never defer a break into another task.
     func taskEnded(_ placement: Advertising.Placement, allowInterstitial: Bool = true) {
         let page = currentPage
         let origin = tab
@@ -487,8 +478,6 @@ final class Desk: ObservableObject {
         Task { @MainActor [weak self] in
             do { try await Task.sleep(for: .milliseconds(180)) } catch { return }
             guard let self else { return }
-            // AVKit may still be detaching after its close callback. Never wait
-            // for a new presentation or carry this ad into another interaction.
             for _ in 0..<8 {
                 guard self.launchID == generation,
                       self.identity?.window?.rootViewController?.presentedViewController?.isBeingDismissed == true
@@ -537,8 +526,6 @@ final class Desk: ObservableObject {
         ads.presentInterstitial(at: placement) { [weak self] in
             guard let self, self.afterInterstitial != nil else { return }
             guard self.ads.postGuideDue() else { self.resumeContent(); return }
-            // Some adapters dismiss before UIKit detaches their controller. Do not
-            // consume a guide impression while it is covered or in a subsequent task.
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 for _ in 0..<10 {
@@ -618,7 +605,6 @@ final class Desk: ObservableObject {
             ads.traceBlocked(at: .appOpen, type: 1, fallback: "cold_guide_ineligible")
             return
         }
-        // Do not follow the guide with an automatic fallback paywall.
         UserDefaults.standard.set(today, forKey: scope + ".offerDay")
         ads.trace("cold_guide", at: .appOpen)
         panel = .adGuide(placement: .appOpen)
@@ -641,11 +627,9 @@ final class Desk: ObservableObject {
         guard media?.id == route.id, drive.api.active, !busy else { return }
         if route.originID.hasPrefix("url:"), route.item.id == route.originID,
            let original = route.item.original, original == route.url, Wire.url(original.absoluteString) != nil {
-            // A direct link has no drive ID. Replace only the item already presented.
             media = MediaRoute(item: route.item, url: original, queue: route.queue,
                                originID: route.originID, parent: route.parent)
         } else {
-            // Recheck access and obtain a fresh URL even for standalone history entries.
             let source = route.queue.first(where: { $0.id == route.originID }) ?? route.item
             if route.rewarded, source.id == route.originID {
                 let token = openID
@@ -695,8 +679,6 @@ final class Desk: ObservableObject {
             self.activity(message: L("Opening file…")) {
                 do {
                     if self.ads.awaitingPreviewConsent {
-                        // A deep link can interrupt startup consent. Retry only
-                        // after removing the preview dialog, on this user's tap.
                         await self.ads.consent(retry: true) {
                             here() && self.panel == nil && !self.shop.busy && self.ads.verifiedFreeUser
                         }
@@ -739,8 +721,6 @@ final class Desk: ObservableObject {
         }))
     }
 
-    // If resolution fails after the reward, retry the same file without charging a second ad.
-    // The grant lives only in this continuation and the single-item presentation.
     private func openRewardedPreview(_ entry: Entry, token: UUID, parent: Int64, current: @escaping () -> Bool) async {
         guard current(), panel == nil else { return }
         do {
@@ -827,8 +807,6 @@ final class Desk: ObservableObject {
         if media?.id == route.id, route.item.kind == .image { previewedImage = true }
     }
 
-    // A mixed playlist may recreate the video presenter several times. Carry real
-    // playing time across those transitions, but never schedule an ad between items.
     func videoClosed(_ route: MediaRoute, played: Duration) {
         if nextMedia != nil {
             previewPlayback += played
@@ -966,7 +944,6 @@ final class Desk: ObservableObject {
     ) {
         guard current() else { return }
         var choices: [Choice] = []
-        // Keep the user's requested action first whenever storage permits it.
         let canSave = plan.fits || plan.canCheckPrevious
         if canSave {
             let action = L(plan.canCheckPrevious ? "Check previous save" : "Continue and save")

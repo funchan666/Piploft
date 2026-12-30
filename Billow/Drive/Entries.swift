@@ -7,7 +7,7 @@ enum FileKind: String, Codable {
                         file: URL? = nil, preview: URL? = nil, videoHint: Bool = false) -> Self {
         let mediaType = mime?.lowercased().components(separatedBy: ";").first ?? ""
         if mediaType.hasPrefix("image/") { return .image }
-        if mediaType.hasPrefix("audio/") { return .document } // Keep the persisted file kind compatible with mixed queues. Audio has its own player.
+        if mediaType.hasPrefix("audio/") { return .document }
         if mediaType.hasPrefix("video/") || mediaType.contains("mpegurl") { return .video }
         let extensions: [String?] = [(name as NSString).pathExtension, file?.pathExtension]
         for ext in extensions.compactMap({ $0?.lowercased() }) where !ext.isEmpty {
@@ -40,7 +40,6 @@ struct Entry: Hashable, Codable, Identifiable {
     var created: Date?
     var stream: URL?
     var original: URL?
-    // Optional so older transfer and history records remain decodable.
     var alternateOriginals: [URL]?
     var preview: URL?
     var cover: URL?
@@ -56,7 +55,6 @@ struct Entry: Hashable, Codable, Identifiable {
     var canExportMedia: Bool { kind == .video || isAudio }
     var sort: String?
     var ancestors: [String] = []
-    // Link IDs are required for save resolution. Only folder names belong in breadcrumbs.
     var ancestorNames: [String]?
 
     private static func mediaDuration(_ raw: Any?) -> Double? {
@@ -93,7 +91,6 @@ struct Entry: Hashable, Codable, Identifiable {
         return (stream, original, others.isEmpty ? nil : others)
     }
 
-    // Download candidates come only from this refreshed node and its matching details.
     mutating func selectDownload(details: [Entry], excluding: Set<URL>) {
         let sources = [self] + details
         let streams = sources.compactMap(\.stream)
@@ -114,7 +111,6 @@ struct Entry: Hashable, Codable, Identifiable {
         stream = playlists.first { !excluding.contains($0) }
     }
 
-    // Discard rejected signed URLs before deciding whether the tree needs enrichment.
     mutating func reject(_ urls: Set<URL>) {
         if let stream, urls.contains(stream) { self.stream = nil }
         if let preview, urls.contains(preview) { self.preview = nil }
@@ -142,7 +138,6 @@ struct Entry: Hashable, Codable, Identifiable {
             let folder = Wire.bool(row["isFolder"]),
             let name = Wire.string(row["customName"]) ?? Wire.string(row["name"])
         else { throw Issue.invalid }
-        // Keep identity, parent and permissions on the tree row. Some responses nest only the media metadata.
         var info = row
         if !folder, let nested = row["netDiskInfo"] as? Object {
             for field in ["originUrl", "fileUrl", "m3u8Url", "previewUrl", "mimeType", "duration", "fileSize",
@@ -233,8 +228,6 @@ struct Entry: Hashable, Codable, Identifiable {
             id: UUID().uuidString, name: name, kind: .resolve(name),
             size: (try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init), created: Date())
     }
-    // Folder listings can identify a child by record ID and provide its media
-    // directly, without a separate short link. Never invent a link for saving.
     var canUnlockPreview: Bool {
         node == nil && kind != .folder &&
             (source != nil || virtual != nil || (id.hasPrefix("s:") && previewMedia != nil))
@@ -345,7 +338,6 @@ struct DriveReader {
         let rows = try raw.map { share ? try Entry.shared($0) : try Entry.cloud($0) }
         return Paged(rows: rows, total: total)
     }
-    // Pages are requested in small windows. Subsequent pages can finish in any order.
     func all(_ route: String, query: [String: String], share: Bool, received: (([Entry]) -> Void)? = nil) async throws
         -> [Entry]
     {
@@ -420,7 +412,6 @@ struct DriveReader {
         if !unresolved.isEmpty, let details = try? await self.details(for: unresolved) {
             for i in hits.indices {
                 guard let source = hits[i].source, let detail = details[source] else { continue }
-                // Enrich the hit without changing its identity or losing its original media URL.
                 var hit = hits[i]
                 hit.fillMissingMedia(from: detail)
                 hit.virtual = hit.virtual ?? detail.virtual

@@ -5,7 +5,6 @@ struct Measured {
     let entry: Entry
     let link: String
     let bytes: Int64
-    // If an existing copy disappears, its tree size cannot replace a fresh bind preview.
     let checkedAt: Date?
 }
 struct SavePlan: Identifiable {
@@ -25,7 +24,6 @@ struct SavePlan: Identifiable {
 struct BatchOutcome {
     var folderName: String?
     var saved: [String: Entry] = [:]
-    // Links confirmed by this batch whose nodes were absent before the write.
     var newlySaved: Set<String> = []
     var problems: [(String, String)] = []
 }
@@ -54,7 +52,6 @@ final class Drive: ObservableObject {
     private var scanJob: Task<Void, Never>?
     @Published private var confirmedMember: Bool?
     @Published private(set) var membershipExpiration: Date?
-    // The foreground expiry timer does not run during a background session wake.
     var member: Bool? {
         guard api.active else { return nil }
         if confirmedMember == true, (membershipExpiration ?? .distantPast) <= Date() { return nil }
@@ -132,7 +129,6 @@ final class Drive: ObservableObject {
             } catch {
                 if api.active && !Task.isCancelled && !(error is CancellationError) { scanError = error.userMessage }
             }
-            // Opening even one folder can materialize nodes on the server, including when the response was interrupted.
             if requested && api.active && version == revision {
                 invalidate()
                 do { _ = try await refreshInventory() } catch {
@@ -220,7 +216,6 @@ final class Drive: ObservableObject {
     }
     func isLocked(_ entry: Entry) -> Bool {
         guard let limit = capacity, let id = entry.node, let inventory else { return false }
-        // A complete inventory within the limit cannot have an over-quota suffix.
         if let used = inventory.used, used <= limit { return false }
         return (try? inventory.locked(id, limit: limit)) == true
     }
@@ -235,7 +230,6 @@ final class Drive: ObservableObject {
     }
     func grantReward(id: UUID, day: Int, bytes: Int64) throws -> Bool {
         guard api.active, api.session?.scope == disk.scope else { return false }
-        // A failed read leaves a provisional empty index. Restore it before checking today's claims.
         try loadIndexIfNeeded()
         guard day == Quota.day, canGrantReward(on: day, bytes: bytes),
             !index.rewards.contains(where: { $0.id == id }) else { return false }
@@ -251,12 +245,10 @@ final class Drive: ObservableObject {
             catch { return }
         }
         guard !Task.isCancelled, api.active, membershipExpiration == expiration else { return }
-        // Expiry can also mean an automatic renewal. Pause ads until the server responds.
         confirmedMember = nil
         _ = try? await rights(afterChange: true)
     }
     @discardableResult func rights(afterChange: Bool = false) async throws -> Bool {
-        // A read started before buySuccess may still contain the previous entitlement.
         if afterChange, let pending = rightsJob {
             _ = try? await pending.value
             try api.check()
@@ -270,8 +262,6 @@ final class Drive: ObservableObject {
             do {
                 raw = try await api.call(Settings.cloud("user/get"), query: ["userId": api.owner])
             } catch {
-                // A temporary outage is not a revocation. Keep only an unexpired,
-                // server-confirmed entitlement for this login and still fail the read.
                 let transient = error is URLError || ((error as? Rejection)?.httpStatus ?? 0) >= 500
                 keepEntitlement = transient && api.session?.scope == disk.scope && member == true
                 throw error
@@ -366,7 +356,6 @@ final class Drive: ObservableObject {
             var rows = try await reader.tree()
             try api.check()
             guard version == revision else { throw CancellationError() }
-            // The journal has a measured size for a write whose acknowledgement may have been lost.
             if !index.pending.isEmpty {
                 let bySource = Dictionary(grouping: rows.indices, by: { rows[$0].source })
                 for pending in index.pending {
@@ -405,7 +394,6 @@ final class Drive: ObservableObject {
         _ = try? await release()
         let (_, inventory) = try await (membership, contents)
         try api.check()
-        // A purchase, refund or expiry may have changed rights while the tree was loading.
         guard let member else { throw Issue("Your storage usage could not be confirmed.") }
         return (member, inventory)
     }
@@ -486,7 +474,6 @@ final class Drive: ObservableObject {
         if request.node == nil, let source = request.virtual,
             !snapshot.nodes.values.contains(where: { $0.source == source }), !request.ancestors.isEmpty
         {
-            // Opening a previously saved folder can materialize its children for the first time.
             var parents: [Entry] = []
             for code in request.ancestors {
                 let matches = snapshot.nodes.values.filter { $0.kind == .folder && $0.source == code }
@@ -516,14 +503,12 @@ final class Drive: ObservableObject {
         }
         if matches.isEmpty {
             if request.node != nil { throw Issue("This saved file is no longer available.") }
-            // This permission applies to preview only. Downloads and mutations require an owned node.
             let granted = rewardedID == request.id && request.canUnlockPreview
             guard !download, member == true || granted, request.kind != .folder else { return .saveFirst }
             var shared = request
             shared.reject(excluding)
             if shared.previewMedia == nil, let link = request.source ?? request.virtual,
                let detail = try await reader.fallback(link) {
-                // An explicit retry can reuse the same URL if the server confirms it again.
                 shared.fillMissingMedia(from: detail)
             }
             try api.check()
@@ -535,22 +520,17 @@ final class Drive: ObservableObject {
             shared.cover = shared.cover ?? request.cover
             return .media(shared, url)
         }
-        // Only owned nodes need a quota/lock check. An unsaved share does not
-        // consume storage, including a single preview earned with a rewarded ad.
         guard let total = capacity else { throw Issue("Your storage usage could not be confirmed.") }
         var permitted = false
         var detailError: Error?
         for var node in matches {
             guard let id = node.node, try !snapshot.locked(id, limit: total) else { continue }
-            // A just-registered upload may not have a media URL in the first tree response.
             if node.source == nil, node.original == nil, node.stream == nil, download || node.previewMedia == nil,
                let parent = node.parent,
                let latest = try await reader.tree(parent: parent).first(where: { $0.node == id }) {
                 node = latest
             }
             guard node.kind != .folder else { continue }
-            // The authenticated tree is authoritative. Do not replace a valid URL with
-            // an older search result, transfer record or public share detail.
             if download { node.selectDownload(details: [], excluding: excluding) }
             else { node.reject(excluding) }
             let missing = download ? node.original == nil && node.stream == nil : node.previewMedia == nil
@@ -568,7 +548,6 @@ final class Drive: ObservableObject {
                     detailError = error
                 }
             }
-            // Both previews and downloads may span an expiry, refund or inventory change.
             try api.check()
             guard api.session?.scope == disk.scope, revision == snapshotRevision,
                   let current = inventory, let latest = current.nodes[id], latest.kind != .folder,
@@ -628,7 +607,6 @@ final class Drive: ObservableObject {
             fits: enoughSpace, canCheckPrevious: canCheckPrevious)
     }
 
-    // A fully loaded folder containing only new files can be checked with one subtree preview.
     private func verifiedFolderSelection(_ entries: [Entry], folder: Entry?, existing: [String: [Entry]]) async throws -> [Measured]? {
         guard entries.count > 1, let folder, folder.kind == .folder, let parent = folder.virtual else { return nil }
         var links = Set<String>()

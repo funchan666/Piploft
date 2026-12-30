@@ -3,8 +3,6 @@ import Foundation
 import Photos
 import SwiftUI
 
-// Coordinate Files/iCloud reads away from the main actor. Each importer owns only
-// the temporary directory returned here, never the provider's original URL.
 enum FileImport {
     static func stage(_ original: URL, forUpload: Bool) async throws -> URL {
         try Task.checkCancellation()
@@ -41,8 +39,6 @@ enum FileImport {
     }
 }
 
-// Clearing transfer history does not delete an offline file. Keep just enough
-// identity to find that same copy again, without retaining a signed URL.
 struct DownloadOrigin: Codable, Equatable {
     let node: Int64
     let source: String?
@@ -84,7 +80,6 @@ struct Transfer: Codable, Identifiable {
     var packagePath: String?
     var streamFinished: Bool?
 
-    // Optional so queues written by earlier versions still decode.
     enum FollowUp: String, Codable { case refresh, playlist, resume, remoteStream }
     var login: UUID?
     var checkpoint: DownloadCheckpoint?
@@ -103,7 +98,6 @@ struct Transfer: Codable, Identifiable {
     }
     func acceptsFileSize(_ count: Int64) -> Bool {
         guard count > 0 else { return false }
-        // A transcoded stream need not have the original object's byte count.
         guard let size = source.size, size > 0, address != source.stream else { return true }
         return size == count
     }
@@ -120,7 +114,6 @@ private enum OfflineStream {
     private static var home: URL { URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true) }
 
     static func reference(to location: URL) -> String? {
-        // AVFoundation can return a Library path relative to the app container.
         let relative = location.relativePath
         if relative.hasPrefix("Library/"), !relative.split(separator: "/").contains("..") { return relative }
         guard location.isFileURL else { return nil }
@@ -130,7 +123,6 @@ private enum OfflineStream {
         if components.starts(with: base), components.count > base.count {
             return components.dropFirst(base.count).joined(separator: "/")
         }
-        // System-managed locations outside the app container must be reopened at the URL supplied.
         return url.path
     }
 
@@ -162,7 +154,6 @@ private enum TransferEvent {
 
 private final class TransferDelegate: NSObject, URLSessionDownloadDelegate, AVAssetDownloadDelegate, @unchecked Sendable
 {
-    // Both sessions deliver on the main serial delegate queue. Only HLS tasks use this map.
     private var earlyLocations: [Int: String] = [:]
     private var results: [UUID: TransferEvent] = [:]
     let directory: URL
@@ -176,11 +167,8 @@ private final class TransferDelegate: NSObject, URLSessionDownloadDelegate, AVAs
         self.transfer = transfer
         self.deliver = deliver
     }
-    // Serialize delivery with reconnect() on the main delegate queue. A staged file
-    // still awaiting its terminal callback is not an interrupted download.
     @MainActor func awaitingCompletion(_ id: UUID) -> Bool { results[id] != nil }
     @MainActor func bindPackage(_ task: AVAssetDownloadTask, to id: UUID) {
-        // AVFoundation may announce a location before we can set taskDescription.
         if let path = earlyLocations.removeValue(forKey: task.taskIdentifier) { deliver(.package(id, path)) }
     }
     private func post(_ event: TransferEvent) { MainActor.assumeIsolated { self.deliver(event) } }
@@ -198,8 +186,6 @@ private final class TransferDelegate: NSObject, URLSessionDownloadDelegate, AVAs
         } catch { results[id] = .failure(id, error.userMessage) }
     }
 
-    // The URLSession temporary file disappears as soon as this delegate callback returns.
-    // Stage only a complete response. Publish it after didCompleteWithError succeeds.
     private func stage(_ task: URLSessionDownloadTask, id: UUID, location: URL) throws -> TransferEvent {
         let incomplete = Issue("The download did not return a complete file.")
         guard let http = task.response as? HTTPURLResponse, let url = http.url, url.scheme?.lowercased() == "https"
@@ -210,7 +196,6 @@ private final class TransferDelegate: NSObject, URLSessionDownloadDelegate, AVAs
         guard let count = try location.resourceValues(forKeys: [.fileSizeKey]).fileSize else { throw incomplete }
         let response = try DownloadCheckpoint.validate(http, length: Int64(count), previous: row.checkpoint,
                                                        whole: row.whole != false)
-        // A middle slice is binary data; only sniff the beginning of a representation.
         if row.checkpoint == nil || http.statusCode == 200 {
             let handle = try FileHandle(forReadingFrom: location)
             defer { try? handle.close() }
@@ -319,7 +304,6 @@ final class BackgroundSessions: NSObject, UIApplicationDelegate {
 
 @MainActor
 final class DeviceLibrary: ObservableObject {
-    // URLSession identifiers must match tasks scheduled by earlier versions.
     private static let backgroundSessionPrefix = "Piploft."
     private static var attached: [String: DeviceLibrary] = [:]
     private(set) var drive: Drive
@@ -343,7 +327,6 @@ final class DeviceLibrary: ObservableObject {
     private var needsReconnect = false
     private var cleanedFragments = false
 
-    // All foreground transfers for this account share one budget, including HLS.
     private var metered: [UUID: URLSessionTask] = [:]
     private var previousBytes: [UUID: Int64] = [:]
     private var held: Set<UUID> = []
@@ -399,7 +382,6 @@ final class DeviceLibrary: ObservableObject {
         var bytes = 0.0
         for (id, task) in metered {
             let current = max(0, task.countOfBytesReceived)
-            // Never charge a foreground session for data received while the process was suspended.
             if let prior = previousBytes.updateValue(current, forKey: id) { bytes += Double(max(0, current - prior)) }
         }
         if bytes > 0 {
@@ -516,7 +498,6 @@ final class DeviceLibrary: ObservableObject {
         if let store = attached[credentials.scope] {
             if store.login == credentials.id { store.detach() }
         } else {
-            // A revoked account can still have tasks in the daemon before Desk exists.
             DeviceLibrary(drive: Drive(api: API(credentials))).detach()
         }
     }
@@ -529,8 +510,6 @@ final class DeviceLibrary: ObservableObject {
     }
 
     private func finishEvents(expired: Bool = false) {
-        // Never hold a system completion handler indefinitely for a network refresh.
-        // The durable follow-up can be picked up on the next foreground transition.
         let handingOffInBackground = !handoffs.isEmpty && UIApplication.shared.applicationState != .active
         if !expired, lease != .invalid, !appending.isEmpty || handingOffInBackground { return }
         if expired || (handoffs.isEmpty && appending.isEmpty) { endLease() }
@@ -582,8 +561,6 @@ final class DeviceLibrary: ObservableObject {
         var tasks = await filesSession.allTasks
         tasks.append(contentsOf: await hlsSession.allTasks)
         guard currentLogin else { return }
-        // A task can leave allTasks just before its terminal delegate callback.
-        // Give the main delegate queue a turn before treating it as lost.
         if !initialSync, book.transfers.contains(where: { row in
             row.state == .active && known.contains(row.attempt) &&
                 !tasks.contains { $0.taskDescription == row.attempt.uuidString }
@@ -602,7 +579,7 @@ final class DeviceLibrary: ObservableObject {
                   row.login == nil || row.login == login,
                   row.state == .active || row.state == .paused,
                   live.insert(id).inserted else { task.cancel(); continue }
-            guard known.contains(id) else { continue } // Started during allTasks.
+            guard known.contains(id) else { continue }
             if let stream = task as? AVAssetDownloadTask { sink.bindPackage(stream, to: id) }
             if row.state == .paused {
                 if task.state == .running { task.suspend() }
@@ -694,7 +671,6 @@ final class DeviceLibrary: ObservableObject {
               values.isRegularFile == true, let count = values.fileSize else { return false }
         return file.entry.size.map { $0 == Int64(count) } ?? true
     }
-    // Keep logical folders separate from opaque download paths and HLS package URLs.
     static var space: (total: Int64, free: Int64)? {
         let home = URL(fileURLWithPath: NSHomeDirectory())
         guard let values = try? home.resourceValues(forKeys: [.volumeTotalCapacityKey, .volumeAvailableCapacityForImportantUsageKey]),
@@ -796,7 +772,6 @@ final class DeviceLibrary: ObservableObject {
             self.error = error.userMessage
         }
         if let task = metered.removeValue(forKey: attempt) {
-            // A user pause takes ownership of any existing rate-limit suspension.
             if held.remove(attempt) == nil, task.state == .running { task.suspend() }
             previousBytes[attempt] = nil
             paused[attempt] = task
@@ -812,7 +787,6 @@ final class DeviceLibrary: ObservableObject {
         paused.removeValue(forKey: row.attempt)?.cancel()
         deliveries[row.attempt] = nil
         if let checkpoint = row.checkpoint { discard(checkpoint) }
-        // Only delete this attempt's unindexed staging file. Never remove a user file or a system asset.
         for name in Set([row.attempt.uuidString, row.filename]) where !book.files.contains(where: { $0.path == name }) {
             try? FileManager.default.removeItem(at: directory.appendingPathComponent(name))
         }
@@ -826,13 +800,10 @@ final class DeviceLibrary: ObservableObject {
     private func run(_ task: URLSessionTask, attempt: UUID) {
         meter(task, attempt: attempt)
         if deadline > .now, UIApplication.shared.applicationState == .active {
-            // New tasks start suspended. Only the budget timer or background transition resumes them.
             held.insert(attempt)
         } else { task.resume() }
     }
 
-    // Keep the batch with the account so navigation does not cancel it. Revalidate
-    // each attempt after the previous download may have yielded to user actions.
     func retryFailed(_ rows: [Transfer]) {
         guard currentLogin, !rows.isEmpty, retryBatch == nil else { return }
         retryingFailures = true
@@ -894,8 +865,6 @@ final class DeviceLibrary: ObservableObject {
                 }
                 return .active
             }
-            // On cold launch a suspended native task may not have been delivered yet.
-            // Let reconciliation own it instead of racing it with a second request.
             if row.login == nil || row.login == login, !initialSync || !waitingEvents.isEmpty {
                 var next = book
                 next.transfers[index].state = .active
@@ -934,8 +903,6 @@ final class DeviceLibrary: ObservableObject {
         let revision = drive.revision
         do { return try await drive.access(source, download: true, excluding: rejected) }
         catch {
-            // Registering a simultaneous upload invalidates the tree and cancels its old read.
-            // Retry the read once, including the ownership and capacity checks.
             try drive.api.check()
             guard currentLogin, drive.revision != revision else { throw error }
             return try await drive.access(source, download: true, excluding: rejected)
@@ -1020,7 +987,6 @@ final class DeviceLibrary: ObservableObject {
                                login: login, checkpoint: checkpoint, whole: whole, resumedPackage: package != nil,
                                restarted: followUp == .resume, requestedAt: Date(), plusUntil: drive.membershipExpiration,
                                rejected: rejected.isEmpty ? nil : rejected)
-            // A resume or signed URL refresh must keep the controls under the same finger.
             next.transfers.insert(row, at: position)
             task.taskDescription = attempt.uuidString
             try commit(next)
@@ -1037,8 +1003,6 @@ final class DeviceLibrary: ObservableObject {
         }
     }
 
-    // Once access has been checked, use the signed URL for subsequent slices even on a
-    // background-only wake. Replace the identifier on disk before releasing the task.
     private func nextPart(_ index: Int, checkpoint: DownloadCheckpoint?, whole: Bool, restarted: Bool = false) throws {
         var next = book
         var row = next.transfers[index]
@@ -1051,8 +1015,6 @@ final class DeviceLibrary: ObservableObject {
         var earliest = now
         if UIApplication.shared.applicationState != .active, row.state == .active,
            (row.plusUntil ?? .distantPast) <= now, let checkpoint, !restarted {
-            // In the background there is no reliable timer. Give the daemon a
-            // shared earliest start for the next slice, never leave it suspended.
             let bytes = checkpoint.offset - (previous?.offset ?? 0)
             let prior = max(row.requestedAt ?? now, next.nextBackgroundPart ?? .distantPast)
             let due = prior.addingTimeInterval(Double(bytes) / Double(TransferLimits.freeDownloadRate))
@@ -1091,15 +1053,11 @@ final class DeviceLibrary: ObservableObject {
             return hlsSession.makeAssetDownloadTask(
                 downloadConfiguration: AVAssetDownloadConfiguration(asset: asset, title: title))
         }
-        // On iOS 17 use the single-asset API paired with didFinishDownloadingTo.
         guard let task = hlsSession.makeAssetDownloadTask(asset: asset, assetTitle: title, assetArtworkData: nil, options: nil)
         else { throw Issue("This stream is unavailable for offline viewing.") }
         return task
     }
     private func resumeFollowUp(_ row: Transfer, playlist: URL? = nil) {
-        // A background-only store has no account renewal callback. Leave its pending
-        // handoff on disk until the signed-in workspace reconnects. Only the immediate
-        // handoff may use the redirect URL. A restored task must resolve it afresh.
         guard currentLogin, row.state == .active, drive.api.renew != nil, let action = row.followUp,
               preparing.insert(row.attempt).inserted else { return }
         handoffs.insert(row.attempt)
@@ -1139,8 +1097,6 @@ final class DeviceLibrary: ObservableObject {
                     return
                 }
                 if point.offset == point.total {
-                    // Move before updating the index. Relaunch can recover the complete staging
-                    // file under the old attempt if the process exits between these operations.
                     let file = point.location(in: directory)
                     guard let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize,
                           Int64(size) == point.total else { throw Issue.invalid }
@@ -1223,8 +1179,6 @@ final class DeviceLibrary: ObservableObject {
             guard !preparing.contains(id) else { return }
             if !cancelled, row.restarted != true, row.fraction == nil, row.login == login,
                row.checkpoint?.usable(in: directory) != false {
-                // A background session can wait for connectivity without the UI polling.
-                // Retry the same range once, never using an uncommitted byte counter.
                 do {
                     try nextPart(i, checkpoint: row.checkpoint, whole: row.whole != false, restarted: true)
                 } catch { fail(i, error.userMessage); persist() }
@@ -1274,8 +1228,6 @@ final class DeviceLibrary: ObservableObject {
         book.transfers[index].retryWhenConnected = retryWhenConnected
     }
 
-    // Both normal completion and recovery after a relaunch use this path. Only publish
-    // a completed row and its offline file together, after the atomic index write.
     private func recover(_ index: Int) -> Bool {
         let row = book.transfers[index]
         let origin = row.source

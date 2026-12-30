@@ -32,8 +32,6 @@ struct UploadJob: Codable, Identifiable {
         if checkpoint.multipartID == nil { return bytes }
         return min(bytes, Int64(checkpoint.tags.count) * Int64(TransferLimits.partSize))
     }
-    // Before registration there is no drive entry. A user-initiated retry may ask
-    // for a fresh session, without replaying a previous merge/confirmation POST.
     var canRestart: Bool {
         state == .uncertain && receipt == nil && (pending == .merge || pending == .confirm)
     }
@@ -41,12 +39,9 @@ struct UploadJob: Codable, Identifiable {
         state == .failed || state == .uncertain || (state == .syncing && problem != nil)
     }
 
-    // Older journals also marked insufficient cloud space as a file-size restriction.
-    // Recheck the current policy so that freeing space or changing plans lets the user retry.
     func needsUpgrade(plus: Bool, quota: Quota) -> Bool {
         restricted && !TransferLimits(plus: plus, quota: quota).allowsUpload(size: bytes)
     }
-    // Batch retry never restarts a paused transfer or replays an unconfirmed write.
     func canRetryInBatch(plus: Bool, quota: Quota) -> Bool {
         guard pending == nil, attempt == nil, !needsUpgrade(plus: plus, quota: quota) else { return false }
         return state == .failed || (state == .syncing && receipt != nil && problem != nil)
@@ -61,7 +56,6 @@ struct UploadJob: Codable, Identifiable {
     }
 }
 
-/// The data files and journal live together under the account root, outside the UI's temporary directory.
 @MainActor
 final class UploadQueue: ObservableObject {
     private struct Receipt: Codable {
@@ -94,7 +88,6 @@ final class UploadQueue: ObservableObject {
     private var connecting = false
     struct Batch {
         let added: Int
-        // A matching, previously queued job may also be in jobs. Count its bytes only once.
         let addedBytes: Int64
         let duplicates: Int
         let jobs: Set<UUID>
@@ -143,12 +136,9 @@ final class UploadQueue: ObservableObject {
               !revoked(saved) else { return false }
         let queue: UploadQueue
         if let existing = attached[saved.scope] {
-            // A late daemon event must never replace a newer foreground login.
             guard existing.login == saved.id, !existing.stopped else { return false }
             queue = existing
         } else {
-            // A background wakeup can acknowledge and continue signed parts. Only Identity's
-            // restored client may refresh credentials, register a file or edit the drive index.
             queue = attach(to: Drive(api: API(saved)))
         }
         queue.awaitingEvents = !queue.eventsFinished
@@ -163,7 +153,6 @@ final class UploadQueue: ObservableObject {
         if let queue = attached[credentials.scope], queue.login == credentials.id {
             queue.stop()
         } else {
-            // A revoked login may have an outstanding daemon task before Desk exists.
             UploadSession(identifier: identifier(credentials)).close()
         }
     }
@@ -187,8 +176,6 @@ final class UploadQueue: ObservableObject {
             var values = URLResourceValues()
             values.isExcludedFromBackup = true
             try location.setResourceValues(values)
-            // fileExists also returns false when protected storage is inaccessible.
-            // Never replace a temporarily unreadable journal with an empty one.
             var saved: Journal
             do { saved = try JSONDecoder().decode(Journal.self, from: Data(contentsOf: index)) }
             catch let failure as CocoaError where failure.code == .fileReadNoSuchFile {
@@ -222,12 +209,8 @@ final class UploadQueue: ObservableObject {
                 saved.jobs[i] = job
             }
             saved.login = login
-            // Decoding and committing are separate. Even on a full volume the
-            // delegate needs the restored nonces to accept this batch's ETags.
             loaded = true
             guard record(saved) else { return }
-            // A crash may leave a staged selection before journal commit or a registered
-            // payload after commit. Only remove UUID directories owned by this store.
             let retained = Set(jobs.filter { $0.receipt == nil }.map(\.id))
             for url in (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? [] {
                 if let id = UUID(uuidString: url.lastPathComponent), !retained.contains(id) {
@@ -259,9 +242,6 @@ final class UploadQueue: ObservableObject {
         try save(next)
     }
 
-    // A remote success cannot be rolled back by a local disk error. Preserve the
-    // acknowledgement in memory and block further work until it can be journaled.
-    // On a crash, the durable pending marker still prevents replaying a POST.
     private func record(_ next: Journal) -> Bool {
         guard !stopped else { return false }
         do { try save(next); return true }
@@ -307,8 +287,6 @@ final class UploadQueue: ObservableObject {
         connecting = true
         Task {
             var tasks = await transport.reconnect()
-            // On a normal launch the last task can leave allTasks while its
-            // completion is already queued on the main delegate queue.
             if !stopped, !awaitingEvents, journal.jobs.contains(where: { job in
                 guard let key = job.attempt?.key else { return false }
                 return !tasks.contains(where: { $0.taskDescription == key && $0.state != .completed })
@@ -319,8 +297,6 @@ final class UploadQueue: ObservableObject {
             guard !stopped else { return }
             connecting = false
             guard loaded else { finishEventsIfDrained(); return }
-            // allTasks can be empty while completion events (and ETags) are still
-            // being delivered. Drain the wakeup batch before replacing an attempt.
             guard !awaitingEvents else { return }
             var next = journal
             var adopted: URLSessionUploadTask?
@@ -336,15 +312,11 @@ final class UploadQueue: ObservableObject {
                     task.cancel()
                     continue
                 }
-                // Do not resume an interrupted PUT after relaunch. Its ETag may
-                // still be in flight even though the requested state is paused.
                 if next.jobs[i].state == .paused || attempt.pauseRequested == true {
                     pausedPartSize = next.jobs[i].nextPartBytes
                 } else { next.jobs[i].state = .uploading }
                 adopted = upload
             }
-            // After a force quit the daemon may have discarded the task. Only its
-            // unacknowledged part is eligible to be sent again, with the same uploadId.
             for i in next.jobs.indices where next.jobs[i].attempt?.key != adopted?.taskDescription {
                 next.jobs[i].attempt = nil
             }
@@ -362,8 +334,6 @@ final class UploadQueue: ObservableObject {
     func foreground() {
         guard !stopped else { return }
         waitingForForeground = false
-        // The daemon may have failed while the same process was suspended.
-        // Retry only a transient, unacknowledged transfer, never a pending write.
         var next = journal
         var changed = false
         for i in next.jobs.indices {
@@ -414,8 +384,6 @@ final class UploadQueue: ObservableObject {
         BackgroundSessions.finish(transport.identifier)
     }
 
-    // Nothing is published until every selected copy is durable. A second tap, a
-    // repeated picker result or a previous successful upload must not start another job.
     func enqueue(_ files: [UploadSelection], parent: Int64) async throws -> Batch {
         try check()
         guard parent >= 0 else { throw UploadFailure.invalidFile }
@@ -445,7 +413,6 @@ final class UploadQueue: ObservableObject {
         if token != .invalid { UIApplication.shared.endBackgroundTask(token) }
     }
 
-    // A name and a size alone cannot identify a previously registered file.
     private func registeredNode(for job: UploadJob, in inventory: Inventory) -> Entry? {
         guard let name = Wire.string(job.name) else { return nil }
         for receipt in journal.receipts where receipt.digest == job.payload.digest {
@@ -484,7 +451,6 @@ final class UploadQueue: ObservableObject {
         var required: Int64 = 0
         for job in staged {
             guard let name = Wire.string(job.name) else { throw UploadFailure.invalidFile }
-            // Return the exact matches. The screen cannot identify a batch from names and sizes.
             if let duplicate = next.jobs.first(where: {
                 $0.parent == parent && Wire.string($0.name) == name && $0.payload.digest == job.payload.digest && $0.state != .complete
             }) {
@@ -516,19 +482,13 @@ final class UploadQueue: ObservableObject {
               job.pending == nil, job.receipt == nil else { return }
         var next = journal
         next.jobs[i].state = .paused
-        // Pause is the requested state. The attempt still owns any ETag that
-        // arrived just before the cancellation reached URLSession.
         next.jobs[i].attempt?.pauseRequested = true
-        // Preserve the displayed bytes while an already sent part waits for its receipt.
-        // Only checkpoint.tags can advance the durable cursor.
         if job.attempt == nil || job.sent < job.acknowledged + job.nextPartBytes {
             next.jobs[i].sent = job.acknowledged
         }
         next.jobs[i].retryOnLaunch = false
         do { try save(next) }
         catch {
-            // A failed write must not leave a transfer running against the user's
-            // explicit pause. Keep the error visible until the pause is durable.
             journal = next
             jobs = next.jobs
         }
@@ -594,13 +554,10 @@ final class UploadQueue: ObservableObject {
         guard loaded else { return }
         var next = journal
         next.jobs.removeAll { $0.state == .complete && ids.contains($0.id) }
-        // Keep minimal digest-to-node receipts so clearing visible history cannot cause a duplicate.
         do { try save(next); start() } catch { return }
     }
 
     private func pump() {
-        // A new worker has its own assertion. Return this batch's completion
-        // on the same main-actor turn, before the worker can await network I/O.
         defer { finishEventsIfDrained() }
         guard loaded, ready, error == nil, !stopped, !awaitingEvents, !waitingForForeground, transport.active == nil, worker == nil,
               drive.api.active, let job = journal.jobs.first(where: { row in
@@ -637,7 +594,6 @@ final class UploadQueue: ObservableObject {
                 do {
                     try update(job.id) { row in
                         if row.pending == .merge, (error as? UploadFailure) == .multipartExpired {
-                            // No file was registered. An explicit Retry can safely start over.
                             row.pending = nil
                             row.checkpoint = nil
                             row.state = .failed
@@ -662,8 +618,6 @@ final class UploadQueue: ObservableObject {
                         }
                     }
                 } catch {
-                    // The last durable state still wins if the process dies. Restore a usable
-                    // in-memory state and require a successful journal write before restarting.
                     if let i = journal.jobs.firstIndex(where: { $0.id == job.id }) {
                         if journal.jobs[i].pending != nil { journal.jobs[i].uncertain() }
                         else {
@@ -692,8 +646,6 @@ final class UploadQueue: ObservableObject {
             throw Issue("Your storage usage could not be confirmed.")
         }
         try inventory.destination(job.parent, limit: capacity)
-        // A prior upload may have moved here while this job was paused or queued.
-        // Recheck the receipt before starting and again under the registration lock.
         if let node = registeredNode(for: job, in: inventory), let id = node.node {
             let stamp = SaveStamp(node: id, name: node.name, date: node.created ?? Date(), bytes: job.bytes)
             try update(job.id) {
@@ -714,8 +666,6 @@ final class UploadQueue: ObservableObject {
 
     private func waitForBudget(rate: Int?) async throws {
         guard rate != nil, let due = journal.nextPart else { return }
-        // Delay the next foreground handoff *before* asking for expiring URLs.
-        // In the background the daemon enforces earliestBeginDate instead.
         while drive.member != true, UIApplication.shared.applicationState == .active, due.timeIntervalSinceNow > 0 {
             try await Task.sleep(for: .seconds(min(0.5, max(0, due.timeIntervalSinceNow))))
         }
@@ -731,8 +681,6 @@ final class UploadQueue: ObservableObject {
         if let saved = job.checkpoint {
             checkpoint = saved
             if authorized, signed?.id != id, saved.multipartID != nil, saved.tags.count < job.count {
-                // The first part after restoration or a manual resume rechecks the
-                // destination and current account policy before requesting new URLs.
                 guard let limits = try await preflight(job) else { return }
                 rate = limits.rate
             } else if authorized, let member = drive.member {
@@ -767,8 +715,6 @@ final class UploadQueue: ObservableObject {
                 try limits.checkUpload(size: job.bytes)
                 rate = limits.rate
             } else if rate == nil, (job.plusUntil ?? .distantPast) <= Date() {
-                // Keep the multipart session until an authenticated refresh can
-                // confirm a renewal or supply the current free-tier limits.
                 waitingForForeground = true
                 try update(id) { $0.state = .queued }
                 return
@@ -812,8 +758,6 @@ final class UploadQueue: ObservableObject {
             guard recordCheckpoint(checkpoint, for: id, rate: rate) else { return }
         }
 
-        // The drive write lock covers only the final quota check and registration, never
-        // the potentially long transfer. Persist intent before the non-idempotent POST.
         while drive.writing { try await Task.sleep(for: .milliseconds(200)); try check() }
         try await drive.exclusiveWrite {
             guard try await preflight(job) != nil else { return }
@@ -848,7 +792,6 @@ final class UploadQueue: ObservableObject {
         try check()
         guard let node = snapshot.nodes[receipt.node], let parent = node.parent, node.kind != .folder,
               node.size == nil || node.size == job.bytes else { throw Issue.invalid }
-        // The user may have moved the file between registration and index synchronization.
         try update(job.id) { $0.parent = parent; $0.state = .complete; $0.problem = nil }
     }
 
@@ -870,8 +813,6 @@ final class UploadQueue: ObservableObject {
     }
 
     func received(key: String, response: HTTPURLResponse?, failure: Error?) {
-        // The exact nonce is consumed once. A late callback cannot acknowledge
-        // another attempt for the same part or override a subsequent user action.
         defer { pump() }
         guard !stopped, loaded, let i = journal.jobs.firstIndex(where: { $0.attempt?.key == key }),
               let attempt = journal.jobs[i].attempt, let checkpoint = journal.jobs[i].checkpoint,
@@ -887,7 +828,6 @@ final class UploadQueue: ObservableObject {
         row.sent = row.acknowledged
         let status = response?.statusCode ?? 0
         let cancelled = (failure as? URLError)?.code == .cancelled
-        // Cancellation can race a successful storage reply, including on a system shutdown.
         if failure == nil || cancelled,
            (200..<300).contains(status), response?.url?.scheme?.lowercased() == "https",
            let tag = CloudUploadStorage.partTag(response) {
@@ -898,26 +838,21 @@ final class UploadQueue: ObservableObject {
             row.retriedCancellation = false
             next.nextPart = row.rate.map { attempt.start.addingTimeInterval(Double(partBytes) / Double($0)) }
         } else if interrupted {
-            // Remain paused unless Resume was explicitly requested while cancelling.
             if signed?.id == row.id { signed = nil }
             if status == 404 || status == 410 {
                 row.checkpoint = nil
                 row.sent = 0
             }
         } else if [401, 403].contains(status), !row.renewedPart {
-            // Re-sign the same part once. Never advance the cursor without a storage ETag.
             signed = nil
             row.renewedPart = true
         } else if status == 0, cancelled, row.retriedCancellation != true {
-            // A system cancellation during force-quit leaves this part unacknowledged.
             row.retriedCancellation = true
             signed = nil
         } else {
             signed = nil
             row.state = .failed
             if status == 404 || status == 410 {
-                // This remote multipart session no longer exists. Only an explicit retry
-                // can initialize a new one. No merge or registration has been submitted.
                 row.checkpoint = nil
                 row.sent = 0
             }
@@ -928,8 +863,6 @@ final class UploadQueue: ObservableObject {
         _ = record(next)
     }
 
-    // This short assertion covers control requests and the handoff to the background
-    // daemon. It is released as soon as a file task has been scheduled.
     private func beginLease() {
         guard lease == .invalid else { return }
         lease = UIApplication.shared.beginBackgroundTask(withName: "Billow upload handoff") { [weak self] in

@@ -1,7 +1,5 @@
 import Foundation
 
-/// Only bytes already written and synchronized to our own file are resumable.
-/// The display counter and URLSession's temporary path are never used as an offset.
 struct DownloadCheckpoint: Codable, Sendable {
     let file: UUID
     let offset: Int64
@@ -20,7 +18,6 @@ struct DownloadCheckpoint: Codable, Sendable {
         guard offset > 0, offset < total, !validator.isEmpty,
               let values = try? location(in: directory).resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey]),
               values.isRegularFile == true, let length = values.fileSize else { return false }
-        // An interrupted append can have an uncommitted tail. The writer truncates it.
         return Int64(length) >= offset
     }
 
@@ -36,22 +33,18 @@ struct DownloadCheckpoint: Codable, Sendable {
     }
 
     private static func upperBound(start: Int64, total: Int64) -> Int64 {
-        // Start with a small probe. Larger subsequent requests reduce background wakeups.
         let length: Int64 = start == 0 ? 512 * 1024 : 8 * 1024 * 1024
         return start + min(total - start, length) - 1
     }
 
     private static func version(_ response: HTTPURLResponse) -> String? {
         if let tag = response.value(forHTTPHeaderField: "ETag")?.trimmingCharacters(in: .whitespaces) {
-            // If-Range accepts a single strong entity tag. Repeated ETag headers
-            // can arrive joined by commas, which must not identify a version.
             guard tag.count > 2, tag.first == "\"", tag.last == "\"",
                   tag.utf8.dropFirst().dropLast().allSatisfy({
                       $0 == 0x21 || (0x23...0x7e).contains($0) || $0 >= 0x80
                   }) else { return nil }
             return tag
         }
-        // If-Range requires a strong validator. Be conservative for one-second HTTP dates.
         guard let modified = response.value(forHTTPHeaderField: "Last-Modified"),
               let date = response.value(forHTTPHeaderField: "Date") else { return nil }
         let format = DateFormatter()
@@ -78,8 +71,6 @@ struct DownloadCheckpoint: Codable, Sendable {
         if identity, let header = http.value(forHTTPHeaderField: "Content-Length"),
            Int64(header.trimmingCharacters(in: .whitespaces)) != length { throw invalid }
         if http.statusCode == 200 {
-            // A server may ignore Range or return a new representation after If-Range.
-            // Never append a 200 response, even when it has the same length as the old file.
             guard range == nil else { throw invalid }
             return .complete
         }
@@ -91,8 +82,6 @@ struct DownloadCheckpoint: Codable, Sendable {
         guard start >= 0, start < total, length <= total - start,
               fields[0] == "bytes \(start)-\(start + length - 1)" else { throw invalid }
         if start == 0, length == total { return .complete }
-        // Some CDNs cap ranges below the requested end. Only accept the exact
-        // contiguous span declared by Content-Range and actually present on disk.
         guard !whole, start + length - 1 <= upperBound(start: start, total: total) else { throw invalid }
         guard let validator = version(http) else { return .requestWhole }
         if let previous, previous.validator != validator { return .requestWhole }
@@ -100,7 +89,6 @@ struct DownloadCheckpoint: Codable, Sendable {
     }
 }
 
-/// The delegate moves a validated slice synchronously. File I/O runs off the main queue.
 struct DownloadSlice: Sendable {
     let staged: URL
     let previous: Int64

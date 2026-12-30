@@ -71,7 +71,6 @@ final class Playback: ObservableObject {
     private var hide: Task<Void, Never>?
     private var resumeTask: Task<Void, Never>?
     private var didSeek = false, started = false, sought = false
-    // Measure actual playing time rather than playhead position (seeks, resume and buffering).
     private var playingSince: ContinuousClock.Instant?
     private(set) var played: Duration = .zero
     private func markPlaying(_ active: Bool) {
@@ -125,7 +124,6 @@ final class Playback: ObservableObject {
             [weak self] _ in
             Task { @MainActor in self?.checkpoint() }
         }
-        // A stream can fail after the item became ready without another status transition.
         failedToFinish = NotificationCenter.default.addObserver(
             forName: .AVPlayerItemFailedToPlayToEndTime, object: item, queue: .main
         ) { [weak self] _ in
@@ -225,7 +223,6 @@ final class Playback: ObservableObject {
         let seconds = player.currentTime().seconds
         guard seconds.isFinite else { return }
         if let endedAt, seconds < endedAt - 0.1 { self.endedAt = nil }
-        // Some streams can play from the start but cannot seek to the saved position.
         if let unrestoredPosition, endedAt == nil, seconds + 0.25 < unrestoredPosition { return }
         unrestoredPosition = nil
         drive.checkpoint(
@@ -266,7 +263,6 @@ final class Playback: ObservableObject {
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 }
-// A directionally constrained gesture leaves native scrubbers, document scrolling and zoom intact.
 @MainActor
 private final class FileSwipe: NSObject, UIGestureRecognizerDelegate {
     let vertical: Bool
@@ -308,7 +304,6 @@ private final class FileSwipe: NSObject, UIGestureRecognizerDelegate {
         shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool { !vertical }
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                            shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer) -> Bool {
-        // In a video queue a downward page gesture must win over interactive dismissal.
         vertical && otherGestureRecognizer is UIPanGestureRecognizer
     }
     @objc private func finish(_ pan: UIPanGestureRecognizer) {
@@ -322,8 +317,6 @@ private final class FileSwipe: NSObject, UIGestureRecognizerDelegate {
     }
 }
 
-// Quick Look can render in another process and never deliver pans to its host.
-// Keep local touch handling for still-image queues, not animated or large originals.
 private struct PhotoPage: UIViewRepresentable {
     let image: UIImage
     let step: (Int) -> Void
@@ -685,14 +678,12 @@ private struct AudioPreview: View {
     }
 }
 
-// AVKit owns the fullscreen movie controls.
 struct MoviePresentation: UIViewControllerRepresentable {
     let route: MediaRoute
     let desk: Desk
 
     func makeUIViewController(context: Context) -> MoviePresenter { MoviePresenter(route: route, desk: desk) }
     func updateUIViewController(_ presenter: MoviePresenter, context: Context) {
-        // Stopping the old player checkpoints watch history, which publishes a SwiftUI update.
         Task { @MainActor [weak presenter] in
             guard desk.media?.id == route.id else { return }
             presenter?.replace(with: route)
@@ -779,7 +770,6 @@ final class MoviePresenter: UIViewController, @preconcurrency AVPlayerViewContro
         guard let view = accessoryHost?.view else { return }
         let safe = movie.view.safeAreaLayoutGuide
         NSLayoutConstraint.deactivate(anchorConstraints)
-        // Reserve AVKit's own top row (close, PiP, AirPlay and volume).
         anchorConstraints = failed ? [
             view.centerXAnchor.constraint(equalTo: safe.centerXAnchor),
             view.centerYAnchor.constraint(equalTo: safe.centerYAnchor)
@@ -787,8 +777,6 @@ final class MoviePresenter: UIViewController, @preconcurrency AVPlayerViewContro
             view.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -12),
             view.topAnchor.constraint(equalTo: safe.topAnchor, constant: 60)
         ]
-        // Keep a long queue scrollable on the trailing side of a landscape
-        // player or above the transport controls in portrait.
         if !failed {
             let compact = movie.traitCollection.verticalSizeClass == .compact
             let clearance = compact
@@ -964,8 +952,6 @@ private struct MovieAccessories: View {
         .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: visible)
         .task(id: route.id) {
             do { try await Task.sleep(for: .seconds(2)) } catch { return }
-            // Let the hosting controller measure the shorter toolbar immediately.
-            // Animating its bounds clips the hint as the trailing edge moves.
             showHint = false
         }
     }

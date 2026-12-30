@@ -14,13 +14,10 @@ struct UploadPayload: Codable, Sendable {
     private let directoryID: UUID
     private let manifestDigest: Data
 
-    // One SHA256 per part. Keep this table out of the job's progress writes.
     private static let hashBytes = SHA256.Digest.byteCount
     private let cachedManifest = OSAllocatedUnfairLock(initialState: Optional<Data>.none)
     private enum CodingKeys: String, CodingKey { case md5, digest, bytes, directoryID, manifestDigest }
 
-    // A restored job can take the instant-upload path without opening any parts.
-    // Check the identity and digest fields before trusting a persisted checkpoint.
     func matches(_ job: UUID, bytes: Int64) -> Bool {
         directoryID == job && self.bytes == bytes && manifestDigest.count == Self.hashBytes
             && md5.utf8.count == 32 && md5.allSatisfy(\.isHexDigit)
@@ -43,7 +40,6 @@ struct UploadPayload: Codable, Sendable {
             let input = try FileHandle(forReadingFrom: file.url)
             defer { try? input.close() }
 
-            // Only remove a directory we created ourselves. The caller owns the selected file.
             try fm.createDirectory(at: directory, withIntermediateDirectories: false,
                                    attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
             do {

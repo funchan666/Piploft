@@ -712,7 +712,6 @@ function phone(id){
 
 
 {
-  // Files, local library, and transfer screens share the same sample set.
   const clip = ['Blue Hour.mp4', '850 MB', 'video'];
   const notes = ['Field notes.pdf', '3.2 MB', 'document'];
   const shot = ['Coast.jpg', '4.6 MB', 'image'];
@@ -786,7 +785,6 @@ function phone(id){
   add('favorites-empty','files','暂无收藏','提示用户如何收藏文件，并提供返回全部文件的入口。',cloudHead(true)+empty('FavoritesEmpty','No favorites yet','Mark a file as a favorite to find it here.','Show all files','local'),'files');
 
 
-  // Upload handoff and receipts.
   const pick = (glyph,label) => go('upload-selected',`<span class="blue">${icon(glyph,26)}</span>${label}`,'bq-choice');
   const uploadHead = (free = false) => head('Upload files') + `<div class="card">
     <div class="between"><div class="tight"><span class="small">Destination</span><button class="title blue" data-go="upload-folder">My drive ›</button><span class="small">Available · ${free?'8 GB':'8 TB'}</span></div>${art('UploadPaper',108)}</div>
@@ -817,7 +815,6 @@ function phone(id){
   add('upload-limit','transfer','普通用户上传限制','单文件大小、可用空间与速度为示例，实际以账号配置为准。',uploadHead(true)+
     `<div class="tight"><span class="red">850 MB exceeds the 100 MB free limit.</span><div>${link('See Plus plans','plans')}</div></div><div class="list">${selectedRow(clip,true)}</div>`+submit(1,clip[1],true));
 
-  // Queue, review, completion and transfer history.
   const transferHead = (queue, done, active=0, reviewing=false) => shelf('Transfers') + seg([
     [queue?(reviewing?'Needs review · ':'Queue · ')+queue:'Queue',queue?'transfer':done?'transfer-success':'transfer-empty'],
     [done?'Completed · '+done:'Completed',done?'completed':'completed-empty']

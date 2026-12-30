@@ -2,7 +2,6 @@ import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 
-// Only temporary copies owned by this screen are removed. The originals stay in Files or Photos.
 private final class UploadItem: Identifiable {
     let id = UUID()
     let url: URL
@@ -26,7 +25,7 @@ private final class UploadItem: Identifiable {
         do {
             try FileManager.default.removeItem(at: url.deletingLastPathComponent())
             released = true
-        } catch { /* Retry cleanup on deinit. */ }
+        } catch {}
     }
     deinit { releaseCopy() }
 }
@@ -69,8 +68,6 @@ struct UploadScreen: View {
 
     var body: some View {
         GeometryReader { geometry in
-            // A long selection keeps its action within reach. On a short viewport
-            // or at large text sizes let the controls scroll with the list.
             let pinned = geometry.size.height >= 540 && verticalSize != .compact && type < .xxLarge
             VStack(spacing: 0) {
                 ScrollViewReader { scroll in
@@ -205,7 +202,6 @@ struct UploadScreen: View {
         .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity).padding(.vertical, 12)
         if archived {
-            // Clearing history leaves the cloud files and their deduplication receipts intact.
             Button(L("Show in folder"), action: showDestination).buttonStyle(BillowButton(primary: true))
         } else {
             Button(L("View transfers"), action: showTransfers).buttonStyle(BillowButton(primary: true))
@@ -386,8 +382,6 @@ struct UploadScreen: View {
             let cancel = TextAction(L("Cancel"), color: .ember) { operation?.cancel() }
                 .frame(maxWidth: .infinity)
             VStack(spacing: 8) {
-                // A second tap at the submit position must not land on Cancel
-                // when the pinned bar grows upward during handoff.
                 if busy && submitting && pinned { cancel }
                 if busy && !submitting {
                     let count = importingCount > 1
@@ -496,7 +490,6 @@ struct UploadScreen: View {
                 if submit, !Task.isCancelled, drive.api.active { problem = L("Upload failed. Try again.") }
             } catch let limit as TransferRestriction {
                 restriction = limit
-                // Size and plan restrictions already have one explanation at the source.
                 if limit == .space { problem = L("There is not enough cloud space.") }
                 else if !needsPlus { problem = L("Upload limit reached.") }
             } catch { if !Task.isCancelled { problem = error.userMessage } }
@@ -508,7 +501,6 @@ struct UploadScreen: View {
         guard Settings.value("uploadHost") != nil else { throw Issue("Cloud upload is currently unavailable.") }
         let selection = items.map { UploadSelection(url: $0.url, bytes: $0.bytes) }
         receipt = try await uploads.enqueue(selection, parent: target)
-        // The queue owns its copies now. A rejected handoff leaves all staged files available to retry.
         for item in items { item.releaseCopy() }
         items.removeAll()
     }

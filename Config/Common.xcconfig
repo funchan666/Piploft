@@ -1,11 +1,8 @@
-// Values here are public client configuration. Never put OAuth secrets in the app.
 BILLOW_HOST = 6o368gc9.billow.uno
-// Host only. The upload client supplies the HTTPS scheme.
 BILLOW_UPLOAD_HOST = apuroodo.billow.uno
 BILLOW_CLOUD_PREFIX = /app-api/billow
 BILLOW_NAME = $(PRODUCT_NAME)
 BILLOW_FORCE_SANDBOX_RECEIPTS = NO
-// The target can override its bundle ID for testing. Send that same ID to Billow.
 BILLOW_BASE_PACKAGE = io.silverquay.billowdrives
 PRODUCT_BUNDLE_IDENTIFIER = $(BILLOW_BASE_PACKAGE)
 BILLOW_PACKAGE = $(PRODUCT_BUNDLE_IDENTIFIER)
@@ -13,7 +10,6 @@ BILLOW_SHARE_SCHEME = billow
 BILLOW_GOOGLE_IOS = 422025544834-cflnomblm2nlc76gmce19djl0g742no0.apps.googleusercontent.com
 BILLOW_GOOGLE_WEB =
 BILLOW_GOOGLE_CALLBACK = com.googleusercontent.apps.422025544834-cflnomblm2nlc76gmce19djl0g742no0
-// StoreKit supplies localized prices. The order service expects a USD amount in cents.
 BILLOW_MONTH_ID = billowdrive.plus.monthly
 BILLOW_YEAR_ID = billowdrive.plus.yearly
 BILLOW_MONTH_PRICE = 9.99
@@ -25,7 +21,6 @@ BILLOW_TERMS = $(BILLOW_WEBSITE)/terms-of-service/
 BILLOW_PRIVACY = $(BILLOW_WEBSITE)/privacy-policy/
 BILLOW_WEBSITE = https:/$()/www.billow.uno
 BILLOW_AD_REPORT_EMAIL = caleb@owenmeeks.pics
-// Live AdMob app. The server supplies the placement IDs.
 BILLOW_ADS_TEST_MODE = NO
 BILLOW_AD_APP_YES = ca-app-pub-3940256099942544~1458002511
 BILLOW_AD_APP_NO = ca-app-pub-4423220037289714~5109984033

@@ -79,7 +79,6 @@ extension Inventory {
         guard let id = item.node, let source = item.copySource else { return false }
         return nodes.values.contains { candidate in
             guard candidate.node != id, candidate.copySource == source else { return false }
-            // Deleting a folder also removes every node below it.
             var parent = candidate.parent
             while let p = parent, p != 0 {
                 if p == id { return false }
@@ -92,7 +91,6 @@ extension Inventory {
     func directoryPath(for item: Entry) -> String {
         var parts: [String] = []
         var parent = item.parent
-        // Inventory has already validated the complete parent chain and rejected cycles.
         while let id = parent, id != 0, let directory = nodes[id] {
             parts.append(directory.name)
             parent = directory.parent

@@ -1,18 +1,22 @@
 {
-  "images": [
+  "images" : [
     {
-      "filename": "ShareEmpty@2x.png",
-      "idiom": "universal",
-      "scale": "2x"
+      "idiom" : "universal",
+      "scale" : "1x"
     },
     {
-      "filename": "ShareEmpty.png",
-      "idiom": "universal",
-      "scale": "3x"
+      "filename" : "ShareEmpty@2x.png",
+      "idiom" : "universal",
+      "scale" : "2x"
+    },
+    {
+      "filename" : "ShareEmpty.png",
+      "idiom" : "universal",
+      "scale" : "3x"
     }
   ],
-  "info": {
-    "author": "xcode",
-    "version": 1
+  "info" : {
+    "author" : "xcode",
+    "version" : 1
   }
 }

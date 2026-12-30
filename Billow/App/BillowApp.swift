@@ -4,7 +4,6 @@ import SwiftUI
 @main
 enum BillowLaunch {
     @MainActor static func main() {
-        // Carry existing preferences forward before SwiftUI reads @AppStorage.
         let defaults = UserDefaults.standard
         for suffix in ["language", "grid", "rate", "loop"] {
             let key = "billow." + suffix
@@ -217,7 +216,6 @@ struct LoginScreen: View {
                     }
                 }
                 .frame(width: columnWidth, height: columnWidth).accessibilityHidden(true)
-                // Measure both states together so starting authorization never moves either button.
                 ZStack(alignment: .leading) {
                     Text(verbatim: method.title).opacity(signingIn ? 0 : 1)
                     Text(verbatim: L("Signing in…"))
@@ -323,7 +321,6 @@ private struct SignInPressStyle: ButtonStyle {
     }
 }
 
-// All provider buttons take the height required by the longest localized label.
 private struct LoginButtonColumn: Layout {
     let spacing: CGFloat
 
@@ -396,7 +393,6 @@ struct DeskSurface: View {
         case .note(let note) where note.rewardBytes == drive.quota.reward:
             return ads.mayReward ? ads.preloadUnit(5) : nil
         case nil where viewingShare:
-            // Start before the first tap, independently of the storage reward quota.
             return ads.preloadUnit(5)
         default:
             return nil
@@ -468,7 +464,6 @@ struct DeskSurface: View {
                 if rewardUnit != nil { await ads.maintainReward() }
             }
             .task(id: viewingShare && ads.verifiedFreeUser) {
-                // An incoming link can interrupt cold-launch consent setup.
                 if viewingShare && ads.verifiedFreeUser { await desk.prepareConsent(retry: true) }
             }
             .simultaneousGesture(DragGesture(minimumDistance: 8).onChanged { _ in desk.interacted() })
@@ -596,7 +591,6 @@ struct DeskSurface: View {
     }
 }
 
-// Only short messages take the swipe. Longer notices keep their own scroll gesture.
 private struct SwipeNotice: ViewModifier {
     let dismiss: () -> Void
     @GestureState(resetTransaction: Transaction(animation: .smooth(duration: 0.18))) private var lift: CGFloat = 0
@@ -645,7 +639,6 @@ private struct ActivityOverlay: View {
             }
         }
         .task {
-            // The content underneath is disabled immediately. Quick actions need only press feedback.
             do { try await Task.sleep(for: .milliseconds(160)) } catch { return }
             guard !Task.isCancelled else { return }
             withAnimation(reduceMotion ? nil : .easeOut(duration: 0.12)) { visible = true }
@@ -673,7 +666,6 @@ private struct DriveDock: View {
     var body: some View {
         let count = pending
         GeometryReader { proxy in
-            // Keep all five hit targets at least 44 pt, even in a narrow split window.
             let width = proxy.size.width
             if width >= 236 {
                 tabs(width: width, count: count)

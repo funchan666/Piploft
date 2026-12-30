@@ -124,7 +124,6 @@ struct CreateShareScreen: View {
     }
 
     private func openShares() {
-        // A link can be revoked while its creation screen is underneath the list.
         link = nil
         copied = nil
         limited = false
@@ -152,7 +151,6 @@ private struct CopyShareLink: View {
             tap += 1
             desk.notify(L(isCode ? "Code copied" : "Link copied."))
         } label: {
-            // Keep both localized widths reserved, including when the status reverts.
             HStack(spacing: 8) {
                 Glyph(name: done ? "Selected" : "FileStack", size: 16)
                 ZStack {
@@ -204,7 +202,6 @@ struct MySharesScreen: View {
                     ProgressMessage(line: L("Loading shared files…"))
                 }
                 if !rows.isEmpty {
-                    // Preserve the list during refresh but never act on unchecked links.
                     LazyVStack(spacing: 0) {
                         ForEach(rows) { row in shareRow(row) }
                     }.disabled(loading != nil)
@@ -226,7 +223,6 @@ struct MySharesScreen: View {
 
     private func shareRow(_ row: ActiveShare) -> some View {
         let url = Wire.url(row.code)
-        // The active-share list can contain a short code instead of a complete URL.
         let value = url?.absoluteString ?? row.code.flatMap { Links.code($0) == $0 ? $0 : nil }
         let copy = value.map { CopyShareLink(value: $0, copied: $copied, isCode: url == nil, title: row.title) }
         let metadata = type.isAccessibilitySize
@@ -299,7 +295,6 @@ struct MySharesScreen: View {
             let result = try await drive.activeShares()
             guard generation == id, !Task.isCancelled else { return }
             rows = result
-            // Opening the page or starting a refresh alone does not let the user check the links.
             if desk.currentPage == .myShares, !pendingReview.isEmpty {
                 desk.unconfirmedShareNodes.subtract(pendingReview)
             }

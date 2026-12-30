@@ -1,20 +1,15 @@
 import Foundation
 import UIKit
 
-/// A task can outlive its caller. Only the matching job, part and attempt may consume its ETag.
 struct UploadAttempt: Codable {
     let job: UUID
     let index: Int
     let nonce: UUID
     let start: Date
-    // Keep the nonce until the daemon delivers the terminal callback, even if
-    // the user has already requested Resume. Older journals omit this flag.
     var pauseRequested: Bool?
     var key: String { "\(job.uuidString).\(index).\(nonce.uuidString)" }
 }
 
-/// Both ordinary iOS launches and background event delivery attach to this same file-backed session.
-/// Only signed storage PUTs go here. Authenticated requests stay on API's non-redirecting transport.
 final class UploadSession: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     let identifier: String
     @MainActor weak var queue: UploadQueue?
@@ -59,8 +54,6 @@ final class UploadSession: NSObject, URLSessionTaskDelegate, @unchecked Sendable
 
     @MainActor func pause(key: String, size: Int64) {
         guard let task = active, key == activeKey else { return }
-        // The storage service may already have the whole body while its ETag
-        // is still on the way. Cancelling now would discard the only receipt.
         if size > 0, max(reported, task.countOfBytesSent) >= size || task.response != nil {
             if hold != nil { releaseHold() }
             else if task.state == .suspended { task.resume() }
@@ -72,8 +65,6 @@ final class UploadSession: NSObject, URLSessionTaskDelegate, @unchecked Sendable
     @MainActor private func cancel() {
         hold?.cancel()
         hold = nil
-        // The daemon may still be sending this part. Keep the slot occupied until
-        // didComplete so a rapid pause/resume cannot run two PUTs for it at once.
         active?.cancel()
     }
 
@@ -92,14 +83,11 @@ final class UploadSession: NSObject, URLSessionTaskDelegate, @unchecked Sendable
         active?.resume()
     }
 
-    // Balance each suspension exactly once. Never leave a daemon task suspended when the app sleeps.
     @MainActor private func report(_ callback: URLSessionTask, sent: Int64) {
         guard let task = active, task.taskIdentifier == callback.taskIdentifier, let key = activeKey,
               task === callback || callback.taskDescription == key, let queue else { return }
         reported = max(reported, sent)
         let delay = queue.progress(key: key, sent: reported)
-        // Once the body is sent, let the ETag arrive. The queue also meters the
-        // next handoff, including a last part that completed in one callback.
         if task.countOfBytesExpectedToSend > 0, reported >= task.countOfBytesExpectedToSend {
             releaseHold()
             return

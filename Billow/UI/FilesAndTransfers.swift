@@ -29,8 +29,6 @@ private enum DirectoryOrder: CaseIterable {
     }
 }
 
-// The pull gesture and the automatic refresh share one result. A late response from
-// an older directory revision must not replace the visible rows.
 @MainActor
 private final class CloudListing: ObservableObject {
     @Published private(set) var rows: [Entry]?
@@ -96,8 +94,6 @@ struct CloudScreen: View {
     }
 }
 
-// One view preference for both libraries. Let very large text use the full row
-// without overwriting the user's choice for regular sizes.
 struct LibraryListing<Rows: View>: View {
     let title: String
     let actionTitle: String?
@@ -356,7 +352,6 @@ final class ExportFile: Identifiable, Sendable {
         if stem.isEmpty { stem = "Billow" }
         url = directory.appendingPathComponent(stem + (ext.isEmpty ? "" : "." + ext), isDirectory: false)
         try files.createDirectory(at: directory, withIntermediateDirectories: false)
-        // The picker exports a copy. A temporary hard link avoids duplicating a large video first.
         do { try files.linkItem(at: source, to: url) }
         catch {
             do { try files.copyItem(at: source, to: url) }
@@ -674,7 +669,6 @@ struct FileShareSheet: UIViewControllerRepresentable {
     let file: ExportFile
     func makeUIViewController(context: Context) -> UIActivityViewController {
         let controller = UIActivityViewController(activityItems: [file.url], applicationActivities: nil)
-        // Saving videos to Photos has a dedicated action with a fresh entitlement check.
         if UTType(filenameExtension: file.url.pathExtension)?.conforms(to: .movie) == true {
             controller.excludedActivityTypes = [.saveToCameraRoll]
         }
@@ -810,8 +804,6 @@ private struct TransferPlaceholder: View {
     }
 }
 
-// Selections and in-flight transfers share a type-only badge. Fetching a
-// thumbnail here could request an original already being downloaded.
 struct TransferFileLine<Control: View>: View {
     let item: Entry
     let detail: String?
@@ -835,7 +827,6 @@ struct TransferFileLine<Control: View>: View {
         if type < .xxLarge {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 12) {
-                    // Reserve room for the file name before measuring the localized action.
                     file.frame(minWidth: 164, idealWidth: 164, maxWidth: .infinity, alignment: .leading)
                     control.fixedSize()
                 }
@@ -867,7 +858,6 @@ struct TransfersScreen: View {
     @EnvironmentObject private var uploads: UploadQueue
     @EnvironmentObject private var drive: Drive
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    // History alone cannot distinguish a successful batch from removal of a failed task.
     @State private var batchIDs = Set<UUID>()
     @State private var successTick = false
     @State private var reviewOnly = false
@@ -967,8 +957,6 @@ struct TransfersScreen: View {
     }
 
     private func queue(uploads: [UploadJob], downloads: [Transfer]) -> some View {
-        // Preserve queue order. Only narrow it on request, and return to the full
-        // queue as soon as there is nothing left for the user to resolve.
         let flaggedUploads = uploads.filter(\.needsReview)
         let flaggedDownloads = downloads.filter { $0.state == .failed }
         let flaggedCount = flaggedUploads.count + flaggedDownloads.count
@@ -1035,7 +1023,6 @@ struct TransfersScreen: View {
     }
 
     private func confirmClear(_ group: String, ids: Set<UUID>, clear: @escaping (Set<UUID>) -> Void) {
-        // Keep any files that finish while the confirmation is on screen in history.
         desk.note(L(group == "Uploads" ? "Clear upload records?" : "Clear download records?"), groupTitle(group, ids.count) + "\n" + L("Only these records will be cleared. Your files will be kept."), [
             Choice(L("Clear records"), destructive: true) {
                 desk.panel = nil
@@ -1189,7 +1176,6 @@ struct TransfersScreen: View {
         }
         desk.activity {
             let snapshot = try await drive.accountSnapshot()
-            // A completed file can move after the upload. For unconfirmed writes the intended folder is still useful.
             let current = job.receipt.flatMap { snapshot.inventory.nodes[$0.node] }
             if job.state == .complete, job.receipt != nil, current == nil {
                 throw Issue("This saved file is no longer available.")
@@ -1233,7 +1219,6 @@ struct TransfersScreen: View {
                     } else {
                         transferControl(L(row.state == .paused ? "Resume" : "Retry"), file: name, primary: true) {
                             desk.activity(message: L("Preparing download…")) {
-                                // Retrying one file must not hide other paused or failed tasks.
                                 _ = try await device.download(row.source, retry: row.id)
                             }
                         }.disabled(desk.busy)

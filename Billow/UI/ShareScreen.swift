@@ -88,7 +88,6 @@ struct ShareScreen: View {
             loading = true
             problem = nil
             allRows = []
-            // A previously opened folder can still be unwinding as its replacement starts.
             defer { if !Task.isCancelled { loading = false } }
             do {
                 try drive.loadIndexIfNeeded()

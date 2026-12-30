@@ -4,7 +4,6 @@ import OSLog
 import StoreKit
 import SwiftUI
 
-// StoreKit can describe the same weekly plan as either seven days or one week.
 struct BillingCycle: Equatable {
     let unit: Calendar.Component
     let count: Int
@@ -52,7 +51,6 @@ extension Product {
     }
 }
 
-// The raw values are historical Info.plist keys. Only StoreKit defines the billing period.
 enum Term: String, CaseIterable, Identifiable {
     case month, year
     var id: String { rawValue }
@@ -67,15 +65,11 @@ enum Term: String, CaseIterable, Identifiable {
         allCases.first { products[$0]?.billingCycle == .monthly }
     }
 
-    // Eligibility is group-wide. It does not prove this SKU has the advertised offer.
     static func trialPrice(for product: Product?) async -> String? {
         guard let product, product.billingCycle == .monthly, let info = product.subscription,
               let offer = info.introductoryOffer, offer.paymentMode == .freeTrial, offer.price == 0,
               offer.period.unit == .day, offer.period.value == 3, offer.periodCount == 1,
               await info.isEligibleForIntroOffer else { return nil }
-        // StoreKit can still return an eligible offer immediately after a
-        // purchase. Suppress the promise while this group has an entitlement,
-        // even if account reconciliation hasn't finished yet.
         for await result in StoreKit.Transaction.currentEntitlements {
             guard !Task.isCancelled else { return nil }
             if result.unsafePayloadValue.subscriptionGroupID == info.subscriptionGroupID { return nil }
@@ -89,8 +83,6 @@ enum Term: String, CaseIterable, Identifiable {
         try Task.checkCancellation()
         var result = try await Product.products(for: ids)
         try Task.checkCancellation()
-        // StoreKit sometimes returns an empty catalog while a transaction settles.
-        // Retry the read once, without ever resubmitting a payment or an order.
         if result.isEmpty {
             try await Task.sleep(for: .milliseconds(300))
             result = try await Product.products(for: ids)
@@ -135,7 +127,6 @@ private struct Order: Codable {
     }
 }
 
-// Only the order binding travels via iCloud Keychain. Receipts, verification keys and entitlement state stay out.
 private struct OrderBinding: Codable {
     let id: UUID
     let product: String
@@ -237,10 +228,7 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
     @Published private var recoveringQueue = true
     private var accessProblem: String?
     private var hasAppleAccess: Bool { appleExpiration.map { $0 > Date() } == true }
-    // Drive remains authoritative for storage, sharing and downloads.
     var checkingAdEligibility: Bool { recoveringQueue || accessCheck != nil }
-    // A delivery or verification gap must never turn into a free-user ad opportunity.
-    // These holds do not confer any server-side Plus rights.
     var suppressesAds: Bool {
         checkingAdEligibility || accessUncertain || !awaitingConfirmation.isEmpty ||
             entitlementRefresh != nil || hasAppleAccess || hasOwnedPlan
@@ -253,8 +241,6 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
     @Published private var working = false
     @Published private var checkout: UUID?
     @Published private var restoreID: UUID?
-    // StoreKit 1 sends no request ID with a restore callback. Keep its lifetime
-    // separate from the UI timeout and never issue overlapping restores.
     @Published private var outstandingRestore: UUID?
     private var restoringMember = false
     var restoring: Bool { restoreID != nil }
@@ -275,7 +261,6 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
     private var timeout: Task<Void, Never>?
     private var unmatched = Set<SKPaymentTransaction>()
     private var matchRetry: Task<Void, Never>?
-    // One replay may fail and then succeed before the restore-completed marker.
     private var restoreProblems: [SKPaymentTransaction: String] = [:]
     private var receiptRequest: SKReceiptRefreshRequest?
     private var receiptWaiter: CheckedContinuation<Void, Error>?
@@ -385,7 +370,6 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
         approvalPending = false
     }
 
-    // Serialize queue deliveries, retries and the restore-completed marker.
     private func enqueue(_ operation: @escaping @MainActor () async -> Void) {
         let previous = deliveries
         deliveries = Task {
@@ -400,7 +384,6 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
         case processing, storage
     }
 
-    // A second confirmation acknowledges these orders only, not a later renewal.
     struct PendingOrder: Hashable {
         let order: UUID?
         let transaction: String?
@@ -427,8 +410,6 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
         checkingDeletion = true
         defer { checkingDeletion = false }
 
-        // Join the StoreKit delivery chain. Notifications arriving during the POST
-        // wait for the outcome, then run only if this workspace is still active.
         let previous = deliveries
         let attempt = Task { @MainActor () async throws -> Set<PendingOrder> in
             await previous?.value
@@ -469,8 +450,6 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
         return try await attempt.value
     }
 
-    // Retain only the minimal binding needed to match an outstanding Apple payment
-    // to its original order. No receipt, user ID or verification key is copied.
     static func clearDeletedAccount(scope: String) throws {
         let key = scope + ".orders"
         guard let records = try Vault.read([Order].self, name: key) else { return }
@@ -501,7 +480,6 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
                 try Vault.addRecoveryRecord(binding, name: journalKey + ".original." + String(original) + "." + order.product)
             }
         } catch {
-            // The local journal remains authoritative on this device. Retry the backup at the next start.
             Logger(subsystem: Bundle.main.bundleIdentifier ?? "Billow", category: "Purchases")
                 .notice("Order recovery record could not be saved for sync.")
         }
@@ -520,8 +498,6 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
 
     private func belongsToAccount(_ tx: StoreKit.Transaction) throws -> Bool {
         let local = try orders().filter { $0.user == drive.api.owner && $0.failure == nil }
-        // A signed token identifies an order. Do not fall back to a different account's
-        // subscription chain when signing in with the same Apple Account.
         if let token = tx.appAccountToken {
             if local.contains(where: { $0.id == token }) { return true }
             if try pendingBinding(token: token, product: tx.productID) != nil { return true }
@@ -537,7 +513,6 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
                               synchronizable: true)?.product == tx.productID
     }
 
-    // Read StoreKit's signed entitlements without requesting products, receipts or a restore.
     private func checkAppleAccess() {
         guard observing, drive.api.active else { return }
         accessCheck?.cancel()
@@ -577,7 +552,6 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
         }
     }
 
-    // An expiry timer can outlive this login. It must not retain the shop until renewal.
     private func scheduleAccessExpiry() {
         accessExpiry?.cancel()
         accessExpiry = nil
@@ -600,7 +574,6 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
     }
 
     private func waitForAccessCheck() async {
-        // A foreground event or a StoreKit update can supersede the task we first awaited.
         while let check = accessCheck, observing, drive.api.active, !Task.isCancelled { await check.value }
     }
 
@@ -673,8 +646,6 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
         }
     }
 
-    // Compare the exact terms shown on the button with the current catalog, including
-    // a paid month becoming a trial. A changed offer always requires a new tap.
     private func validateOffer(_ term: Term, displayed: Product, payment: SKProduct,
                                storefront: String?, expectingTrial: Bool) async throws {
         let catalog = try await Term.loadProducts()
@@ -687,8 +658,6 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
         }
         let eligible = await Term.trialPrice(for: latest) != nil
         guard eligible == expectingTrial else { throw Issue("The trial offer changed. Review the updated plans.") }
-        // An unexpected introductory offer (including one on the annual SKU)
-        // must not reach Apple's sheet under an ordinary paid-plan disclosure.
         if !expectingTrial, let info = latest.subscription,
            info.introductoryOffer != nil || payment.introductoryPrice != nil,
            await info.isEligibleForIntroOffer {
@@ -772,7 +741,6 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
                 throw Issue("Your current Apple subscription could not be confirmed.")
             }
             stage = "create order"
-            // The order API expects USD cents even on non-US storefronts.
             let usd = product.priceFormatStyle.currencyCode == "USD"
                 ? NSDecimalNumber(decimal: product.price * 100).stringValue : configuredUSD
             let raw = try await drive.api.call(
@@ -793,8 +761,6 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
             try update(order)
             backUpBinding(order)
             try drive.api.check()
-            // Revalidate after the server round trip. StoreKit callbacks can arrive during
-            // any await, so perform a final synchronous queue check immediately before add.
             do {
                 let latestPlan = try await verifiedPlan(for: product)
                 guard latestPlan == currentPlan else {
@@ -871,13 +837,9 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
         let token = signed?.appAccountToken ?? queueToken
         let local = try orders().filter { $0.product == product && $0.user == drive.api.owner }
         var linkedSwitch: Order?
-        // An original transaction can span plan switches. It cannot override a
-        // signed order token belonging to another Billow account.
         if let signed, let signedToken = signed.appAccountToken {
             guard try belongsToAccount(signed) else { return nil }
             if let queueToken, queueToken != signedToken {
-                // A switch can carry the old signed token and the new queue token.
-                // Both must be bound to this login and the same subscription chain.
                 guard let change = local.first(where: {
                     $0.id == queueToken && $0.failure == nil && $0.switchOriginal == original
                         && $0.switchRequestedAt.map { $0 <= signed.purchaseDate } == true
@@ -886,16 +848,11 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
             }
         }
 
-        // A cancellation must never delete a settled purchase from this subscription chain.
         if tx.transactionState == .failed {
             if let token { return local.first { $0.id == token && $0.transactionID == nil } }
-            // A cancellation can omit applicationUsername. Only a sole in-flight failure
-            // can close this checkout. Never infer ownership of a paid transaction by SKU.
             guard let checkout, queue.transactions.filter({ $0.payment.productIdentifier == product }).count == 1 else { return nil }
             return local.first { $0.id == checkout && $0.transactionID == nil && $0.failure == nil }
         }
-        // Prefer an exact delivery or order token over a subscription-chain match. The same
-        // product and original ID may occur in several orders after switching away and back.
         let deliveryID = signed.map { String($0.id) } ?? (tx.transactionState == .restored ? tx.original?.transactionIdentifier : id)
         let exact = local.filter { order in
             if let token, order.id != token, signed?.appAccountToken == nil { return false }
@@ -909,8 +866,6 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
             return pending
         }
 
-        // A scheduled switch can retain the previous product's token. Match its actual
-        // purchase date and signed original ID, including when later renewals already exist.
         if let signed, let original, signed.revocationDate == nil, signed.ownershipType == .purchased,
            token == nil || signed.appAccountToken != nil {
             let switches = local.filter {
@@ -965,7 +920,6 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
 
     private func purchaseReceipt(interactive: Bool) async throws -> String {
         if let receipt = verificationData() { return receipt }
-        // Refresh can present an Apple Account prompt. Never initiate it during background recovery.
         let unavailable = Issue("Your Apple receipt is unavailable. Restore purchases to retry.")
         guard interactive, observing, receiptRequest == nil,
               !restoring || !requestedReceiptDuringRestore else { throw unavailable }
@@ -1039,8 +993,6 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
     }
 
     private func processExistingPayment(for product: String) async -> Bool {
-        // Monthly and yearly are alternatives in one subscription group. A deferred
-        // purchase or undelivered renewal on either plan must precede a new checkout.
         func relevantTransactions() -> [SKPaymentTransaction] {
             queue.transactions.filter { tx in
                 if tx.payment.productIdentifier == product { return true }
@@ -1061,7 +1013,6 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
         }
         await deliveries?.value
         if holdCheckout { return true }
-        // StoreKit can replay an unfinished transaction instead of presenting a new sheet for the same SKU.
         var remaining = relevantTransactions()
         let deadline = ContinuousClock.now.advanced(by: .seconds(10))
         while !remaining.isEmpty, remaining.allSatisfy({ finishes[$0] != nil }), ContinuousClock.now < deadline {
@@ -1092,7 +1043,6 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
         queue.finishTransaction(tx)
     }
 
-    // Retry only the same transaction against the original order. Never create an order here.
     func resumeDeliveries(refreshPlans: Bool) {
         guard observing else { return }
         updateApproval()
@@ -1105,7 +1055,6 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
         }
     }
 
-    // iCloud Keychain may deliver the account binding after StoreKit delivers the payment.
     private func retryUnmatchedOrders() {
         guard observing, !unmatched.isEmpty, matchRetry == nil else { return }
         matchRetry = Task {
@@ -1144,8 +1093,6 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
         return nil
     }
 
-    // A historic restore can refer to the first payment in a renewed chain.
-    // An old expiration date alone is not enough to discard it, especially in grace.
     private func obsoleteRestore(_ signed: StoreKit.Transaction) async -> Bool {
         if signed.isUpgraded { return true }
         guard let until = signed.expirationDate, until <= Date(),
@@ -1155,7 +1102,6 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
         return status.state == .expired || status.state == .revoked
     }
 
-    // True when this account's existing payment still needs attention or was just delivered.
     @discardableResult
     private func handle(_ tx: SKPaymentTransaction, source: DeliverySource) async -> Bool {
         guard observing, drive.api.active, queue.transactions.contains(tx) else { return false }
@@ -1183,13 +1129,10 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
             }
         }
         do {
-            // Check the signed identity before any local or synced order lookup.
-            // StoreKit 1-only transactions still use their exact queue binding.
             let signed = paid ? try await signedTransaction(for: tx) : nil
             var inactive = signed?.revocationDate != nil
             if state == .restored, let signed, !inactive { inactive = await obsoleteRestore(signed) }
             if inactive {
-                // Never report a refund or obsolete restore as a successful delivery.
                 try drive.api.check()
                 needsMatch = false
                 unmatched.remove(tx)
@@ -1244,7 +1187,6 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
                 } catch { log.notice("Saved the failed order for later reporting.") }
                 return false
             }
-            // A restore event ID is not a new purchase. Never bill it as a delivery.
             let original = Wire.string(tx.original?.transactionIdentifier) ?? signed.map { String($0.id) }
             guard let deliveryID = (state == .restored ? original : Wire.string(tx.transactionIdentifier)) else {
                 throw Issue("Your Apple receipt is unavailable. Restore purchases to retry.")
@@ -1252,8 +1194,6 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
             let id = Wire.string(tx.transactionIdentifier) ?? deliveryID
             let alreadyConfirmed = order.acknowledged(id) || order.acknowledged(deliveryID)
             if !alreadyConfirmed {
-                // The verified transaction is authoritative for this delivery. Keep the
-                // configured fallback for legacy queue entries without a signed match.
                 if let signed {
                     switch signed.environment {
                     case .sandbox: order.sandbox = true
@@ -1275,7 +1215,6 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
             }
             awaitingConfirmation.remove(tx)
             finish(tx)
-            // Restore rechecks the entire batch once its last delivery is processed.
             if restoring { return !alreadyConfirmed }
             checkAppleAccess()
             if state == .restored {
@@ -1283,8 +1222,6 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
                 try drive.api.check()
             }
             if alreadyConfirmed {
-                // A late restore callback or a replay after a crash must refresh rights,
-                // without reporting the transaction to the server a second time.
                 if state == .restored || recoveredMatch || current || source == .purchase {
                     let active = try await drive.rights(afterChange: true)
                     await waitForAccessCheck()
@@ -1311,7 +1248,6 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
                 status = accessProblem ?? L("No active subscription was found.")
             }
             if state == .purchased && (checkout == order.id || source == .purchase) {
-                // Returning to a gated preview or save now would immediately hit the paywall again.
                 guard active else {
                     completionAfterActivation = Completion(message: L("Purchase successful. Billow Plus is active."))
                     return true
@@ -1328,8 +1264,6 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
             }
             return true
         } catch {
-            // A rights refresh can fail after StoreKit has already removed the transaction.
-            // Do not reinsert a finished delivery that can never arrive in this queue again.
             let pending = paid && !needsMatch && finishes[tx] == nil && queue.transactions.contains(tx)
             if pending && observing && drive.api.active {
                 awaitingConfirmation.insert(tx)
@@ -1348,7 +1282,6 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
         }
     }
 
-    // Some successful receipts are visible to user/get only after the next server update.
     func membershipActivated() {
         guard observing, drive.api.active, drive.member == true else { return }
         if status == L("Purchase confirmed. Your membership is updating.") ||
@@ -1374,7 +1307,6 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
                     return
                 }
             }
-            // StoreKit and the account binding may have arrived after the first delivery.
             completionAfterActivation = nil
             checkAppleAccess()
             if status == L("Purchase confirmed. Your membership is updating.") {
@@ -1410,8 +1342,6 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
         guard observing, drive.api.active, !busy else { return }
         let attempt = UUID()
         restoreID = attempt
-        // StoreKit 1 sends no restore request ID. Attach before the first await so a
-        // late callback during journal recovery cannot trigger a second system request.
         let rejoining = outstandingRestore != nil
         if rejoining { outstandingRestore = attempt }
         restoringMember = drive.member == true
@@ -1473,8 +1403,6 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
         guard restoreID == attempt, observing, drive.api.active else { return }
         await waitForAccessCheck()
         guard restoreID == attempt, observing, drive.api.active else { return }
-        // An existing cached membership can survive a failed network read. It is
-        // not evidence that Apple completed this restore or that a receipt was accepted.
         if let failure {
             status = failure
         } else if let problem = restoreProblems.values.first {
@@ -1505,7 +1433,6 @@ final class Subscriptions: NSObject, ObservableObject, SKPaymentTransactionObser
         guard let attempt = outstandingRestore else { return }
         outstandingRestore = nil
         guard attempt == restoreID else {
-            // Deliveries can still have updated the account after the UI timed out.
             checkAppleAccess()
             refreshAccountAfterStoreChange()
             return
