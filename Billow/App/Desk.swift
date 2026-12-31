@@ -1,3 +1,4 @@
+import StoreKit
 import SwiftUI
 import UIKit
 
@@ -155,6 +156,7 @@ final class Desk: ObservableObject {
     private var previewExit: (placement: Advertising.Placement, rewarded: Bool, interstitial: Bool)?
     private var previewedImage = false
     private var previewPlayback: Duration = .zero
+    private var previewWatchedVideo = false
     private var task: Task<Void, Never>?
     var scope: String { drive.disk.scope }
     init(_ api: API) {
@@ -469,7 +471,7 @@ final class Desk: ObservableObject {
             && afterInterstitial == nil && !transferBusy && !drive.writing
     }
 
-    func taskEnded(_ placement: Advertising.Placement, allowInterstitial: Bool = true) {
+    func taskEnded(_ placement: Advertising.Placement, allowInterstitial: Bool = true, watchedVideo: Bool = false) {
         let page = currentPage
         let origin = tab
         ads.trace("task_ended", at: placement, type: 3, reason: allowInterstitial ? "candidate" : "exempt")
@@ -485,7 +487,15 @@ final class Desk: ObservableObject {
                 do { try await Task.sleep(for: .milliseconds(60)) } catch { return }
             }
             guard self.tab == origin, self.currentPage == page, self.launchID == generation,
-                  self.canShowGuide, self.afterInterstitial == nil else {
+                  self.canPresentAfterTask, self.afterInterstitial == nil else {
+                self.ads.traceBlocked(at: placement, type: 3, fallback: "context_changed")
+                return
+            }
+            if watchedVideo, self.requestVideoReviewIfNeeded() {
+                self.ads.trace("skipped", at: placement, type: 3, reason: "video_review_requested")
+                return
+            }
+            guard self.ads.verifiedFreeUser else {
                 self.ads.traceBlocked(at: placement, type: 3, fallback: "context_changed")
                 return
             }
@@ -493,12 +503,26 @@ final class Desk: ObservableObject {
         }
     }
 
-    private var canShowGuide: Bool {
-        drive.api.active && ads.verifiedFreeUser && !ads.busy && !busy && !transferBusy && !drive.writing &&
+    private var canPresentAfterTask: Bool {
+        drive.api.active && !ads.busy && !busy && !transferBusy && !drive.writing &&
             shop.pendingMessage == nil && identity?.incoming == nil && identity?.working == false &&
             media == nil && nextMedia == nil && previewAction == nil && exportRequest == nil && shareCopy == nil &&
             panel == nil && currentPage != .plans && UIApplication.shared.applicationState == .active &&
             ads.presenter?() != nil
+    }
+
+    private var canShowGuide: Bool { ads.verifiedFreeUser && canPresentAfterTask }
+
+    private func requestVideoReviewIfNeeded() -> Bool {
+        let key = "billow.videoReviewRequestVersion"
+        let version = Settings.appVersion
+        guard UserDefaults.standard.string(forKey: key) != version,
+              !shop.busy, notice == nil, !backgrounded,
+              let window = identity?.window, window.isKeyWindow,
+              let scene = window.windowScene, scene.activationState == .foregroundActive else { return false }
+        UserDefaults.standard.set(version, forKey: key)
+        AppStore.requestReview(in: scene)
+        return true
     }
 
     private func contentBreak(at placement: Advertising.Placement, allowInterstitial: Bool = true,
@@ -800,6 +824,7 @@ final class Desk: ObservableObject {
         previewExit = nil
         previewedImage = false
         previewPlayback = .zero
+        previewWatchedVideo = false
         media = route
     }
 
@@ -807,13 +832,11 @@ final class Desk: ObservableObject {
         if media?.id == route.id, route.item.kind == .image { previewedImage = true }
     }
 
-    func videoClosed(_ route: MediaRoute, played: Duration) {
-        if nextMedia != nil {
-            previewPlayback += played
-        } else if media?.id == route.id {
-            previewPlayback += played
-            closePreview(route)
-        }
+    func videoClosed(_ route: MediaRoute, played: Duration, watched: Bool) {
+        guard nextMedia != nil || media?.id == route.id else { return }
+        previewPlayback += played
+        if watched { previewWatchedVideo = true }
+        if nextMedia == nil { closePreview(route) }
     }
 
     func closePreview(_ route: MediaRoute) {
@@ -877,7 +900,8 @@ final class Desk: ObservableObject {
             media = next
         } else if let exit = previewExit {
             previewExit = nil
-            taskEnded(exit.placement, allowInterstitial: exit.interstitial && !exit.rewarded)
+            taskEnded(exit.placement, allowInterstitial: exit.interstitial && !exit.rewarded,
+                      watchedVideo: previewWatchedVideo)
         }
     }
     func history(_ stamp: WatchStamp, rows: [WatchStamp] = []) {

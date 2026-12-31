@@ -73,6 +73,7 @@ final class Playback: ObservableObject {
     private var didSeek = false, started = false, sought = false
     private var playingSince: ContinuousClock.Instant?
     private(set) var played: Duration = .zero
+    private(set) var reachedEnd = false
     private func markPlaying(_ active: Bool) {
         if active {
             if playingSince == nil { playingSince = .now }
@@ -133,6 +134,7 @@ final class Playback: ObservableObject {
         { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.started, self.problem == nil else { return }
+                self.reachedEnd = true
                 self.endedAt = self.player.currentTime().seconds
                 self.checkpoint()
                 if UserDefaults.standard.bool(forKey: "billow.loop") {
@@ -704,7 +706,8 @@ final class MoviePresenter: UIViewController, @preconcurrency AVPlayerViewContro
     private weak var accessoryView: UIView?
     private var closing = false
     private var finished = false
-    private var previousPlayback: Duration = .zero
+    private var totalPlayback: Duration = .zero
+    private var watchedVideo = false
 
     init(route: MediaRoute, desk: Desk) {
         self.route = route
@@ -807,11 +810,19 @@ final class MoviePresenter: UIViewController, @preconcurrency AVPlayerViewContro
             .environment(\.layoutDirection, AppLanguage.resolvedCode(language).hasPrefix("ar") ? .rightToLeft : .leftToRight))
     }
 
+    private func stopCurrentVideo() {
+        playback.stop()
+        totalPlayback += playback.played
+        if playback.problem == nil, playback.played > .zero,
+           playback.reachedEnd || playback.played >= .seconds(5) {
+            watchedVideo = true
+        }
+    }
+
     func replace(with next: MediaRoute) {
         guard next.id != route.id, !finished, !closing else { return }
         let fillsScreen = playback.fillsScreen
-        playback.stop()
-        previousPlayback += playback.played
+        stopCurrentVideo()
         route = next
         playback = Playback(route: next, drive: desk.drive)
         playback.fillsScreen = fillsScreen
@@ -877,10 +888,10 @@ final class MoviePresenter: UIViewController, @preconcurrency AVPlayerViewContro
         guard !finished else { return }
         finished = true
         NotificationCenter.default.removeObserver(self)
-        playback.stop()
+        stopCurrentVideo()
         movie.player = nil
         movie.delegate = nil
-        desk.videoClosed(route, played: previousPlayback + playback.played)
+        desk.videoClosed(route, played: totalPlayback, watched: watchedVideo)
         if desk.media == nil {
             desk.mediaClosed()
             desk.checkGuide()
